@@ -1,0 +1,23 @@
+[package]
+name = "gluur-bench"
+description = "Measures on the card whether the design of the server holds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-rtc.workspace = true
+argon2.workspace = true
+memmap2 = "0.9"
+rcgen.workspace = true
+rustix = { version = "1", features = ["fs"] }
+rustls.workspace = true
+rustls-rustcrypto = "=0.1.0-pre.0"
+str0m.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

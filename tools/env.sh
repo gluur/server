@@ -1,0 +1,10 @@
+# Source this on the build machine. Everything lives under /home/claude/nk; nothing is installed system-wide.
+NK=/home/claude/nk
+export RUSTUP_HOME=$NK/rustup CARGO_HOME=$NK/cargo CARGO_TARGET_DIR=$NK/server-target
+export PATH=$CARGO_HOME/bin:$PATH
+# Debian's riscv64 cross gcc, unpacked by tools/setup-build-machine.sh. Used only for the C parts of `ring`.
+X=$NK/cross-riscv64/root/usr
+export LD_LIBRARY_PATH=$X/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export CC_riscv64gc_unknown_linux_musl=$X/bin/riscv64-linux-gnu-gcc
+export AR_riscv64gc_unknown_linux_musl=$X/bin/riscv64-linux-gnu-ar
+export CFLAGS_riscv64gc_unknown_linux_musl="-march=rv64gc -mabi=lp64d -isystem $X/riscv64-linux-gnu/include -U_FORTIFY_SOURCE -fno-stack-protector"

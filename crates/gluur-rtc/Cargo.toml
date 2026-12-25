@@ -1,0 +1,21 @@
+[package]
+name = "gluur-rtc"
+description = "WebRTC sending for the Gluur server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+ctr.workspace = true
+dimpl.workspace = true
+hmac.workspace = true
+rcgen.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+str0m.workspace = true
+
+[lints]
+workspace = true
