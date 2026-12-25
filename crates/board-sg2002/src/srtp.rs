@@ -32,6 +32,13 @@ pub fn prepare(viewers: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Closes the files that no viewer uses.
+pub fn forget() {
+    if let Ok(mut free) = FREE.lock() {
+        free.clear();
+    }
+}
+
 /// `None` only while it is dropped.
 struct Engine(Option<File>);
 

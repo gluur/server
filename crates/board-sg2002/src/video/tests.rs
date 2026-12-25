@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::board;
+use crate::kernel::Logged;
+use crate::{Trial, board};
 
 /// Drivers that keep the few facts that matter and complain about a wrong order.
 #[derive(Default)]
@@ -16,6 +17,8 @@ struct State {
     running: bool,
     held: bool,
     pins: bool,
+    /// The device of the encoder is open.
+    node: bool,
     /// The role has given up its rights.
     confined: bool,
     /// Pictures that wait: kind of the unit and its size.
@@ -30,9 +33,17 @@ struct Fake(Rc<RefCell<State>>);
 const MEMORY: u64 = 0x8c00_0000;
 
 impl Kernel for Fake {
-    fn open(&mut self, _: Node) -> Done {
-        assert!(!self.0.borrow().confined, "nothing can be opened any more");
+    fn open(&mut self, node: Node) -> Done {
+        let mut s = self.0.borrow_mut();
+        assert!(!s.confined, "nothing can be opened any more");
+        s.node |= node == Node::Encoder;
         Ok(())
+    }
+    fn close(&mut self, node: Node) {
+        assert_eq!(node, Node::Encoder);
+        let mut s = self.0.borrow_mut();
+        assert!(!s.encoder, "destroy the encoder first");
+        s.node = false;
     }
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Done {
         let mut s = self.0.borrow_mut();
@@ -45,6 +56,7 @@ impl Kernel for Fake {
         for i in 1..parts.len() {
             assert!(parts[i].at + 8 <= parts[i - 1].bytes.len());
         }
+        assert!(r.node != Node::Encoder || s.node, "the encoder is closed");
         let fail = |n| Err(Fail::Status(r.name, 0xc007_8000 | n));
         s.calls.push(r.name.into());
         if s.broken == Some(r.name) {
@@ -57,6 +69,7 @@ impl Kernel for Fake {
                 POOL_INIT => s.pools += 1,
                 POOL_RELEASE_ALL => {
                     assert!(!s.encoder && !s.scaler, "memory freed while in use");
+                    assert!(!s.confined || !s.node, "the encoder is still open");
                     s.pools = s
                         .pools
                         .checked_sub(1)
@@ -140,15 +153,24 @@ impl Kernel for Fake {
 const WAIT: Duration = Duration::from_millis(20);
 
 fn start(fake: &Fake) -> (Result<Video, Fail>, Counters) {
+    start_with(fake, Trial::NONE)
+}
+
+fn start_with(fake: &Fake, trial: Trial) -> (Result<Video, Fail>, Counters) {
     let counters = Counters::default();
     let settings = Settings {
+        trial,
         receiver: board("nanokvm-pcie").unwrap(),
         fps: 30,
         kbps: 3000,
         group: 60,
     };
     (
-        Video::new(Box::new(fake.clone()), settings, counters.copy()),
+        Video::new(
+            Box::new(Logged::new(fake.clone())),
+            settings,
+            counters.copy(),
+        ),
         counters,
     )
 }
@@ -189,6 +211,34 @@ fn pictures_come_and_everything_is_taken_down() {
     assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
     drop(v);
     assert!(is_clean(&fake));
+}
+
+/// How often the encoder was open, over a start, a stop and another start.
+#[test]
+fn the_encoder_is_open_as_long_as_the_trial_says() {
+    for node in [
+        EncoderNode::Reopen,
+        EncoderNode::Keep,
+        EncoderNode::KeepToExit,
+    ] {
+        let fake = Fake::default();
+        let trial = Trial {
+            node,
+            ..Trial::NONE
+        };
+        let mut v = start_with(&fake, trial).0.unwrap();
+        let reopen = node == EncoderNode::Reopen;
+        assert_eq!(fake.0.borrow().node, !reopen);
+        for _ in 0..2 {
+            fake.0.borrow_mut().pictures = vec![(5, 5)];
+            assert!(v.next_picture(true, WAIT).unwrap().is_some());
+            v.pause();
+            assert_eq!(fake.0.borrow().node, !reopen);
+        }
+        drop(v);
+        assert!(is_clean(&fake));
+        assert_eq!(fake.0.borrow().node, node == EncoderNode::KeepToExit);
+    }
 }
 
 #[test]
@@ -279,4 +329,63 @@ fn an_empty_picture_and_a_lost_encoder_are_recovered() {
     assert!(v.next_picture(false, WAIT).unwrap().is_none());
     fake.0.borrow_mut().pictures = vec![(1, 5), (5, 5)];
     assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
+}
+
+/// Only one test can do this, because the record belongs to the process. It is started again for each trial.
+#[test]
+fn each_step_is_on_the_disk_before_it_is_done() {
+    const NODE: &str = "GLUUR_TEST_NODE";
+    let nodes = [
+        EncoderNode::Reopen,
+        EncoderNode::Keep,
+        EncoderNode::KeepToExit,
+    ];
+    let Ok(n) = std::env::var(NODE) else {
+        for (n, node) in nodes.iter().enumerate() {
+            let name = "video::tests::each_step_is_on_the_disk_before_it_is_done";
+            let ok = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--test-threads=1"])
+                .env(NODE, n.to_string())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{node:?}");
+        }
+        return;
+    };
+    let node = nodes[n.parse::<usize>().unwrap()];
+    let folder = std::env::var("GLUUR_STEPS").map_or(std::env::temp_dir(), Into::into);
+    let path = folder.join(format!("gluur-steps-{node:?}-{}", std::process::id()));
+    gluur_core::steps::open(&path, "video").unwrap();
+    let fake = Fake::default();
+    let trial = Trial {
+        node,
+        ..Trial::NONE
+    };
+    let mut v = start_with(&fake, trial).0.unwrap();
+    for _ in 0..2 {
+        fake.0.borrow_mut().pictures = vec![(5, 5)];
+        v.next_picture(true, Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        v.pause();
+    }
+    drop(v);
+    let text = std::fs::read_to_string(&path).unwrap();
+    if std::env::var_os("GLUUR_STEPS").is_none() {
+        std::fs::remove_file(&path).unwrap();
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .map(|l| l.1)
+        .collect();
+    let done = lines.iter().filter(|l| l.starts_with("done: ")).count();
+    let calls = fake.0.borrow().calls.len();
+    assert!(done > calls, "{done} of {calls}");
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(what) = l.strip_prefix("done: ") {
+            assert_eq!(lines[i - 1], what);
+        }
+    }
 }

@@ -8,7 +8,10 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
+use gluur_core::steps;
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+
+use crate::layout::{ENC_COMPLETE, ENC_GET_PICTURE, ENC_RELEASE_PICTURE};
 
 /// A video device node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +121,7 @@ impl From<Fail> for io::Error {
 pub trait Kernel {
     /// Opens a node, or opens it again. Only before the role gives up its rights, so the encoder stays open between two uses.
     fn open(&mut self, node: Node) -> Result<(), Fail>;
+    fn close(&mut self, node: Node);
     /// Sends a request. `parts` is empty for a request without an argument.
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Result<(), Fail>;
     /// Appends bytes of an encoded picture. The range must come from the driver.
@@ -169,6 +173,10 @@ impl Kernel for Hardware {
         let file = OpenOptions::new().read(true).write(true).open(node.path());
         *slot = Some(file.map_err(|e| Fail::Io(node.path(), e))?);
         Ok(())
+    }
+
+    fn close(&mut self, node: Node) {
+        self.nodes[node as usize] = None;
     }
 
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Result<(), Fail> {
@@ -263,6 +271,97 @@ impl Kernel for Hardware {
     fn has_pools(&self) -> Option<bool> {
         let text = std::fs::read_to_string("/proc/cvitek/vb").ok()?;
         Some(!text.contains("not inited"))
+    }
+}
+
+/// Writes each step down before it is done, and when it is done, if a test asked for that.
+pub struct Logged<K> {
+    kernel: K,
+    /// Pictures since the encoder started.
+    pictures: u32,
+}
+
+impl<K: Kernel> Logged<K> {
+    pub fn new(kernel: K) -> Self {
+        Logged {
+            kernel,
+            pictures: 0,
+        }
+    }
+
+    fn log<T>(&mut self, what: impl FnOnce() -> String, work: impl FnOnce(&mut K) -> T) -> T {
+        // Of the many pictures only some, or the disk would slow down the test.
+        if !steps::is_open() || (self.pictures > 3 && !self.pictures.is_multiple_of(100)) {
+            return work(&mut self.kernel);
+        }
+        let what = what();
+        steps::note(&what);
+        let result = work(&mut self.kernel);
+        steps::note(format!("done: {what}"));
+        result
+    }
+}
+
+impl<K: Kernel> Kernel for Logged<K> {
+    fn open(&mut self, node: Node) -> Result<(), Fail> {
+        self.pictures = 0;
+        self.log(|| format!("open {}", node.path()), |k| k.open(node))
+    }
+
+    fn close(&mut self, node: Node) {
+        self.pictures = 0;
+        self.log(|| format!("close {}", node.path()), |k| k.close(node));
+    }
+
+    fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Result<(), Fail> {
+        match r {
+            ENC_GET_PICTURE => self.pictures += 1,
+            ENC_RELEASE_PICTURE | ENC_COMPLETE => {}
+            _ => self.pictures = 0,
+        }
+        let start: Vec<u8> = parts
+            .first()
+            .map_or(Vec::new(), |p| p.bytes.iter().copied().take(8).collect());
+        let picture = self.pictures;
+        let what = || {
+            format!(
+                "{} {:#010x} {} {start:02x?}, picture {picture}",
+                r.node.path(),
+                r.number,
+                r.name
+            )
+        };
+        let result = self.log(what, |k| k.call(r, parts));
+        // Refused requests are often normal, for example when there is nothing to remove.
+        if let Err(f) = &result
+            && r != ENC_GET_PICTURE
+        {
+            steps::note(format!("answer: {f}"));
+        }
+        result
+    }
+
+    fn copy(&mut self, address: u64, length: usize, to: &mut Vec<u8>) -> Result<(), Fail> {
+        self.log(
+            || format!("read {length} bytes of a picture at {address:#x}"),
+            |k| k.copy(address, length, to),
+        )
+    }
+
+    fn fill(&mut self, address: u64, length: usize, byte: u8) -> Result<(), Fail> {
+        self.log(
+            || format!("fill {length} bytes at {address:#x}"),
+            |k| k.fill(address, length, byte),
+        )
+    }
+
+    fn set_pins(&mut self) -> Result<(), Fail> {
+        self.log(|| "set the pins".into(), K::set_pins)
+    }
+
+    fn has_pools(&self) -> Option<bool> {
+        steps::note("read /proc/cvitek/vb");
+        self.kernel.has_pools()
     }
 }
 

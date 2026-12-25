@@ -15,7 +15,7 @@ use crate::kernel::{
     WAIT_ENDED,
 };
 use crate::layout::*;
-use crate::{Settings, Size};
+use crate::{EncoderNode, Settings, Size};
 
 const SIZE: Size = Size {
     width: 1920,
@@ -128,6 +128,8 @@ pub struct Video {
     k: Calls,
     settings: Settings,
     counters: Counters,
+    /// No encoder comes after this one.
+    ending: bool,
     /// Something may have to be taken down.
     up: bool,
     pool: Option<u32>,
@@ -145,6 +147,7 @@ impl Video {
             k: Calls(kernel),
             settings,
             counters,
+            ending: false,
             up: false,
             pool: None,
             encoder: None,
@@ -167,6 +170,9 @@ impl Video {
             }
             Err(f) if matches!(f.number(), Some(NO_OBJECT | EMPTY_SLOT)) => {}
             Err(f) => return Err(f),
+        }
+        if self.settings.trial.node == EncoderNode::Reopen {
+            self.k.0.close(Node::Encoder);
         }
         match self.k.0.has_pools() {
             Some(false) => return Ok(()),
@@ -296,6 +302,9 @@ impl Video {
             failures: 0,
         });
         k.scaler(OUT_ENABLE, 0)?;
+        if self.settings.trial.node == EncoderNode::Reopen {
+            k.0.open(Node::Encoder)?;
+        }
         k.one(
             ENC_CREATE,
             &mut encoder_settings(SIZE, encoder_buffer(SIZE), group, to, kbps),
@@ -317,6 +326,11 @@ impl Video {
         let _ = self.k.plain(ENC_STOP);
         let _ = self.k.plain(ENC_RESET);
         let _ = self.k.plain(ENC_DESTROY);
+        match self.settings.trial.node {
+            EncoderNode::Reopen => self.k.0.close(Node::Encoder),
+            EncoderNode::Keep if self.ending => self.k.0.close(Node::Encoder),
+            _ => {}
+        }
     }
 
     /// Undoes `start_encoder`, also when that stopped half-way.
@@ -494,7 +508,12 @@ impl Drop for Video {
         if !self.up {
             return;
         }
+        self.ending = true;
         self.stop_encoder();
+        // If there was no encoder now. The memory pools go away after this.
+        if self.settings.trial.node != EncoderNode::KeepToExit {
+            self.k.0.close(Node::Encoder);
+        }
         if let Some(p) = self.pool {
             let _ = self.k.pools_plain(POOL_DESTROY, p);
         }

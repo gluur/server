@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use gluur_core::steps;
+
 const FILE: &str = "/proc/cvitek/vi_dbg";
 
 /// Pictures per second that arrive, measured by the kernel. Reading that takes about a second, so a thread does it.
@@ -24,20 +26,36 @@ struct Shared {
 }
 
 impl Counters {
-    pub fn open() -> io::Result<Self> {
-        Ok(Counters {
-            file: Some(File::open(FILE)?),
-            ..Self::default()
-        })
+    /// With `hold`, reading starts later, with `start`.
+    pub fn open(hold: bool) -> io::Result<Self> {
+        let mut c = Self::default();
+        if hold {
+            c.file = Some(File::open(FILE)?);
+        } else {
+            c.read(|| std::fs::read_to_string(FILE).unwrap_or_default());
+        }
+        Ok(c)
     }
 
     pub fn start(&mut self) {
-        let Some(file) = self.file.take() else { return };
+        if let Some(file) = self.file.take() {
+            self.read(move || again(&file));
+        }
+    }
+
+    fn read(&self, text: impl Fn() -> String + Send + 'static) {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let mut last = 0;
+            let mut first = true;
             while !shared.stop.load(Ordering::Relaxed) {
-                let now = rate(delivered(&again(&file)).unwrap_or(0));
+                if first {
+                    steps::note("first read of the video input counters");
+                }
+                let now = rate(delivered(&text()).unwrap_or(0));
+                if std::mem::take(&mut first) {
+                    steps::note(format!("read, {now} pictures/s"));
+                }
                 // One odd second does not count.
                 if now == last {
                     shared.fps.store(now, Ordering::Relaxed);

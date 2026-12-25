@@ -9,13 +9,25 @@ use gluur_core::board::{InputSink, VideoSource};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::input::ToInput;
 use gluur_core::link::{self, Inbox, Message};
+use gluur_core::steps;
 use gluur_core::video::{FromVideo, ToVideo};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
-use crate::sandbox::{self, Place, Role};
+use crate::sandbox::{self, Layers, Place, Role};
 
 pub fn run(role: &str, options: &Options) -> io::Result<()> {
+    if let Some(path) = &options.steps {
+        steps::open(path, role)?;
+    }
+    steps::mark("the role starts");
+    let layers = options.trial.map_or(
+        Layers {
+            filter: options.filter,
+            ..Layers::ALL
+        },
+        |t| t.layers,
+    );
     sandbox::begin()?;
     let control = io::stdin().as_fd().try_clone_to_owned()?;
     // Each role first opens what it needs, then gives up its rights, and only then listens to anybody.
@@ -33,18 +45,23 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 crypto: engine.then_some(board_sg2002::packet_crypto),
                 groups: options.groups,
             })?;
-            sandbox::enter(&place, options.filter)?;
+            sandbox::enter(&place, layers)?;
             web.run()
         }
         "video" => {
             let mut source = video_source(options)?;
-            sandbox::enter(&Place::new(Role::Video, options), options.filter)?;
+            sandbox::enter(&Place::new(Role::Video, options), layers)?;
             source.confined();
-            video(&control, &mut *source)
+            steps::mark("ready");
+            let result = video(&control, &mut *source);
+            steps::mark("take the video down");
+            drop(source);
+            steps::mark("the role ends");
+            result
         }
         "input" => {
             let mut sink = input_sink(options)?;
-            sandbox::enter(&Place::new(Role::Input, options), options.filter)?;
+            sandbox::enter(&Place::new(Role::Input, options), layers)?;
             input(&control, &mut *sink)
         }
         _ => Err(io::Error::other("unknown role")),
@@ -59,6 +76,7 @@ fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
         )?));
     };
     Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
+        trial: options.trial.map_or(board_sg2002::Trial::NONE, |t| t.board),
         receiver,
         fps: options.fps,
         kbps: options.kbps,

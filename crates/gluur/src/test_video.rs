@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::link::{self, Inbox};
+use gluur_core::steps;
 use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
 
 use crate::{Options, start};
@@ -56,7 +57,7 @@ impl Role {
             {
                 Some(FromVideo::Picture(p)) => return Ok(Some(p)),
                 Some(FromVideo::Signal(s)) => {
-                    println!("info  signal: {s:?}");
+                    say!("info  signal: {s:?}");
                     self.signal = s;
                 }
                 None => match self.inbox.fill(&mut self.socket) {
@@ -139,7 +140,7 @@ struct Report {
 
 impl Report {
     fn check(&mut self, ok: bool, text: &str) -> bool {
-        println!("{} {text}", if ok { "ok   " } else { "FAIL " });
+        say!("{} {text}", if ok { "ok   " } else { "FAIL " });
         self.failed += u32::from(!ok);
         ok
     }
@@ -161,13 +162,14 @@ fn units(data: &[u8]) -> (Vec<u8>, Option<[u8; 3]>) {
 
 /// Returns whether everything was right.
 pub fn run(options: &Options, seconds: u64) -> io::Result<bool> {
+    crate::record("test-video", options)?;
     start::folders(options)?;
     let mut r = Report::default();
     let result = test(options, seconds, &mut r);
     if let Err(e) = &result {
         r.check(false, &format!("the test stopped: {e}"));
     }
-    println!(
+    say!(
         "result: {}",
         if r.failed == 0 {
             "PASS".into()
@@ -179,9 +181,11 @@ pub fn run(options: &Options, seconds: u64) -> io::Result<bool> {
 }
 
 fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
-    println!(
+    say!(
         "info  board {}, {} pictures/s and {} kbit/s wanted",
-        options.board, options.fps, options.kbps
+        options.board,
+        options.fps,
+        options.kbps
     );
     let mut role = Role::start(options)?;
 
@@ -203,7 +207,7 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
             first.data.len()
         ),
     );
-    println!("info  H.264 profile, limits, level: {settings:02x?}");
+    say!("info  H.264 profile, limits, level: {settings:02x?}");
 
     // Pictures for some time.
     let mut sample = File::create(options.state.join("sample.h264"))?;
@@ -230,15 +234,15 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     let time = from.elapsed().as_secs_f64();
     let rate = f64::from(count) / time;
     let (memory, busy_now) = role.usage();
-    println!(
+    say!(
         "info  {count} pictures in {time:.1} s, {complete} complete, {stored} bytes stored in sample.h264"
     );
-    println!(
+    say!(
         "info  {:.0} kbit/s, largest picture {largest} bytes, longest gap {} ms",
         bytes as f64 / 125.0 / time,
         gap.as_millis()
     );
-    println!(
+    say!(
         "info  video role: {memory}, {:.1}% of the processor",
         100.0 * (busy_now - busy).as_secs_f64() / time
     );
@@ -268,13 +272,18 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
         &format!("{text} complete picture when asked"),
     );
 
+    if options.trial.is_some_and(|t| !t.again) {
+        return end(&mut role, r);
+    }
     // Nobody watches, and then somebody does.
+    steps::mark("stop");
     role.tell(ToVideo::Stop)?;
     std::thread::sleep(Duration::from_millis(500));
     while role
         .picture(Instant::now() + Duration::from_millis(200))?
         .is_some()
     {}
+    steps::mark("start again");
     let again = Instant::now();
     role.tell(ToVideo::Start)?;
     let p = role.picture(again + Duration::from_secs(5))?;
@@ -287,6 +296,7 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
 }
 
 fn end(role: &mut Role, r: &mut Report) -> io::Result<()> {
+    steps::mark("let the video role end");
     let (ok, time) = role.end()?;
     r.check(
         ok,

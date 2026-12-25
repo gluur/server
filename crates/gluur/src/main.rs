@@ -1,21 +1,31 @@
 //! The Gluur server. One program that starts itself again in several roles, each with only the rights it needs.
 
+/// Like `println!`, and also for the record of the steps.
+macro_rules! say {
+    ($($text:tt)*) => { crate::say(format!($($text)*)) };
+}
+
 mod probe;
 mod roles;
 #[allow(unsafe_code)]
 mod sandbox;
 mod start;
+mod test_crypto;
 mod test_video;
+mod trial;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use gluur_core::steps;
 
 const HELP: &str = "\
 Gluur: see and control a computer from a browser.
 
 Usage: gluur run --board <name> --state <folder> [options]
        gluur test-roles --board <name> --state <folder>
+       gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
@@ -28,6 +38,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
   --filter          `off`: no filter for system calls, for a kernel without them
+  --steps <file>    write each step of a test to this file before it is done
+  --trial <name>    test-video: one way to use the hardware, see crates/gluur/src/trial.rs
+  --only <group>    test-roles: only this group of attempts
   --groups          `off`: hand each video packet to the kernel on its own
 
 As root, each role gets its own user: web 8101, video 8102, input 8103.
@@ -50,6 +63,12 @@ pub struct Options {
     pub groups: bool,
     /// Filter the system calls of the roles.
     pub filter: bool,
+    /// Write each step of a test to this file.
+    pub steps: Option<PathBuf>,
+    /// Only for `test-video`.
+    pub trial: Option<trial::Plan>,
+    /// Only for `test-roles`: this group of attempts.
+    pub only: Option<String>,
     /// The options as they were given, for the other roles.
     pub given: Vec<String>,
 }
@@ -60,6 +79,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (30, 3000, None);
     let (mut engine, mut groups, mut filter) = (true, true, true);
+    let (mut steps, mut trial, mut only) = (None, None, None);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -76,6 +96,12 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--complete-every" => every = Some(number(name, value, 1, 1000)?),
             "--engine" => engine = switch(name, value)?,
             "--filter" => filter = switch(name, value)?,
+            "--steps" => steps = Some(PathBuf::from(value)),
+            "--only" => only = Some(value.clone()),
+            "--trial" => {
+                let plan = trial::plan(value);
+                trial = Some(plan.ok_or_else(|| format!("{name} must be {}", trial::NAMES))?);
+            }
             "--groups" => groups = switch(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }
@@ -95,8 +121,25 @@ fn options(args: &[String]) -> Result<Options, String> {
         engine,
         groups,
         filter,
+        steps,
+        trial,
+        only,
         given,
     })
+}
+
+/// Opens the record of the steps, if there is one.
+fn record(who: &str, options: &Options) -> std::io::Result<()> {
+    options
+        .steps
+        .as_ref()
+        .map_or(Ok(()), |p| steps::open(p, who))
+}
+
+/// A line of a test, for the person and for the record.
+fn say(text: String) {
+    steps::record(&text);
+    println!("{text}");
 }
 
 fn switch(name: &str, value: &str) -> Result<bool, String> {
@@ -115,7 +158,10 @@ fn number(name: &str, value: &str, least: u32, most: u32) -> Result<u32, String>
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("run") => options(&args[1..]).map(|o| start::run(&o)),
+        Some("run") => options(&args[1..]).and_then(|o| match o.trial {
+            Some(_) => Err("--trial is only for test-video".into()),
+            None => Ok(start::run(&o)),
+        }),
         // Used by `run` for the processes it starts.
         Some("role") if args.len() > 1 => options(&args[2..]).map(|o| roles::run(&args[1], &o)),
         Some("probe") if args.len() > 3 => {
@@ -128,6 +174,15 @@ fn main() -> ExitCode {
             Ok(Ok(false)) => return ExitCode::FAILURE,
             r => r.map(|r| r.map(|_| ())),
         },
+        Some("test-crypto") if args.len() > 1 => {
+            match options(&args[2..]).map(|o| {
+                record("test-crypto", &o)?;
+                test_crypto::run(&args[1], &o)
+            }) {
+                Ok(Ok(false)) => return ExitCode::FAILURE,
+                r => r.map(|r| r.map(|_| ())),
+            }
+        }
         Some("test-video") if args.len() > 1 => {
             let seconds = number("the time", &args[1], 1, 600);
             match seconds.and_then(|s| Ok(test_video::run(&options(&args[2..])?, s.into()))) {

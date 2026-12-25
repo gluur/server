@@ -15,7 +15,8 @@ use std::io;
 pub use layout::REQUESTS as VIDEO_REQUESTS;
 pub use layout::Receiver;
 pub use srtp::{
-    REQUESTS as PACKET_REQUESTS, open as packet_crypto, prepare as prepare_packet_crypto,
+    REQUESTS as PACKET_REQUESTS, forget as forget_packet_crypto, open as packet_crypto,
+    prepare as prepare_packet_crypto,
 };
 pub use video::Video;
 
@@ -27,12 +28,40 @@ pub struct Size {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
+    pub trial: Trial,
     pub receiver: Receiver,
     /// Pictures per second to encode, if the computer sends that many.
     pub fps: u32,
     pub kbps: u32,
     /// A complete picture comes at least this often, in pictures.
     pub group: u32,
+}
+
+/// How long the device of the encoder stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderNode {
+    /// Only while there is an encoder. That needs the right to open it at any time.
+    Reopen,
+    /// From the start until the last encoder is gone.
+    Keep,
+    /// Until the process ends. Only for a test: it stays open while the memory pools go away.
+    KeepToExit,
+}
+
+/// What tests can change to find the cause of a problem.
+#[derive(Debug, Clone, Copy)]
+pub struct Trial {
+    pub node: EncoderNode,
+    /// Open the counters of the kernel once and read them only after the start. Otherwise open them each time, from the start.
+    pub hold_counters: bool,
+}
+
+impl Trial {
+    /// What the server does.
+    pub const NONE: Trial = Trial {
+        node: EncoderNode::Keep,
+        hold_counters: true,
+    };
 }
 
 const LANES: [i16; 5] = [2, 4, 3, 1, 0];
@@ -60,8 +89,8 @@ pub fn video(settings: Settings) -> io::Result<Video> {
     }
     let kernel = kernel::Hardware::new().map_err(io::Error::from)?;
     Ok(Video::new(
-        Box::new(kernel),
+        Box::new(kernel::Logged::new(kernel)),
         settings,
-        counters::Counters::open()?,
+        counters::Counters::open(settings.trial.hold_counters)?,
     )?)
 }

@@ -82,10 +82,12 @@ serve() {
     left=$2
     shift 2
     echo "info  $name: $*"
-    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 --filter "$filter" "$@" >"$log" 2>&1 &
+    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
     pid=$!
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
+    # It comes from another process, a moment later. There is none if an earlier server of this test was set up already.
+    grep -q '^Setup code' "$log" || sleep 1
     grep '^Setup code' "$log"
     if [ $tries -lt 20 ]; then echo "ok    $name: the server runs after $tries s"; else echo "FAIL  $name: the server does not run"; left=0; fi
     [ $tries -lt 20 ] && sleep 2 && rights

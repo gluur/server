@@ -793,6 +793,7 @@ dependencies = [
  "futures-util",
  "gluur-client",
  "gluur-core",
+ "gluur-rtc",
  "gluur-web",
  "http-body-util",
  "hyper",

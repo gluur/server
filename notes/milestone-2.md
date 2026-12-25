@@ -114,13 +114,22 @@ this in a virtual machine with root rights, also with the riscv64 program on an 
 
 Consequences:
 
-- The video role keeps the encoder device open from start to end. Before, it closed it with each encoder.
+- The video role keeps the encoder device open from the start until its last encoder is gone. Before, it closed it with each encoder. The
+  spec describes only that.
 - The web role opens the crypto engine for ten viewers before it gives up its rights, and gives a used one new keys for the next viewer.
 - Without a filter in the kernel the server does not start, unless `--filter off` says so.
 
 What is left: the video role keeps `/dev/mem` open for reading, because the encoder's pictures are at physical addresses. Somebody who
 takes over that role can read all memory, also that of the web role, but cannot write it and has no network. The filter could limit this to
 the memory of the video drivers.
+
+Result on the PCIe card (2026-12-25, commit 5e71264): the whole card hung in `card-live.sh roles` and did not answer again. The cause is
+not known. The requests to the drivers and their order were the same as in the third test. What differed for the drivers: the device of
+the encoder stayed open from the start until the process ended, and the counters in `/proc/cvitek/vi_dbg` were opened once and read only
+after the start. The own user, folder and filter were new too.
+
+`tools/card-steps.sh` now does one new thing at a time, and each step is on the disk before it is done. Since then the video role closes
+the encoder's device before the memory pools go away, as the spec says (6.2). Whether that matters is not known.
 
 ## What each role needs
 

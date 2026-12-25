@@ -12,7 +12,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,tmp/test}
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
-cp out/$ARCH/gluur out/$ARCH/gluur-watch tools/card-live.sh "$W/disk/tmp/test/"
+cp out/$ARCH/gluur out/$ARCH/gluur-watch tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
 cat > "$W/disk/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -40,6 +40,18 @@ n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1
 ./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 60 4 load 2 1
 wait
 cat live.txt
+echo "== the setup code is always there"
+for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || echo "FAIL  no code $i"; done
+echo "== the steps, one by one"
+export BOARD=sim
+for s in a b1 b2 b3 b4 b5 b6 b7 c1 d1 f3; do sh card-steps.sh $s; done
+sh card-steps.sh e1 | sed 's/^FAIL/no engine here:/'
+echo "== the reader of the output goes away"
+sh card-steps.sh c1 | head -n 2
+n=0; until [ "$(tail -n 1 steps.txt | grep -c 'END c1, exit code 0')" = 1 ] || [ $n = 20 ]; do sleep 1; n=$((n + 1)); done
+if [ $n -lt 20 ] && grep -q '^result: PASS' result-c1.txt; then echo "ok    the step came to its normal end"; else echo "FAIL  the step was cut off"; tail -n 5 steps.txt; fi
+echo "== the record"; cat steps.txt | tail -n 60
+unset BOARD
 echo "== again, with the folder of an earlier run by another user"
 mkdir -p old/web; echo '# old' >old/web/tls.key; chmod 600 old/web/tls.key
 ./gluur run --board sim --state old --listen 127.0.0.1:8444 & sleep 8; kill $!; sleep 1
@@ -59,6 +71,6 @@ else
     [ -w /dev/kvm ] && MACHINE="$MACHINE -enable-kvm -cpu host"
 fi
 # shellcheck disable=SC2086
-timeout 400 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 512 -smp 1 -nographic -no-reboot -nic none \
+timeout 560 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 512 -smp 1 -nographic -no-reboot -nic none \
     -kernel "$KERNEL" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | tee "out/root-$ARCH.txt"
 grep -q '^== end' "out/root-$ARCH.txt" && ! grep -q '^FAIL' "out/root-$ARCH.txt"

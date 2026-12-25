@@ -11,7 +11,9 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::sandbox::{self, Place, REFUSED, Role};
+use gluur_core::steps;
+
+use crate::sandbox::{self, Layers, Place, REFUSED, Role};
 use crate::{Options, start};
 
 const DEVICES: [&str; 8] = [
@@ -47,6 +49,32 @@ const FORBIDDEN: [&str; 19] = [
     "restart the device",
     "make memory that can run",
 ];
+
+/// The groups for `--only`. `user` is the user alone, without the other layers.
+const GROUPS: [&str; 7] = [
+    "files",
+    "network",
+    "processes",
+    "kernel",
+    "devices",
+    "works",
+    "user",
+];
+
+fn group(what: &str) -> &'static str {
+    match what {
+        "make a network socket" | "make a connection" | "make a local socket" => "network",
+        "start a program"
+        | "make a process"
+        | "send a signal to the starting process"
+        | "trace a process"
+        | "make memory that can run" => "processes",
+        "start a thread" | "use its own folder" => "works",
+        w if w.starts_with("open ") => "devices",
+        w if is_about_files(w) => "files",
+        _ => "kernel",
+    }
+}
 
 /// The result of an attempt that worked, and of one that could not be made.
 const WORKED: u8 = 3;
@@ -138,16 +166,26 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
         return ExitCode::from(BROKEN);
     };
     let parent = std::os::unix::process::parent_id() as usize;
+    if let Some(path) = &options.steps {
+        let _ = steps::open(path, "probe");
+    }
     // Like the real roles, before the rights are gone.
     let place = Place::new(role, options);
     let entered = sandbox::begin().and_then(|()| match layers {
         "user" => sandbox::become_user(role),
-        _ => sandbox::enter(&place, options.filter),
+        _ => sandbox::enter(
+            &place,
+            Layers {
+                filter: options.filter,
+                ..Layers::ALL
+            },
+        ),
     });
     if let Err(e) = entered {
         eprint!("{e}");
         return ExitCode::from(BROKEN);
     }
+    steps::note(format!("now: {what}"));
     // Only look at the rights: the drivers may do something when a device is opened.
     let result = match what.strip_prefix("open ") {
         Some(device) if layers == "user" => {
@@ -178,6 +216,7 @@ enum Result {
 }
 
 fn ask(role: Role, layers: &str, what: &str, options: &Options) -> io::Result<Result> {
+    steps::mark(format!("{} ({layers}): {what}", role.name()));
     let out = Command::new(std::env::current_exe()?)
         .args(["probe", role.name(), layers, what])
         .args(&options.given)
@@ -197,6 +236,15 @@ fn ask(role: Role, layers: &str, what: &str, options: &Options) -> io::Result<Re
 }
 
 pub fn test(options: &Options) -> io::Result<bool> {
+    crate::record("test-roles", options)?;
+    if let Some(only) = &options.only
+        && !GROUPS.contains(&only.as_str())
+    {
+        return Err(io::Error::other(format!(
+            "--only must be one of {GROUPS:?}"
+        )));
+    }
+    let wanted = |g: &str| options.only.as_ref().is_none_or(|o| o == g);
     start::folders(options)?;
     let password = options.state.join("web/auth.toml");
     let made = !password.exists();
@@ -210,7 +258,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
     let root = rustix::process::geteuid().is_root();
     let mut failed = 0;
     let mut line = |ok: bool, text: String| {
-        println!("{} {text}", if ok { "ok   " } else { "FAIL " });
+        say!("{} {text}", if ok { "ok   " } else { "FAIL " });
         failed += u32::from(!ok);
     };
     for role in Role::ALL {
@@ -219,7 +267,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
         let forbidden = FORBIDDEN
             .into_iter()
             .chain(devices.iter().map(String::as_str));
-        for what in forbidden {
+        for what in forbidden.filter(|w| wanted(group(w))) {
             // Without root there is no filter that knows files, only one that forbids to open any, which the web role may.
             if !root && (!options.filter || (role == Role::Web && is_about_files(what))) {
                 continue;
@@ -231,7 +279,11 @@ pub fn test(options: &Options) -> io::Result<bool> {
             }
         }
         let own = (role == Role::Web).then_some("use its own folder");
-        for what in own.into_iter().chain(["start a thread"]) {
+        for what in own
+            .into_iter()
+            .chain(["start a thread"])
+            .filter(|_| wanted("works"))
+        {
             match ask(role, "all", what, options)? {
                 Result::Worked => line(true, format!("{name} can still {what}")),
                 Result::Refused(why) | Result::Broken(why) => {
@@ -240,7 +292,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
             }
         }
         // The user alone, without the other two layers. What the devices allow is set by the system, not by us.
-        if root {
+        if root && wanted("user") {
             let password = (role != Role::Web).then_some("read the password");
             for what in password
                 .into_iter()
@@ -258,14 +310,14 @@ pub fn test(options: &Options) -> io::Result<bool> {
                     Result::Refused(why) => format!("cannot {what}: {why}"),
                     _ => format!("can {what}"),
                 };
-                println!("info  user of {name} alone {text}");
+                say!("info  user of {name} alone {text}");
             }
         }
     }
     if made {
         fs::remove_file(&password)?;
     }
-    println!(
+    say!(
         "result: {}",
         if failed == 0 {
             "PASS".into()

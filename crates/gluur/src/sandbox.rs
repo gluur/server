@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 
+use gluur_core::steps;
 use rustix::process::{DumpableBehavior, Gid, Resource, Rlimit, Uid};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -103,21 +104,51 @@ fn limit(what: Resource, most: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// The parts of the protection. The server always uses all of them, unless `--filter off` says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layers {
+    pub folder: bool,
+    pub user: bool,
+    pub filter: bool,
+}
+
+impl Layers {
+    pub const ALL: Layers = Layers {
+        folder: true,
+        user: true,
+        filter: true,
+    };
+    /// Only for tests of the hardware.
+    pub const NONE: Layers = Layers {
+        folder: false,
+        user: false,
+        filter: false,
+    };
+}
+
 /// Gives up everything that the role does not need. There is no way back.
-pub fn enter(place: &Place, filter: bool) -> io::Result<()> {
+pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
     if is_root() {
-        if let Some(root) = &place.root {
+        if let Some(root) = &place.root
+            && layers.folder
+        {
+            steps::note("change the root folder");
             rustix::process::chroot(root)?;
             rustix::process::chdir("/")?;
         }
-        become_user(place.role)?;
+        if layers.user {
+            steps::note("change the user");
+            become_user(place.role)?;
+        }
     }
     limit(Resource::Nofile, 256)?;
-    if filter {
+    if layers.filter {
+        steps::note("install the filter");
         install(place.role)?;
     } else {
         eprintln!("{}: NO filter for system calls", place.role.name());
     }
+    steps::mark(format!("{layers:?} done"));
     Ok(())
 }
 
@@ -313,9 +344,12 @@ extern "C" fn refused(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::
         *digit = b'0' + (number % 10) as u8;
         number /= 10;
     }
-    // SAFETY: both are allowed in a signal handler, and the text is valid for its length.
+    // SAFETY: all of these are allowed in a signal handler, and the text is valid for its length.
     unsafe {
         libc::write(2, text.as_ptr().cast(), text.len());
+        if let Some(file) = steps::file() {
+            libc::write(file, text.as_ptr().cast(), text.len());
+        }
         libc::_exit(REFUSED);
     }
 }

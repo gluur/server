@@ -117,6 +117,7 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
 }
 
 pub fn run(options: &Options) -> io::Result<()> {
+    crate::record("start", options)?;
     folders(options)?;
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
