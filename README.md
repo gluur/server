@@ -26,6 +26,7 @@ Delete the state folder to start again from the setup.
 | `crates/gluur-rtc` | WebRTC for one viewer, and its crypto |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/board-sim` | The simulated board |
+| `crates/board-sg2002` | Boards with the SG2002 chip: capture and H.264 |
 | `page` | The web page, built into the program |
 | `tools/bench` | Measures what a board can do |
 | `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |
@@ -46,4 +47,5 @@ GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 ## Licence
 
 BSD-3-Clause, see [LICENSE](LICENSE). The H.264 encoder of the simulated board is MIT, see
-[crates/board-sim/LICENSE-MIT](crates/board-sim/LICENSE-MIT).
+[crates/board-sim/LICENSE-MIT](crates/board-sim/LICENSE-MIT). So is the code for the video drivers of the SG2002, see
+[crates/board-sg2002/LICENSE-MIT](crates/board-sg2002/LICENSE-MIT).
