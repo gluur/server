@@ -74,6 +74,10 @@ export function problem(reply, wrong) {
     case "passkeys": return "There are too many passkeys. Remove one first.";
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
     case "no-updates": return "This is not possible on this device.";
+    case "no-network": return "The network cannot be changed on this device.";
+    case "network": return "These settings cannot work. The address and the router must be in the same network, and the router needs another address.";
+    case "radio": return "The device has no Wi-Fi, or it does not work.";
+    case "network-now": return "Other new settings are being tried, or it is too late. Look at the network again.";
     case "form": return "This file is not an update for Gluur.";
     case "signature": return "This update is not signed by the makers of Gluur, so it was not installed.";
     case "board": return "This update is for another device.";

@@ -2,7 +2,7 @@
 # All checks that need no browser and no root, on the build machine, each with a time limit:
 #   tools/check.sh
 # Everything that a check started ends with it. A server that stays behind would keep the lock of the build machine.
-# LIMIT is the time for one check in seconds. The test programs run side by side.
+# LIMIT is the time for one check in seconds. The test programs run side by side, except the one that measures the video.
 cd "$(dirname "$0")/.." || exit 1
 . tools/env.sh
 OUT=$(mktemp -d)
@@ -23,9 +23,12 @@ if [ ! -e "$OUT/failed" ]; then
     check cargo test -q -p gluur --bins >"$OUT/2-program" 2>&1 &
     for t in crates/gluur/tests/*.rs; do
         t=$(basename "$t" .rs)
+        [ "$t" = card_test ] && continue
         check cargo test -q -p gluur --test "$t" >"$OUT/3-$t" 2>&1 &
     done
     wait
+    # It measures pictures per second, and next to all the others there is not enough time for them.
+    check cargo test -q -p gluur --test card_test >"$OUT/3-card_test" 2>&1
     cat "$OUT"/[123]-*
 fi
 [ ! -e "$OUT/failed" ]

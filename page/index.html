@@ -172,6 +172,91 @@
     </details>
   </section>
 
+  <section id="network" hidden>
+    <h2>Network</h2>
+    <ul id="network-links" class="sessions"></ul>
+    <p id="network-back" hidden>The last new settings were not confirmed in time or did not work, so the ones before are back.</p>
+    <div id="network-trial" class="trial" hidden>
+      <p id="network-trial-text" role="status"></p>
+      <p><a id="network-link" hidden></a></p>
+      <button id="network-keep" type="button" class="main" hidden>Keep these settings</button>
+    </div>
+    <p id="network-problem" class="problem" role="alert"></p>
+    <details id="wifi-part" hidden>
+    <summary>Connect to a wireless network</summary>
+    <form id="wifi">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="wifi-found">Network</label>
+      <select id="wifi-found"></select>
+      <button id="wifi-search" type="button">Search again</button>
+      <p id="wifi-search-problem" class="problem" role="alert"></p>
+      <div id="wifi-name-part" hidden>
+        <label for="wifi-name">Name of the network</label>
+        <input id="wifi-name" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32">
+      </div>
+      <div id="wifi-secret-part">
+        <label for="wifi-secret">Password of the network</label>
+        <input id="wifi-secret" type="password" autocomplete="off" maxlength="63" aria-describedby="wifi-secret-hint">
+        <p id="wifi-secret-hint" class="hint"></p>
+      </div>
+      <fieldset class="choice">
+        <legend>Address</legend>
+        <label><input type="radio" name="wifi-kind" id="wifi-auto" checked> Automatic, from the router</label>
+        <label><input type="radio" name="wifi-kind" id="wifi-fixed"> Fixed</label>
+      </fieldset>
+      <fieldset id="wifi-numbers" class="numbers" hidden disabled>
+        <label for="wifi-address">Address</label>
+        <input id="wifi-address" inputmode="decimal" autocomplete="off" maxlength="15" placeholder="192.168.1.50" required>
+        <label for="wifi-mask">Network mask</label>
+        <input id="wifi-mask" autocomplete="off" maxlength="15" value="255.255.255.0" required>
+        <label for="wifi-router">Router (optional)</label>
+        <input id="wifi-router" inputmode="decimal" autocomplete="off" maxlength="15" placeholder="192.168.1.1">
+        <label for="wifi-dns">DNS servers (optional)</label>
+        <input id="wifi-dns" autocomplete="off" maxlength="50">
+      </fieldset>
+      <label for="wifi-password">Password of this device</label>
+      <input id="wifi-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Try these settings</button>
+    </form>
+    </details>
+    <details id="wifi-off-part" hidden>
+    <summary>Turn Wi-Fi off</summary>
+    <form id="wifi-off">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="wifi-off-password">Password of this device</label>
+      <input id="wifi-off-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Turn off</button>
+    </form>
+    </details>
+    <details id="wired-part">
+    <summary>Change the address of the cable connection</summary>
+    <form id="wired">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <fieldset class="choice">
+        <legend>Address</legend>
+        <label><input type="radio" name="wired-kind" id="wired-auto" checked> Automatic, from the router</label>
+        <label><input type="radio" name="wired-kind" id="wired-fixed"> Fixed</label>
+      </fieldset>
+      <fieldset id="wired-numbers" class="numbers" hidden disabled>
+        <label for="wired-address">Address</label>
+        <input id="wired-address" inputmode="decimal" autocomplete="off" maxlength="15" placeholder="192.168.1.50" required>
+        <label for="wired-mask">Network mask</label>
+        <input id="wired-mask" autocomplete="off" maxlength="15" value="255.255.255.0" required>
+        <label for="wired-router">Router (optional)</label>
+        <input id="wired-router" inputmode="decimal" autocomplete="off" maxlength="15" placeholder="192.168.1.1">
+        <label for="wired-dns">DNS servers (optional)</label>
+        <input id="wired-dns" autocomplete="off" maxlength="50">
+      </fieldset>
+      <label for="wired-password">Password of this device</label>
+      <input id="wired-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Try these settings</button>
+    </form>
+    </details>
+  </section>
+
   <section>
     <h2>Certificate</h2>
     <p id="certificate-state"></p>

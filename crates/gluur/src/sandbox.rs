@@ -27,6 +27,10 @@ pub const NOTHING: &str = "nothing";
 pub const DRIVE: &str = "drive";
 pub const DRIVES: [&str; 2] = ["cd", "disk"];
 
+/// The folder of the net role. Its settings are mounted there as [`NET_SETTINGS`], and everything else is gone after a restart.
+pub const NET: &str = "/run/gluur-net";
+pub const NET_SETTINGS: &str = "settings";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Web,
@@ -36,15 +40,19 @@ pub enum Role {
     Drive,
     /// Checks and installs one update, and ends.
     Update,
+    /// Changes the network of the device. It starts programs of the system for that, so it has only a user of its own with rights to
+    /// the network, and a filter for calls that no such program needs.
+    Net,
 }
 
 impl Role {
-    pub const ALL: [Role; 5] = [
+    pub const ALL: [Role; 6] = [
         Role::Web,
         Role::Video,
         Role::Input,
         Role::Drive,
         Role::Update,
+        Role::Net,
     ];
 
     pub fn name(self) -> &'static str {
@@ -54,6 +62,7 @@ impl Role {
             Role::Input => "input",
             Role::Drive => "drive",
             Role::Update => "update",
+            Role::Net => "net",
         }
     }
 
@@ -64,6 +73,7 @@ impl Role {
             Role::Video => 8102,
             Role::Input => 8103,
             Role::Drive => 8104,
+            Role::Net => 8105,
             // What it installs is started by root, so it must belong to root. See `without_rights`.
             Role::Update => 0,
         }
@@ -90,10 +100,12 @@ impl Place {
                 Some(f) => f.clone(),
                 None => options.state.join(NOTHING),
             },
+            Role::Net if options.board == "sim" => options.state.join("net"),
+            Role::Net => NET.into(),
         };
         // The simulated input finds the simulated screen by name, so these two must see it.
         let sees_all = options.board == "sim" && !matches!(role, Role::Web | Role::Update);
-        if sees_all || !is_root() {
+        if sees_all || role == Role::Net || !is_root() {
             return Place {
                 role,
                 root: None,
@@ -256,6 +268,24 @@ fn without_rights() -> io::Result<()> {
     Ok(())
 }
 
+/// Keeps the rights to change the network, also for the programs that this one starts, and no others.
+fn only_network_rights() -> io::Result<()> {
+    use rustix::thread::{CapabilitySet as Set, CapabilitySets, set_capabilities};
+    // Addresses and the radio; packets of DHCP; its port, 68.
+    let wanted = [Set::NET_ADMIN, Set::NET_RAW, Set::NET_BIND_SERVICE];
+    let all = wanted.into_iter().fold(Set::empty(), |a, b| a | b);
+    let sets = CapabilitySets {
+        effective: all,
+        permitted: all,
+        inheritable: all,
+    };
+    set_capabilities(None, sets)?;
+    for one in wanted {
+        rustix::thread::configure_capability_in_ambient_set(one, true)?;
+    }
+    Ok(())
+}
+
 /// Changes the user for good.
 pub fn become_user(role: Role) -> io::Result<()> {
     // These change one thread only, so there must not be others that keep the old rights.
@@ -269,7 +299,12 @@ pub fn become_user(role: Role) -> io::Result<()> {
     let (user, group) = (Uid::from_raw(role.id()), Gid::from_raw(role.id()));
     rustix::thread::set_thread_groups(&[])?;
     rustix::thread::set_thread_res_gid(group, group, group)?;
+    // Otherwise all rights go with the user.
+    rustix::thread::set_keep_capabilities(role == Role::Net)?;
     rustix::thread::set_thread_res_uid(user, user, user)?;
+    if role == Role::Net {
+        only_network_rights()?;
+    }
     // The change of the user can reset this.
     rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
     let root = Uid::ROOT;
@@ -395,13 +430,68 @@ const UPDATE: Calls = &[
 
 const NON_BLOCKING: u32 = 0x5421;
 
+/// What no program that changes the network needs. Most of it is not possible for its user anyway.
+const NOT_FOR_NET: Calls = &[
+    libc::SYS_acct,
+    libc::SYS_add_key,
+    libc::SYS_bpf,
+    libc::SYS_chroot,
+    libc::SYS_delete_module,
+    libc::SYS_finit_module,
+    libc::SYS_fsconfig,
+    libc::SYS_fsmount,
+    libc::SYS_fsopen,
+    libc::SYS_init_module,
+    libc::SYS_io_uring_enter,
+    libc::SYS_io_uring_register,
+    libc::SYS_io_uring_setup,
+    libc::SYS_kexec_load,
+    libc::SYS_keyctl,
+    libc::SYS_mount,
+    libc::SYS_mount_setattr,
+    libc::SYS_move_mount,
+    libc::SYS_open_by_handle_at,
+    libc::SYS_open_tree,
+    libc::SYS_perf_event_open,
+    libc::SYS_pidfd_getfd,
+    libc::SYS_pivot_root,
+    libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev,
+    libc::SYS_ptrace,
+    libc::SYS_reboot,
+    libc::SYS_request_key,
+    libc::SYS_setns,
+    libc::SYS_swapoff,
+    libc::SYS_swapon,
+    libc::SYS_umount2,
+    libc::SYS_unshare,
+    libc::SYS_userfaultfd,
+];
+
+/// The filter for the net role also counts for the programs that it starts, and we do not know all their calls. So it names the bad ones.
+fn install_for_net() -> io::Result<()> {
+    let missing = SeccompAction::Errno(libc::ENOSYS as u32);
+    let hide = BTreeMap::from([(libc::SYS_clone3, Vec::new())]);
+    apply(hide, SeccompAction::Allow, missing)?;
+    let mut calls: BTreeMap<i64, Vec<SeccompRule>> =
+        NOT_FOR_NET.iter().map(|c| (*c, Vec::new())).collect();
+    // No new namespaces: there it would be root.
+    let user = libc::CLONE_NEWUSER as u64;
+    calls.insert(libc::SYS_clone, vec![has(0, user, user)?]);
+    let no = SeccompAction::Errno(libc::EPERM as u32);
+    apply(calls, SeccompAction::Allow, no)
+}
+
 fn install(role: Role) -> io::Result<()> {
+    if role == Role::Net {
+        return install_for_net();
+    }
     let mut calls: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     let own: Calls = match role {
         Role::Web => WEB,
         Role::Drive => DRIVE_CALLS,
         Role::Update => UPDATE,
-        Role::Video | Role::Input => &[],
+        Role::Video | Role::Input | Role::Net => &[],
     };
     for c in COMMON.iter().chain(own) {
         calls.insert(*c, Vec::new());
@@ -422,7 +512,7 @@ fn install(role: Role) -> io::Result<()> {
     let requests: &[u32] = match role {
         Role::Web => &board_sg2002::PACKET_REQUESTS,
         Role::Video => &board_sg2002::VIDEO_REQUESTS,
-        Role::Input | Role::Drive | Role::Update => &[],
+        Role::Input | Role::Drive | Role::Update | Role::Net => &[],
     };
     let requests = requests.iter().chain([&NON_BLOCKING]);
     calls.insert(

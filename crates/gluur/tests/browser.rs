@@ -864,6 +864,79 @@ async fn missing_storage_is_explained() {
     t.no_errors(&["503 (Service Unavailable)"]);
 }
 
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn a_person_changes_the_network() {
+    let server = Server::with(&["--network-trial", "9"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup(&server).await;
+    t.click("#settings-open").await;
+    t.sees("192.0.2.10. Hardware address 02:6b:76:6d:00:01")
+        .await;
+    t.unfold("#wifi").await;
+    // It searches by itself. The names come from strangers, so they must stay text.
+    t.sees("Caf\u{e9} <b>\"1\"</b> (open, everybody can listen)")
+        .await;
+    t.js("document.querySelector('#network').scrollIntoView()")
+        .await;
+    t.picture("network-wifi-light").await;
+    t.write("#wifi-secret", "wrong password").await;
+    t.write("#wifi-password", PASSWORD).await;
+    t.click("#wifi button.main").await;
+    t.sees("Check above that they work").await;
+    t.sees("not connected. Hardware address 02:6b:76:6d:00:02")
+        .await;
+    // Nobody keeps that.
+    t.sees("so the ones before are back").await;
+    t.unfold("#wifi").await;
+    t.write("#wifi-secret", "correct horse").await;
+    t.write("#wifi-password", PASSWORD).await;
+    t.click("#wifi button.main").await;
+    t.sees("strong signal, 198.51.100.23").await;
+    t.js("document.querySelector('#network').scrollIntoView()")
+        .await;
+    t.picture("network-trial-light").await;
+    t.click("#network-keep").await;
+    t.until("!document.querySelector('#network-trial').checkVisibility()")
+        .await;
+    t.sees("Turn Wi-Fi off").await;
+
+    // A fixed address, and a mistake first.
+    t.unfold("#wired").await;
+    t.click("#wired-fixed").await;
+    t.write("#wired-address", "192.0.2.77").await;
+    t.write("#wired-router", "192.0.3.1").await;
+    t.write("#wired-password", PASSWORD).await;
+    t.click("#wired button.main").await;
+    t.sees("must be in the same network").await;
+    t.js("document.querySelector('#wired-router').value = ''")
+        .await;
+    t.write("#wired-router", "192.0.2.1").await;
+    t.size(390, 844, true).await;
+    t.dark(true).await;
+    t.js("document.querySelector('#wired').scrollIntoView()")
+        .await;
+    t.fits(390).await;
+    t.picture("network-fixed-phone-dark").await;
+    t.click("#wired button.main").await;
+    t.sees("Check above that they work").await;
+    // Somebody who opens the page at the new address sees at once what to do.
+    t.js("location.reload()").await;
+    t.sees("Check above that they work").await;
+    t.click("#network-keep").await;
+    t.until("!document.querySelector('#network-trial').checkVisibility()")
+        .await;
+    t.sees("192.0.2.77").await;
+    let used = common::lines(&server.dir.0.join("sim/sim-network.log"));
+    let last = used.last().unwrap();
+    assert!(
+        last.starts_with("wired 192.0.2.77/24") && last.contains("\"Home\" with a password"),
+        "{used:?}"
+    );
+    t.no_errors(&["422 (Unprocessable", "WebSocket"]);
+}
+
 /// A certificate for this name, and its key.
 fn certificate(name: &str) -> (String, String) {
     let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();

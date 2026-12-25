@@ -4,6 +4,7 @@ mod drive;
 mod input;
 #[allow(dead_code)]
 mod mit;
+mod network;
 mod screen;
 mod video;
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub use drive::SimDrive;
 pub use input::{SimInput, SimPower};
+pub use network::SimNetwork;
 pub use video::SimVideo;
 
 /// The simulated computer: what the input role received is sent to the video role through this socket, so that the screen can
@@ -69,4 +71,14 @@ pub fn drive(state: &Path) -> io::Result<SimDrive> {
 /// Opens the simulated power and reset buttons.
 pub fn power(state: &Path) -> io::Result<SimPower> {
     SimPower::new(&power_file(state), &computer_file(state))
+}
+
+/// Where the net role records which settings were used, without passwords.
+pub fn network_file(state: &Path) -> PathBuf {
+    state.join("sim-network.log")
+}
+
+/// Opens the simulated network.
+pub fn network(state: &Path) -> io::Result<SimNetwork> {
+    SimNetwork::new(&network_file(state))
 }

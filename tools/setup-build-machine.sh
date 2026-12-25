@@ -53,10 +53,22 @@ machine() {
     ls ./*.deb | xargs -P 2 -I{} dpkg -x {} ../root
     touch "$NK/machine/done"
 }
+# For tools/test-net.sh: a wireless network, and the program that connects to it.
+radio() {
+    local D=$NK/radio
+    [ -e "$D/done" ] && return
+    mkdir -p "$D/debs" "$D/root"
+    cd "$D/debs"
+    apt-get install -s --no-install-recommends wpasupplicant hostapd | awk '/^Inst/ { print $2 }' > ../need.txt
+    xargs apt-get download < ../need.txt
+    ls ./*.deb | xargs -P 4 -I{} dpkg -x {} ../root
+    touch ../done
+}
 rust & r=$!
+(radio) & w=$!
 (machine) & m=$!
 (qemu) & q=$!
 (cross riscv64 riscv64 riscv64; cross aarch64 aarch64 arm64) & c=$!
-wait $r; wait $c; wait $q; wait $m
+wait $r; wait $c; wait $q; wait $m; wait $w
 rustc -V
 "$CC_riscv64gc_unknown_linux_musl" --version | head -1

@@ -1,0 +1,16 @@
+[package]
+name = "gluur-net"
+description = "The network settings of the Gluur server, and how Linux uses them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+ring.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

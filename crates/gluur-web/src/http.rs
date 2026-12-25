@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
+use gluur_core::net::{FromNet, Refused, ToNet};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
@@ -32,6 +33,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::auth::{Denied, PasskeyInfo, SessionInfo, SignedIn};
 use crate::cert::{self, Certificate};
 use crate::media::{NewImage, Problem, Received};
+use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::update::Failed;
 use crate::{App, files, live};
@@ -267,6 +269,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
@@ -311,6 +314,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/update", get(version).put(update))
         .route("/api/update/permit", post(update_permit))
         .route("/api/update/back", post(go_back))
+        .route("/api/network", get(show_network).post(new_network))
+        .route("/api/network/scan", post(scan_network))
+        .route("/api/network/keep", post(keep_network))
         .route("/api/images", get(images).post(new_image))
         .route("/api/images/{name}", put(image_part).delete(delete_image))
         .route("/api/live", get(live_connection));
@@ -588,6 +594,62 @@ async fn go_back(
     app.updates.back()?;
     crate::log("back to the version before");
     Ok(Json(json!({})).into_response())
+}
+
+/// Asks the net role and shows its answer.
+async fn ask_net(app: &App, message: ToNet) -> Result<Response, Refusal> {
+    if !app.network.is_possible() {
+        return Err(Refusal(StatusCode::CONFLICT, "no-network", None));
+    }
+    let answer = app.network.ask(message).await;
+    let shown = match answer.ok_or(Denied::Busy)? {
+        FromNet::State(s) => network::state(&s),
+        FromNet::Found(all) => network::found(&all),
+        FromNet::Refused(r) => {
+            let (code, word) = match r {
+                Refused::Settings => (StatusCode::UNPROCESSABLE_ENTITY, "network"),
+                Refused::Radio => (StatusCode::CONFLICT, "radio"),
+                Refused::Now => (StatusCode::CONFLICT, "network-now"),
+                Refused::Storage => return Err(Denied::Storage.into()),
+            };
+            return Err(Refusal(code, word, None));
+        }
+    };
+    Ok(Json(shown).into_response())
+}
+
+async fn show_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
+    if !app.network.is_possible() {
+        return Ok(Json(json!({ "possible": false })).into_response());
+    }
+    ask_net(&app, ToNet::Look).await
+}
+
+async fn new_network(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    ends: Ends,
+    Json(b): Json<network::New>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip();
+    let (password, settings) = b.split();
+    app.auth.check(ip, password).await?;
+    // The role checks it again, but it would close the link to a web role that sends nonsense.
+    if !settings.is_possible() {
+        return Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "network", None));
+    }
+    let answer = ask_net(&app, ToNet::Try(settings)).await?;
+    crate::log(&format!("new network settings from {}", ip.to_canonical()));
+    Ok(answer)
+}
+
+async fn scan_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
+    ask_net(&app, ToNet::Scan).await
+}
+
+/// Who comes here has reached the device with the new settings. The net role refuses it before they are in use.
+async fn keep_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
+    ask_net(&app, ToNet::Keep).await
 }
 
 async fn sessions(State(app): State<Arc<App>>, who: SignedIn) -> Json<Vec<SessionInfo>> {

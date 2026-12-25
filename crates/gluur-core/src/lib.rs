@@ -9,6 +9,7 @@ pub mod handoff;
 pub mod input;
 pub mod link;
 pub mod media;
+pub mod net;
 pub mod power;
 #[doc(hidden)]
 pub mod random;

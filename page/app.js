@@ -7,6 +7,7 @@ import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
+import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
 import { goBack, install, restarted, showVersion } from "./update.js";
 
@@ -107,6 +108,7 @@ function openLive() {
   show(livePage);
   live.start();
   backToScreen();
+  confirmNetwork();
 }
 
 /** Keys go to the computer again. On a phone nothing is needed, and it could hide the keyboard. */
@@ -323,14 +325,32 @@ if (!("requestPointerLock" in stage)) get("capture-part", HTMLElement).hidden = 
 
 // ---- Settings ----
 
-get("settings-open", HTMLButtonElement).addEventListener("click", () => {
+function openSettings() {
   settings.showModal();
   listSessions();
   listPasskeys();
   showCertificate();
   showVersion();
+  showNetwork().then(fillNetwork);
   for (const d of settings.querySelectorAll("details")) d.open = false;
-});
+}
+get("settings-open", HTMLButtonElement).addEventListener("click", openSettings);
+
+/** Somebody who comes with new network settings must confirm them, so show that at once. */
+async function confirmNetwork() {
+  if ((await showNetwork()) !== "trial" || settings.open || livePage.hidden) return;
+  openSettings();
+  get("network", HTMLElement).scrollIntoView();
+}
+
+for (const [id, send] of /** @type {const} */ ([["wired", sendWired], ["wifi", sendWifi], ["wifi-off", sendWifiOff]])) {
+  onSubmit(get(id, HTMLFormElement), async () => {
+    const text = await send();
+    // The fields go back to what is in the page, so close them.
+    if (!text) for (const d of get("network", HTMLElement).querySelectorAll("details")) d.open = false;
+    return text;
+  });
+}
 
 /** A short name for a browser, from what it says about itself. @param {string} agent */
 function browserName(agent) {

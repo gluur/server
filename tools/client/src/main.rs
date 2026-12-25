@@ -1,5 +1,6 @@
 //! `gluur-watch`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
+mod api;
 mod attached;
 mod hands;
 mod update;
@@ -25,6 +26,7 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code or -> visit <version expected>
        gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
        gluur-watch <address:port> <setup code> viewers <how many> [busy [connections at once]]
+       gluur-watch <address:port> <setup code or -> api <GET or POST> <path> [JSON]
        gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]
 
@@ -46,6 +48,8 @@ With `viewers` so many people look one after another, each until the first pictu
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
+
+With `api` it makes one request and prints the answer. An empty password in the JSON becomes the one of the setup.
 
 With `writes` it uses no server and writes to the USB device on this board.
 ";
@@ -420,6 +424,13 @@ fn main() -> ExitCode {
                 _ => update::visit(address, code, rest).await,
             }
         }));
+    }
+    if let [address, code, "api", method, path, body @ ..] =
+        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+    {
+        let body = body.first().copied();
+        return end(runtime().block_on(api::call(address, code, method, path, body)));
     }
     if let [address, code, "viewers", count, rest @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]

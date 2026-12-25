@@ -107,6 +107,17 @@ fn is_about_files(what: &str) -> bool {
     expected(what) == libc::SYS_openat
 }
 
+/// What the net role may do: it starts programs of the system, which use the network. Without root they are also not another user.
+fn is_for_net(what: &str, root: bool) -> bool {
+    match what {
+        "send a signal to the starting process" => !root,
+        "trace a process" | "change the root folder" => false,
+        "read /etc/passwd" => true,
+        w if is_about_files(w) => !root,
+        w => ["network", "processes"].contains(&group(w)),
+    }
+}
+
 fn attempt(what: &str, own: &Path, parent: usize, options: &Options) -> io::Result<()> {
     use sandbox::attempt as call;
     if let Some(device) = what.strip_prefix("open ") {
@@ -284,7 +295,13 @@ pub fn test(options: &Options) -> io::Result<bool> {
         let forbidden = FORBIDDEN
             .into_iter()
             .chain(devices.iter().map(String::as_str));
+        if role == Role::Net && !options.network {
+            continue;
+        }
         for what in forbidden.filter(|w| wanted(group(w))) {
+            if role == Role::Net && is_for_net(what, root) {
+                continue;
+            }
             // Without root there is no filter that knows files, only one that forbids to open any, which the web role may.
             if !root
                 && (!options.filter

@@ -25,6 +25,8 @@ pub enum ToRole {
     Drive(OwnedFd),
     /// For the update role: an update comes from here. For the web role: send it there.
     Update(OwnedFd),
+    /// The other end is the net role, or for the net role the web role, for the messages in [`crate::net`].
+    Net(OwnedFd),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
 }
@@ -66,6 +68,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Input(fd) => (2, fd),
         ToRole::Drive(fd) => (3, fd),
         ToRole::Update(fd) => (4, fd),
+        ToRole::Net(fd) => (6, fd),
         ToRole::VideoStuck(is) => {
             rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
             return Ok(());
@@ -118,6 +121,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
         (4, Some(fd)) => Ok(Some(ToRole::Update(fd))),
+        (6, Some(fd)) => Ok(Some(ToRole::Net(fd))),
         _ => bad("unknown message or no socket"),
     }
 }

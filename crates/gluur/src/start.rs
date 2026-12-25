@@ -14,7 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use crate::Options;
 use crate::sandbox::{self, Role};
 
-const NAMES: [&str; 4] = ["web", "video", "input", "drive"];
+const NAMES: [&str; 5] = ["web", "video", "input", "drive", "net"];
 const WEB: usize = 0;
 const VIDEO: usize = 1;
 const INPUT: usize = 2;
@@ -99,6 +99,10 @@ pub fn folders(options: &Options) -> io::Result<()> {
     for f in ["proc", sandbox::DRIVES[0], sandbox::DRIVES[1]] {
         folder(&state.join(sandbox::DRIVE).join(f))?;
     }
+    let net = state.join("net");
+    if options.network {
+        folder(&net)?;
+    }
     if sim {
         folder(&state.join("sim"))?;
     }
@@ -124,6 +128,10 @@ pub fn folders(options: &Options) -> io::Result<()> {
         std::os::unix::fs::lchown(&web, Some(id), Some(id))?;
     }
     images(&web.join("images"))?;
+    if options.network {
+        let id = Some(Role::Net.id());
+        std::os::unix::fs::lchown(&net, id, id)?;
+    }
     if sim {
         // The simulated input finds the simulated screen by name.
         for f in [state, &state.join("sim")] {
@@ -203,6 +211,47 @@ impl Watch {
         self.down = down.then(|| self.down.unwrap_or(now));
         self.down.is_some_and(|t| now >= t + TOO_LONG)
     }
+}
+
+/// Makes the folder in which the net role finds its settings, and our own program for `udhcpc`. The role cannot reach the real places,
+/// because only root may look into the folders above them.
+fn network(options: &Options) -> io::Result<()> {
+    use rustix::mount::mount_bind;
+    if !sandbox::is_root() {
+        return Err(io::Error::other("only root can change it"));
+    }
+    sandbox::own_mounts()?;
+    let place = Path::new(sandbox::NET);
+    let is = |path: &Path| std::fs::symlink_metadata(path);
+    if is(place).is_err() {
+        std::fs::create_dir(place)?;
+    }
+    if !is(place)?.is_dir() {
+        return Err(io::Error::other(format!(
+            "{} is no folder",
+            place.display()
+        )));
+    }
+    std::fs::set_permissions(place, std::fs::Permissions::from_mode(0o755))?;
+    // While it belongs to root, nobody can put a link there. An earlier role may have left some.
+    std::os::unix::fs::lchown(place, Some(0), Some(0))?;
+    let (settings, event) = (
+        place.join(sandbox::NET_SETTINGS),
+        place.join(gluur_net::EVENT),
+    );
+    for f in [&settings, &event] {
+        match is(f) {
+            Err(_) => {}
+            Ok(m) if m.is_dir() => std::fs::remove_dir(f)?,
+            Ok(_) => std::fs::remove_file(f)?,
+        }
+    }
+    std::fs::create_dir(&settings)?;
+    std::fs::File::create_new(&event)?;
+    mount_bind(options.state.join("net"), &settings)?;
+    mount_bind(std::env::current_exe()?, &event)?;
+    let id = Some(Role::Net.id());
+    std::os::unix::fs::lchown(place, id, id)
 }
 
 #[derive(PartialEq)]
@@ -315,6 +364,7 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
     let ((a, b), message): (_, fn(OwnedFd) -> ToRole) = match other.name {
         "video" => (handoff::stream_pair()?, ToRole::Video),
         "input" => (handoff::stream_pair()?, ToRole::Input),
+        "net" => (handoff::stream_pair()?, ToRole::Net),
         _ => (handoff::pair()?, ToRole::Drive),
     };
     web.give(message(a));
@@ -447,6 +497,14 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         options.no_images = true;
         options.given.extend(["--no-images".into(), "on".into()]);
     }
+    if options.network
+        && options.board != "sim"
+        && let Err(e) = network(&options)
+    {
+        gluur_core::log!("start: the network cannot be changed: {e}");
+        options.network = false;
+        options.given.extend(["--network".into(), "off".into()]);
+    }
     let options = &options;
     let mut watch = Watch::new(options);
     let mut updating = Updating {
@@ -478,7 +536,11 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             if ran && role.running.is_none() && role.name == "input" {
                 watch.release();
             }
-            let wanted = options.video || role.name != "video";
+            let wanted = match role.name {
+                "video" => options.video,
+                "net" => options.network,
+                _ => true,
+            };
             if wanted && role.running.is_none() && Instant::now() >= role.start {
                 if role.name == "video" && stuck.in_use(options) {
                     role.wait(false);

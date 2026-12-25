@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::input::ToInput;
 use crate::media::Image;
+use crate::net::{Link, Settings, Station};
 use crate::power::{Button, Computer, Usb};
 use crate::video::{Picture, Signal};
 
@@ -116,4 +117,19 @@ pub trait PowerButtons {
     fn set(&mut self, button: Button, down: bool) -> io::Result<()>;
 
     fn computer(&mut self, now: Instant) -> Computer;
+}
+
+/// The network connections of the device itself.
+pub trait Network {
+    fn links(&mut self) -> Vec<Link>;
+
+    /// Looks for wireless networks. This may take some seconds.
+    fn scan(&mut self) -> io::Result<Vec<Station>>;
+
+    /// Uses these settings, and leaves alone what is the same as in `before`. They were checked, and no password in them is `Same`.
+    /// An error means that something could not even be tried. A router that does not answer is no error.
+    fn apply(&mut self, before: Option<&Settings>, now: &Settings) -> io::Result<()>;
+
+    /// Called at least every few seconds.
+    fn work(&mut self, _now: Instant) {}
 }

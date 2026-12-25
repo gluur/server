@@ -275,3 +275,6 @@ in one of 8 runs before, so this fits the explanation but does not strictly prov
 
 **Seen once and not explained:** `large_pictures_get_through_a_network_without_room` failed in one complete run, with 487 of 1257 packets lost and a delay of 4 s. It passed in
 more than 30 runs after that, with and without load, before and after these changes.
+
+**A test that needs quiet:** `the_video_test_passes_and_stores_a_sample` sometimes measured 15 to 25 instead of 30 pictures/s in `tools/check.sh`. Next to the other test
+programs, which are slow builds and all run at once, it failed 8 of 8 times, and alone it passed 34 of 34. So the script now runs it after the others. The limit is the same.

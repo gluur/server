@@ -16,7 +16,7 @@ use crate::Report;
 const KEPT: &str = "gluur-watch.password";
 
 /// Sets up the server, or logs in when the code is `-`. Returns the password too.
-async fn enter(address: SocketAddr, code: &str) -> (Client, String) {
+pub async fn enter(address: SocketAddr, code: &str) -> (Client, String) {
     let mut c = Client {
         address,
         cookie: None,

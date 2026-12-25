@@ -47,10 +47,13 @@ Usage: gluur run --board <name> --state <folder> [options]
   --key-pace <ms>            time from one key report to the next; normally 5
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
+  --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
+            root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
+  --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --video           `off`: leave the video hardware alone, for a test of the other parts
@@ -61,7 +64,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --only <group>    test-roles: only this group of attempts
   --groups          `off`: hand each video packet to the kernel on its own
 
-As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104. The one that installs an update stays root, but
+As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105. The one that installs an update stays root, but
 without the special rights of root, and sees only the folder of the versions.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
@@ -93,6 +96,9 @@ pub struct Options {
     /// Whose signatures count for updates.
     pub update_keys: Vec<PublicKey>,
     pub trial_time: Duration,
+    /// The owner can change the network of the device.
+    pub network: bool,
+    pub network_trial: Duration,
     /// What the starting process says about this version. Only for the roles.
     pub info: Info,
     /// Filter the system calls of the roles.
@@ -121,6 +127,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         (None, None, 5, false, None);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
+    let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
     let mut args = args.iter();
     while let Some(name) = args.next() {
@@ -159,6 +166,10 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--trial-time" => {
                 trial_time = Duration::from_secs(number(name, value, 1, 86_400)?.into());
             }
+            "--network" => network = Some(switch(name, value)?),
+            "--network-trial" => {
+                network_trial = Duration::from_secs(number(name, value, 1, 3600)?.into());
+            }
             "--info" => info = Info::read(value).ok_or("bad --info")?,
             "--steps" => steps = Some(PathBuf::from(value)),
             "--only" => only = Some(value.clone()),
@@ -175,6 +186,8 @@ fn options(args: &[String]) -> Result<Options, String> {
         return Err(format!("unknown board {board}"));
     }
     Ok(Options {
+        network: network.unwrap_or(board == "sim"),
+        network_trial,
         board,
         state: state.ok_or("--state is missing")?,
         listen,
@@ -242,6 +255,13 @@ fn number(name: &str, value: &str, least: u32, most: u32) -> Result<u32, String>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `udhcpc` starts us for each event of an address.
+    if let Some(done) = args.first().and_then(|a| gluur_net::dhcp_event(a)) {
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let result = match args.first().map(String::as_str) {
         Some("run") => options(&args[1..]).and_then(|o| match o.trial {
             Some(_) => Err("--trial is only for test-video".into()),
@@ -358,6 +378,8 @@ mod tests {
             "--board sim --state x --usb-id 0000:0001",
             "--board sim --state x --update-key 12",
             "--board sim --state x --trial-time 0",
+            "--board sim --state x --network 1",
+            "--board sim --state x --network-trial 0",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

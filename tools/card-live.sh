@@ -65,7 +65,7 @@ rights() (
     for pid in $(roles); do
         count=$((count + 1))
         role=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | sed "s|^$here/gluur role ||; s/ .*//")
-        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; drive) id=8104; root=$state/drive ;; *) id=8103; root=$state/nothing ;; esac
+        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; drive) id=8104; root=$state/drive ;; net) id=8105; root=/ ;; *) id=8103; root=$state/nothing ;; esac
         case "$board $role" in "sim video" | "sim input" | "sim drive") root=/ ;; esac
         [ "$filter" = on ] && mode=2 || mode=0
         is=$(awk '
@@ -74,11 +74,15 @@ rights() (
             $1 == "CapPrm:" || $1 == "CapEff:" { printf "%s %s ", $1, $2 }
             $1 == "NoNewPrivs:" || $1 == "Seccomp:" { printf "%s %s ", $1, $2 }' "/proc/$pid/status")
         no=0000000000000000
+        # This one may change the network, and nothing else.
+        [ "$role" = net ] && no=0000000000003400
         want="Uid: $id $id $id $id Gid: $id $id $id $id groups 0 CapPrm: $no CapEff: $no NoNewPrivs: 1 Seccomp: $mode "
-        if [ "$is" = "$want" ]; then echo "ok    $role runs as $id, without other rights, filter $filter"; else echo "FAIL  $role: $is, and not $want"; fi
+        if [ "$is" = "$want" ]; then echo "ok    $role runs as $id, with rights $no, filter $filter"; else echo "FAIL  $role: $is, and not $want"; fi
         if [ "$(readlink "/proc/$pid/root")" = "$root" ]; then echo "ok    $role sees only $root"; else echo "FAIL  $role sees $(readlink "/proc/$pid/root")"; fi
     done
-    [ $count = 4 ] || echo "FAIL  $count roles run, and not 4"
+    # On a real board the net role runs only with --network on, and this script does not say that.
+    [ "$board" = sim ] && wanted=5 || wanted=4
+    [ $count = $wanted ] || echo "FAIL  $count roles run, and not $wanted"
 )
 # The simulated board has its own. Otherwise a folder that is not there, so that nothing touches the lines.
 [ "$board" = sim ] && lines= || lines="--buttons-at $here/no-lines"

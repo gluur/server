@@ -6,11 +6,12 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use gluur_core::board::{InputSink, PowerButtons, VideoSource, VirtualDrive};
+use gluur_core::board::{InputSink, Network, PowerButtons, VideoSource, VirtualDrive};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
+use gluur_core::net::ToNet;
 use gluur_core::power::{Button, FromInput, PowerState, Presser, Usb};
 use gluur_core::video::{FromVideo, ToVideo};
 use gluur_core::{busy, steps};
@@ -53,6 +54,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 },
                 control,
                 info: options.info,
+                network: options.network,
                 crypto: engine.then_some(board_sg2002::packet_crypto),
                 groups: options.groups,
             })?;
@@ -101,7 +103,53 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             sandbox::enter(&place, layers)?;
             update(&control, options, &place)
         }
+        "net" => {
+            let place = Place::new(Role::Net, options);
+            let sim = options.board == "sim";
+            let simulated = sim
+                .then(|| board_sim::network(&options.state.join("sim")))
+                .transpose()?;
+            rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+            sandbox::enter(&place, layers)?;
+            let (system, folder): (Box<dyn Network>, _) = match simulated {
+                Some(s) => (Box::new(s), place.inside),
+                None => (
+                    Box::new(gluur_net::Linux::new(&place.inside)?),
+                    place.inside.join(sandbox::NET_SETTINGS),
+                ),
+            };
+            let keeper = gluur_net::Keeper::new(system, &folder, options.network_trial);
+            net(&control, keeper)
+        }
         _ => Err(io::Error::other("unknown role")),
+    }
+}
+
+/// How often the helpers of the network are looked at.
+const HELPERS: Duration = Duration::from_secs(2);
+
+/// Answers the web role. It ends when the starting process goes away, and then the network stays as it is.
+fn net(control: &OwnedFd, mut keeper: gluur_net::Keeper) -> io::Result<()> {
+    let mut link: Option<Link<ToNet>> = None;
+    loop {
+        let now = Instant::now();
+        let next = keeper.next().map(|t| t.saturating_duration_since(now));
+        if !wait(
+            control,
+            &mut link,
+            Some(next.unwrap_or(HELPERS).min(HELPERS)),
+        )? {
+            return Ok(());
+        }
+        keeper.work(Instant::now());
+        while let Some(message) = next_message(&mut link, "net") {
+            let answer = keeper.answer(message, Instant::now());
+            if let Some(l) = &mut link
+                && link::send(&mut l.socket, &answer).is_err()
+            {
+                link = None;
+            }
+        }
     }
 }
 
@@ -310,7 +358,7 @@ fn wait<M: Message>(
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
             Some(ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_)) => {}
-            Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
+            Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),
                     inbox: Inbox::default(),

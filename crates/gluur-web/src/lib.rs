@@ -10,6 +10,7 @@ mod http;
 mod hub;
 mod live;
 mod media;
+mod network;
 mod passkey;
 mod send;
 mod update;
@@ -42,6 +43,8 @@ pub struct Config {
     pub control: OwnedFd,
     /// What the starting process says about this version.
     pub info: gluur_update::link::Info,
+    /// There is a role for the network settings.
+    pub network: bool,
     /// Protects video packets, if the board has something for that.
     pub crypto: Option<OpenPacketCrypto>,
     /// Hand several video packets to the kernel at once, if it can do that.
@@ -57,6 +60,7 @@ struct App {
     control: Arc<UnixStream>,
     updates: Arc<update::Updates>,
     images: media::Images,
+    network: Arc<network::Net>,
 }
 
 impl App {
@@ -154,6 +158,7 @@ async fn web(
     let (crypto, groups) = (config.crypto, config.groups);
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
     let updates = Arc::new(update::Updates::new(config.info, control.clone()));
+    let network = Arc::new(network::Net::new(config.network));
     let app = Arc::new(App {
         auth,
         certificate: certificate.clone(),
@@ -163,11 +168,12 @@ async fn web(
         control: control.clone(),
         updates: updates.clone(),
         images,
+        network: network.clone(),
     });
     let router = http::router(app);
     tokio::select! {
         r = http::serve(listener, certificate, router) => r,
-        r = links(control, to_hub, updates) => r,
+        r = links(control, to_hub, updates, network) => r,
     }
 }
 
@@ -182,6 +188,7 @@ async fn links(
     control: Arc<UnixStream>,
     hub: mpsc::Sender<ToHub>,
     updates: Arc<update::Updates>,
+    network: Arc<network::Net>,
 ) -> io::Result<()> {
     loop {
         control.readable().await?;
@@ -198,6 +205,10 @@ async fn links(
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
             Some(ToRole::Update(fd)) => {
                 updates.connected(stream(fd)?);
+                continue;
+            }
+            Some(ToRole::Net(fd)) => {
+                network.connected(stream(fd)?);
                 continue;
             }
         };

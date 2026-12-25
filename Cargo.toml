@@ -15,6 +15,7 @@ publish = false
 board-sg2002 = { path = "crates/board-sg2002" }
 board-sim = { path = "crates/board-sim" }
 gluur-core = { path = "crates/gluur-core" }
+gluur-net = { path = "crates/gluur-net" }
 gluur-web = { path = "crates/gluur-web" }
 gluur-rtc = { path = "crates/gluur-rtc" }
 gluur-update = { path = "crates/gluur-update" }
