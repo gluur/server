@@ -1,8 +1,10 @@
 //! Connects the open pages with the video and input roles, and sends the video over WebRTC.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,7 @@ use axum::body::Bytes;
 use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
+use gluur_core::media::{self, DriveState, Image, ToDrive};
 use gluur_core::power::{FromInput, PowerState, Press};
 use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
 use gluur_rtc::Viewer;
@@ -54,8 +57,8 @@ pub struct Screen {
     pub missing: bool,
 }
 
-/// What the pages show about keyboard, mouse and power.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the pages show about keyboard, mouse, power and the drive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Desk {
     /// The only page whose keys, mouse and power presses count.
     pub controller: Option<PageId>,
@@ -63,6 +66,8 @@ pub struct Desk {
     pub ready: bool,
     /// `None`: there are no power buttons.
     pub power: Option<PowerState>,
+    /// `None`: there is no virtual drive.
+    pub drive: Option<DriveState>,
 }
 
 /// A picture for a page without WebRTC.
@@ -116,8 +121,18 @@ pub enum ToHub {
         page: PageId,
         press: Press,
     },
+    /// The same for the virtual drive. Without a file the image could not be opened.
+    Insert {
+        page: PageId,
+        image: Image,
+        file: Option<File>,
+    },
+    Eject {
+        page: PageId,
+    },
     VideoRole(UnixStream),
     InputRole(UnixStream),
+    Drive(OwnedFd),
 }
 
 struct Page {
@@ -207,6 +222,8 @@ pub struct Hub {
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
     input: Option<InputRole>,
+    /// To the input role, for the virtual drive.
+    drive: Option<OwnedFd>,
     /// What the page with control holds down.
     held: Held,
     /// The socket is full; wait until it takes packets again.
@@ -252,6 +269,7 @@ impl Hub {
             pages: HashMap::new(),
             video: None,
             input: None,
+            drive: None,
             held: Held::default(),
             blocked: false,
             wanted: Wanted::No,
@@ -424,7 +442,10 @@ impl Hub {
                 }
             }
             // The page may not know yet that it has lost control, so this is no reason to close it.
-            ToHub::Input { page, .. } | ToHub::Press { page, .. }
+            ToHub::Input { page, .. }
+            | ToHub::Press { page, .. }
+            | ToHub::Insert { page, .. }
+            | ToHub::Eject { page }
                 if self.controller() != Some(page) => {}
             ToHub::Input { event, .. } => {
                 self.held.note(&event, now);
@@ -436,6 +457,17 @@ impl Hub {
                 }
                 self.pass_on(ToInput::Press(press));
             }
+            ToHub::Insert { page, image, file } => {
+                if let Some(p) = self.pages.get(&page) {
+                    crate::log(&format!("{} inserts {}", p.remote, image.name()));
+                }
+                let Some(file) = file else {
+                    return self.drive_problem();
+                };
+                self.tell_drive(&ToDrive::Insert(image), Some(&file));
+            }
+            ToHub::Eject { .. } => self.tell_drive(&ToDrive::Eject, None),
+            ToHub::Drive(fd) => self.drive = Some(fd),
             ToHub::VideoRole(s) => {
                 let (from, to) = s.into_split();
                 self.video = Some(VideoRole {
@@ -455,7 +487,7 @@ impl Hub {
                 });
                 // A new role has nothing down. The page repeats what is still held.
                 self.held = Held::default();
-                self.show_desk(|d| (d.ready, d.power) = (false, None));
+                self.no_input();
             }
         }
     }
@@ -491,7 +523,27 @@ impl Hub {
 
     fn lose_input(&mut self) {
         self.input = None;
-        self.show_desk(|d| (d.ready, d.power) = (false, None));
+        self.no_input();
+    }
+
+    fn no_input(&self) {
+        self.show_desk(|d| (d.ready, d.power, d.drive) = (false, None, None));
+    }
+
+    fn tell_drive(&mut self, m: &ToDrive, file: Option<&File>) {
+        let Some(d) = &self.drive else { return };
+        if let Err(e) = media::send(d, m, file.map(AsFd::as_fd)) {
+            crate::log(&format!("the drive does not answer: {e}"));
+            self.drive_problem();
+        }
+    }
+
+    fn drive_problem(&self) {
+        self.show_desk(|d| {
+            if let Some(d) = &mut d.drive {
+                d.problem = true;
+            }
+        });
     }
 
     fn input_data(&mut self, read: io::Result<usize>) {
@@ -502,6 +554,7 @@ impl Hub {
                     Ok(Some(FromInput::Power(p))) => {
                         self.show_desk(|d| (d.ready, d.power) = (true, p));
                     }
+                    Ok(Some(FromInput::Drive(s))) => self.show_desk(|d| d.drive = s),
                     Ok(None) => return,
                     Err(e) => {
                         crate::log(&format!("the input role sent something wrong: {e}"));
@@ -515,7 +568,7 @@ impl Hub {
 
     fn show_desk(&self, change: impl FnOnce(&mut Desk)) {
         self.desk.send_if_modified(|desk| {
-            let old = *desk;
+            let old = desk.clone();
             change(desk);
             *desk != old
         });

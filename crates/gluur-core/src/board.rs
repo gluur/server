@@ -1,9 +1,11 @@
 //! What a board provides. A new board implements these traits in its own crate.
 
+use std::fs::File;
 use std::io;
 use std::time::Duration;
 
 use crate::input::ToInput;
+use crate::media::Image;
 use crate::power::Button;
 use crate::video::{Picture, Signal};
 
@@ -70,6 +72,15 @@ pub trait InputSink {
     /// The values were checked already. This must not wait for the computer, which may be off: the same role times the power buttons.
     /// Presses of the power buttons do not come here.
     fn send(&mut self, event: &ToInput) -> io::Result<()>;
+}
+
+/// A drive that the attached computer sees, with a CD or USB disk that it can only read.
+pub trait VirtualDrive {
+    /// The file was checked already, and the drive is empty. Like [`InputSink::send`], this must not wait for the computer.
+    fn insert(&mut self, image: &Image, file: File, size: u64) -> io::Result<()>;
+
+    /// To eject from an empty drive is fine.
+    fn eject(&mut self) -> io::Result<()>;
 }
 
 /// The power and reset buttons of the attached computer.

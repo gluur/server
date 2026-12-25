@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::link::Message;
+use crate::media::{DriveState, Image, NAME_MAX};
 use crate::wire::{Bad, Fields};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,17 +82,27 @@ pub struct PowerState {
 }
 
 /// From the input role to the web role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromInput {
     /// `None`: this board has no power buttons.
     Power(Option<PowerState>),
+    /// `None`: this board has no virtual drive.
+    Drive(Option<DriveState>),
 }
 
 impl Message for FromInput {
-    const MAX: usize = 8;
+    const MAX: usize = NAME_MAX + 4;
 
     fn write(&self, out: &mut Vec<u8>) {
-        let FromInput::Power(state) = self;
+        let state = match self {
+            FromInput::Power(state) => state,
+            FromInput::Drive(None) => return out.push(3),
+            FromInput::Drive(Some(d)) => {
+                out.extend_from_slice(&[4, d.problem.into(), d.inserted.is_some().into()]);
+                out.extend_from_slice(d.inserted.as_ref().map_or(&[], |i| i.name().as_bytes()));
+                return;
+            }
+        };
         let Some(s) = state else {
             return out.push(1);
         };
@@ -120,6 +131,12 @@ impl Message for FromInput {
                     n => Busy::Pressing(Press::from_number(n)?),
                 };
                 Ok(FromInput::Power(Some(PowerState { on, busy })))
+            }
+            3 => Ok(FromInput::Drive(None)),
+            4 => {
+                let problem = f.flag()?;
+                let inserted = f.flag()?.then(|| Image::read(f)).transpose()?;
+                Ok(FromInput::Drive(Some(DriveState { inserted, problem })))
             }
             k => Err(Bad::Kind(k)),
         }

@@ -142,6 +142,7 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::{DriveState, Image};
     use crate::power::{Busy, FromInput, PowerState};
     use crate::random::Random;
 
@@ -196,7 +197,7 @@ mod tests {
     #[test]
     fn random_bytes_do_no_harm() {
         survives::<ToInput>(4);
-        survives::<FromInput>(2);
+        survives::<FromInput>(4);
         let mut random = Random::new(3);
         for _ in 0..300_000 {
             let bytes = random.nearly(4, 10);
@@ -210,8 +211,14 @@ mod tests {
     }
 
     #[test]
-    fn the_state_of_the_power_survives_the_way() {
-        let mut all = vec![FromInput::Power(None)];
+    fn the_state_of_power_and_drive_survives_the_way() {
+        let mut all = vec![FromInput::Power(None), FromInput::Drive(None)];
+        for inserted in [None, Image::new("a.iso")] {
+            for problem in [false, true] {
+                let inserted = inserted.clone();
+                all.push(FromInput::Drive(Some(DriveState { inserted, problem })));
+            }
+        }
         for on in [None, Some(false), Some(true)] {
             let pressing = Press::ALL.map(Busy::Pressing);
             for busy in pressing.into_iter().chain([Busy::No, Busy::Waiting]) {

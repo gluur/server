@@ -9,6 +9,7 @@ mod files;
 mod http;
 mod hub;
 mod live;
+mod media;
 mod send;
 
 use std::io;
@@ -47,6 +48,7 @@ struct App {
     screen: watch::Receiver<hub::Screen>,
     desk: watch::Receiver<hub::Desk>,
     control: Arc<UnixStream>,
+    images: media::Images,
 }
 
 impl App {
@@ -74,8 +76,8 @@ impl Web {
     pub fn new(config: Config) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            // Only for password checks, and only one of them runs at a time.
-            .max_blocking_threads(2)
+            // For one password check, one upload, and other work with images.
+            .max_blocking_threads(3)
             .build()?;
         let listener = {
             let _inside = runtime.enter();
@@ -124,6 +126,7 @@ async fn web(
     udp: std::net::UdpSocket,
 ) -> io::Result<()> {
     let (tls, fingerprint) = cert::load(&config.state, names())?;
+    let images = media::Images::load(&config.state.join("images"))?;
     let auth = Auth::load(&config.state, Cost::default())?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
@@ -148,6 +151,7 @@ async fn web(
         screen,
         desk,
         control: control.clone(),
+        images,
     });
     let router = http::router(app);
     tokio::select! {
@@ -175,6 +179,7 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>) -> io::Result
             None => return Ok(()),
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
+            Some(ToRole::Drive(fd)) => ToHub::Drive(fd),
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }

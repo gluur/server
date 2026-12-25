@@ -21,6 +21,8 @@ pub enum ToRole {
     Video(OwnedFd),
     /// The other end is the input role, or for the input role the web role.
     Input(OwnedFd),
+    /// The same two roles, for the messages in [`crate::media`].
+    Drive(OwnedFd),
 }
 
 /// From the web role.
@@ -52,6 +54,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
     let (kind, fd) = match &message {
         ToRole::Video(fd) => (1, fd),
         ToRole::Input(fd) => (2, fd),
+        ToRole::Drive(fd) => (3, fd),
     };
     let fds = [fd.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -97,6 +100,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     match (data[0], fd) {
         (1, Some(fd)) => Ok(Some(ToRole::Video(fd))),
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
+        (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
         _ => bad("unknown message or no socket"),
     }
 }

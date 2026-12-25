@@ -12,6 +12,7 @@ use gluur_core::link::Message;
 use gluur_core::video::{Picture, Signal};
 use gluur_core::wire::Fields;
 
+use crate::drive;
 use crate::input::open_computer;
 use crate::mit::h264::H264Encoder;
 use crate::screen::{HEIGHT, Screen, WIDTH};
@@ -86,7 +87,9 @@ impl VideoSource for SimVideo {
         let read = self.computer.read_at(&mut state, 0);
         let on = !(read.is_ok() && state == *b"off");
         if on && !self.on {
+            let disk = std::mem::take(&mut self.screen.disk);
             self.screen = Screen::new();
+            self.screen.disk = disk;
         }
         self.on = on;
         if !on {
@@ -118,9 +121,11 @@ impl VideoSource for SimVideo {
         if kind == b"stuck" || !self.on {
             return Ok(None);
         }
-        let mut buf = [0; 32];
+        let mut buf = [0; 128];
         while let Ok(n) = self.input.recv(&mut buf) {
-            if let Ok(event) = ToInput::read(&mut Fields(&buf[..n])) {
+            if let Some(text) = drive::text(&buf[..n]) {
+                self.screen.disk = text;
+            } else if let Ok(event) = ToInput::read(&mut Fields(&buf[..n])) {
                 self.screen.input(&event);
             }
         }

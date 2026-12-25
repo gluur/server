@@ -9,10 +9,10 @@ const PATIENCE = 6000;
 
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {{ on: boolean | null, pressing: Press | null, waiting: boolean }} Power */
-/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null }} Control who controls the computer */
+/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, drive: import("./drive.js").Drive | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, ready: false, power: null };
+const NOBODY = { mine: false, taken: false, ready: false, power: null, drive: null };
 
 export class Live {
   /**
@@ -72,6 +72,15 @@ export class Live {
   /** Takes control, also from another page. */
   takeControl() {
     this.ask({ type: "control" });
+  }
+
+  /** @param {string} name an image on the device */
+  insert(name) {
+    this.ask({ type: "insert", name });
+  }
+
+  eject() {
+    this.ask({ type: "eject" });
   }
 
   /** @param {Press} press */

@@ -261,32 +261,47 @@ const WEB: Calls = &[
     libc::SYS_epoll_ctl,
     libc::SYS_epoll_pwait,
     libc::SYS_eventfd2,
+    libc::SYS_fdatasync,
     libc::SYS_fstat,
+    libc::SYS_fstatfs,
     libc::SYS_fsync,
+    libc::SYS_ftruncate,
+    libc::SYS_getdents64,
     libc::SYS_getpeername,
     libc::SYS_getsockname,
     libc::SYS_getsockopt,
+    libc::SYS_mkdirat,
     libc::SYS_newfstatat,
     libc::SYS_openat,
     libc::SYS_renameat2,
     libc::SYS_setsockopt,
     libc::SYS_shutdown,
+    libc::SYS_statfs,
     libc::SYS_statx,
     libc::SYS_uname,
     libc::SYS_unlinkat,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_epoll_wait,
     #[cfg(target_arch = "x86_64")]
+    libc::SYS_mkdir,
+    #[cfg(target_arch = "x86_64")]
     libc::SYS_rename,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_unlink,
 ];
 
+/// To check the images that it gets as open files.
+const INPUT: Calls = &[libc::SYS_fstat];
+
 const NON_BLOCKING: u32 = 0x5421;
 
 fn install(role: Role) -> io::Result<()> {
     let mut calls: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    let own: Calls = if role == Role::Web { WEB } else { &[] };
+    let own: Calls = match role {
+        Role::Web => WEB,
+        Role::Input => INPUT,
+        Role::Video => &[],
+    };
     for c in COMMON.iter().chain(own) {
         calls.insert(*c, Vec::new());
     }

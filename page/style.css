@@ -87,6 +87,14 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .choices { display: grid; gap: 1rem; margin-top: 1rem; }
 .choices button { width: 100%; }
 .confirm { display: grid; gap: .625rem; margin-top: 1rem; }
+#drive button { padding: 0 .75rem; }
+#drive h2 ~ h2 { margin-top: 1.25rem; }
+#drive-eject { margin-top: .5rem; }
+#drive .sessions li { gap: .5rem; }
+#drive .sessions div { overflow-wrap: anywhere; }
+.upload { display: grid; gap: .5rem; margin-bottom: 1rem; }
+.upload p { overflow-wrap: anywhere; }
+.upload progress { width: 100%; accent-color: var(--yellow); }
 button[aria-pressed="true"] { background: var(--yellow); color: var(--ink); border-color: var(--yellow); }
 
 /* Settings */
@@ -112,5 +120,6 @@ dialog section > p:not(.problem) { color: var(--quiet); }
   .keys { inset: auto .75rem max(.75rem, env(safe-area-inset-bottom)); }
   .bar img { display: none; }
   .tools { flex: none; }
-  .tools button { padding: 0 .625rem; }
+  .tools { gap: .25rem; }
+  .tools button { padding: 0 .4375rem; }
 }

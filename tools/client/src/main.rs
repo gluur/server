@@ -4,18 +4,24 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use futures_util::SinkExt;
 use futures_util::future::join_all;
-use gluur_client::{Client, Pictures, direct, text, watch};
+use gluur_client::{Client, Page, Pictures, direct, text, watch};
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
 
 const HELP: &str = "\
 Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
+       gluur-watch <address:port> <setup code> drive
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 
 With `load` the server is started <runs> times with different settings. Each time one viewer watches and then three, or
 only as many as [viewers] says, and nothing is wrong as long as pictures arrive.
+
+With `drive` it uploads an image of 32 MB while somebody watches, puts it into the virtual drive, ejects and deletes it.
 ";
 
 /// The time in milliseconds that this part of all, in percent, does not exceed.
@@ -227,8 +233,67 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
     r.failed
 }
 
+/// Asks something of the drive and waits until the server says what is in it.
+async fn drive_shows(page: &mut Page, m: Value, inside: Value) -> bool {
+    page.send(Message::text(m.to_string())).await.unwrap();
+    for _ in 0..20 {
+        let d = &text(page, "control").await["drive"];
+        if d["inserted"] == inside && d["problem"] == false {
+            return true;
+        }
+    }
+    false
+}
+
+async fn drive(address: SocketAddr, code: &str) -> u32 {
+    const SIZE: usize = 32 << 20;
+    const PART: usize = 4 << 20;
+    let mut r = Report {
+        failed: 0,
+        expected: 0.0,
+    };
+    let Some(mut c) = enter(address, code, &password()).await else {
+        r.check(false, "no login");
+        return r.failed;
+    };
+    let mut page = c.page().await;
+    let (viewer, time) = (c.clone(), Duration::from_secs(5));
+    let before = viewers(&viewer, 1, time).await[0].rate();
+    let watching = tokio::spawn(async move { viewers(&viewer, 1, time).await[0].rate() });
+
+    let name = "gluur-test.img";
+    let path = format!("/api/images/{name}");
+    let about = json!({ "name": name, "size": SIZE, "stamp": 1 });
+    let (status, a) = c.call("POST", "/api/images", Some(about)).await;
+    r.check(status.is_success(), &format!("the upload begins: {a}"));
+    let start = Instant::now();
+    let mut done = false;
+    for at in (0..SIZE).step_by(PART) {
+        let (_, a) = c.part(&path, at, vec![(at / PART) as u8; PART]).await;
+        done = a["done"] == true;
+    }
+    let speed = SIZE as f64 / 1e6 / start.elapsed().as_secs_f64();
+    r.check(done, &format!("the upload is complete, {speed:.1} MB/s"));
+    let during = watching.await.unwrap();
+    println!(
+        "info  {before:.1} pictures/s before the upload, {during:.1} in the 5 s from its start"
+    );
+
+    let insert = json!({ "type": "insert", "name": name });
+    let ok = drive_shows(&mut page, insert, json!(name)).await;
+    r.check(ok, "the image is in the drive");
+    let (status, _) = c.call("DELETE", &path, None).await;
+    r.check(!status.is_success(), "it cannot be deleted there");
+    let ok = drive_shows(&mut page, json!({ "type": "eject" }), Value::Null).await;
+    r.check(ok, "the drive is empty again");
+    let (status, _) = c.call("DELETE", &path, None).await;
+    r.check(status.is_success(), "the image is deleted");
+    r.failed
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let with_drive = args.len() == 3 && args[2] == "drive";
     let parsed = (|| {
         let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
         let runs: Option<(usize, Vec<usize>)> = match args.get(4).map(String::as_str) {
@@ -245,7 +310,11 @@ fn main() -> ExitCode {
         Some((
             args.first()?.parse().ok()?,
             args.get(1)?,
-            args.get(2)?.parse().ok()?,
+            if with_drive {
+                0.0
+            } else {
+                args.get(2)?.parse().ok()?
+            },
             Duration::from_secs(seconds),
             runs,
         ))
@@ -265,6 +334,10 @@ fn main() -> ExitCode {
     let one = 4 * time + Duration::from_secs(60);
     let failed = runtime.block_on(async {
         match runs {
+            None if with_drive => {
+                let limit = Duration::from_secs(180);
+                tokio::time::timeout(limit, drive(address, code)).await
+            }
             None => tokio::time::timeout(one, run(address, code, expected, time)).await,
             Some((n, counts)) => {
                 let all = load(address, code, expected, time, n, &counts);

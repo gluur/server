@@ -13,7 +13,8 @@ cargo run -p gluur -- run --board sim --state /tmp/gluur
 
 Open <https://127.0.0.1:8443/>. The browser warns about the certificate, because the server made it itself at the first start; its
 SHA-256 is printed so that you can compare. Type the setup code that is printed and choose a password. You then see a simulated screen that shows
-what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received, and `sim-power.log` the power buttons.
+what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received, `sim-power.log` the power buttons,
+and `sim-drive.log` the virtual drive.
 
 Delete the state folder to start again from the setup.
 
@@ -24,7 +25,7 @@ Delete the state folder to start again from the setup.
 | `crates/gluur` | The program: starts one process per role and passes them their sockets |
 | `crates/gluur-web` | The web role: HTTPS, logins, sessions, the live connection |
 | `crates/gluur-rtc` | WebRTC for one viewer, and its crypto |
-| `crates/gluur-core` | Messages between the roles, the limits for the power buttons, and what a board must offer |
+| `crates/gluur-core` | Messages between the roles, the rules for images, the limits for the power buttons, and what a board must offer |
 | `crates/board-sim` | The simulated board |
 | `crates/board-sg2002` | Boards with the SG2002 chip: capture and H.264 |
 | `tools/client` | Test client, and `gluur-watch`, which measures the video from another computer |

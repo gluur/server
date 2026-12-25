@@ -1,14 +1,16 @@
 //! The roles, as seen from their own process. Standard input is the link to the starting process.
 
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use gluur_core::board::{InputSink, PowerButtons, VideoSource};
+use gluur_core::board::{InputSink, PowerButtons, VideoSource, VirtualDrive};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
+use gluur_core::media::{self, DriveState, ToDrive};
 use gluur_core::power::{Button, FromInput, PowerState, Presser};
 use gluur_core::steps;
 use gluur_core::video::{FromVideo, ToVideo};
@@ -70,6 +72,9 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             sandbox::enter(&Place::new(Role::Input, options), layers)?;
             // An earlier process of this role may have been killed with something down.
             hands.release()?;
+            if let Some(d) = &mut hands.drive {
+                d.eject()?;
+            }
             let result = input(&control, &mut hands);
             hands.release().and(result)
         }
@@ -97,6 +102,7 @@ fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
 struct Hands {
     sink: Box<dyn InputSink>,
     buttons: Option<Box<dyn PowerButtons>>,
+    drive: Option<Box<dyn VirtualDrive>>,
 }
 
 impl Hands {
@@ -118,12 +124,14 @@ fn hands(options: &Options) -> io::Result<Hands> {
         return Ok(Hands {
             sink: Box::new(board_sim::input(&sim)?),
             buttons: Some(Box::new(board_sim::power(&sim)?)),
+            drive: Some(Box::new(board_sim::drive(&sim)?)),
         });
     }
-    eprintln!("input: this board has no keyboard, mouse and power buttons yet");
+    eprintln!("input: this board has no keyboard, mouse, power buttons and drive yet");
     Ok(Hands {
         sink: Box::new(Nothing),
         buttons: None,
+        drive: None,
     })
 }
 
@@ -144,26 +152,35 @@ struct Link<M> {
 }
 
 /// Waits until something can be read from the link or from the starting process, which may hand over a new link.
-/// `Ok(false)` means that this role must end.
+/// `drive` is the link for [`media`]; only the input role has one. The result says whether something can be read from it. `None` means
+/// that this role must end.
 fn wait<M: Message>(
     control: &OwnedFd,
     link: &mut Option<Link<M>>,
+    drive: &mut Option<OwnedFd>,
     timeout: Option<Duration>,
-) -> io::Result<bool> {
+) -> io::Result<Option<bool>> {
     let mut fds = vec![PollFd::new(control, PollFlags::IN)];
     if let Some(l) = link {
         fds.push(PollFd::new(&l.socket, PollFlags::IN));
     }
+    let link_there = fds.len() == 2;
+    if let Some(d) = drive {
+        fds.push(PollFd::new(d, PollFlags::IN));
+    }
+    let drive_there = fds.len() - usize::from(link_there) == 2;
     let timeout = timeout.map(|t| Timespec {
         tv_sec: t.as_secs() as i64,
         tv_nsec: t.subsec_nanos().into(),
     });
     match poll(&mut fds, timeout.as_ref()) {
-        Err(rustix::io::Errno::INTR) => return Ok(true),
+        Err(rustix::io::Errno::INTR) => return Ok(Some(false)),
         r => r?,
     };
     let ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
-    if ready.get(1) == Some(&true)
+    let mut drive_ready = drive_there && ready.last() == Some(&true);
+    if link_there
+        && ready[1]
         && let Some(l) = link
         && !matches!(l.inbox.fill(&mut l.socket), Ok(true))
     {
@@ -171,7 +188,11 @@ fn wait<M: Message>(
     }
     if ready[0] {
         match handoff::receive_in_role(control)? {
-            None => return Ok(false),
+            None => return Ok(None),
+            Some(ToRole::Drive(fd)) => {
+                *drive = Some(fd);
+                drive_ready = false;
+            }
             Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),
@@ -181,7 +202,7 @@ fn wait<M: Message>(
             }
         }
     }
-    Ok(true)
+    Ok(Some(drive_ready))
 }
 
 /// The next message. A link with a bad message is closed; the starting process does not make a new one, because then the web role
@@ -213,7 +234,7 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
         } else {
             Duration::from_millis(500)
         };
-        if !wait(control, &mut link, Some(pause))? {
+        if wait(control, &mut link, &mut None, Some(pause))?.is_none() {
             return Ok(());
         }
         if link.as_mut().is_none_or(|l| std::mem::take(&mut l.new)) {
@@ -278,6 +299,10 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut held = Held::default();
     let mut presser = Presser::default();
     let mut told = None;
+    // The drive keeps its image when the web role goes: the computer may be in the middle of an installation.
+    let mut drive_link = None;
+    let mut drive = DriveState::default();
+    let mut told_drive = None;
     loop {
         let now = Instant::now();
         let next = [
@@ -287,9 +312,9 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         ];
         let next = next.into_iter().flatten().min();
         let pause = next.map(|t| t.saturating_duration_since(now));
-        if !wait(control, &mut link, pause)? {
+        let Some(drive_ready) = wait(control, &mut link, &mut drive_link, pause)? else {
             return Ok(());
-        }
+        };
         let now = Instant::now();
         // First of all, so that nothing below can make a press longer.
         if let (Some(button), Some(b)) = (presser.end(now), &mut hands.buttons) {
@@ -297,7 +322,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         }
         let new = link.as_mut().is_none_or(|l| std::mem::take(&mut l.new));
         if new {
-            told = None;
+            (told, told_drive) = (None, None);
         }
         // Without the web role nobody can let go of a key any more. A press of the power button goes on: it ends by itself, and a
         // long press that is cut off would be a short one, which means something else.
@@ -320,6 +345,20 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                 }
             }
         }
+        if drive_ready && let Some(l) = &drive_link {
+            match media::receive(l) {
+                Ok(Some((m, file))) => {
+                    use_drive(hands, &mut drive, m, file)?;
+                    // An answer also when nothing changed.
+                    told_drive = None;
+                }
+                Ok(None) => drive_link = None,
+                Err(e) => {
+                    eprintln!("input: refused a message about the drive: {e}");
+                    drive_link = None;
+                }
+            }
+        }
         // The link may just have closed because of a bad message.
         if link.is_none() && held.since().is_some() {
             held = Held::default();
@@ -334,9 +373,43 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
             told = Some(state);
             if !tell(&l.socket, &FromInput::Power(state)) {
                 link = None;
+                continue;
+            }
+        }
+        let state = hands.drive.is_some().then(|| drive.clone());
+        if told_drive.as_ref() != Some(&state) {
+            told_drive = Some(state.clone());
+            if !tell(&l.socket, &FromInput::Drive(state)) {
+                link = None;
             }
         }
     }
+}
+
+/// A drive that cannot take the image is no reason to end; one that cannot let go of the old image is.
+fn use_drive(
+    hands: &mut Hands,
+    state: &mut DriveState,
+    message: ToDrive,
+    file: Option<OwnedFd>,
+) -> io::Result<()> {
+    let Some(drive) = &mut hands.drive else {
+        return Ok(());
+    };
+    drive.eject()?;
+    *state = DriveState::default();
+    let (ToDrive::Insert(image), Some(file)) = (message, file) else {
+        return Ok(());
+    };
+    let size = media::check_file(&file);
+    match size.and_then(|size| drive.insert(&image, File::from(file), size)) {
+        Ok(()) => state.inserted = Some(image),
+        Err(e) => {
+            eprintln!("input: cannot insert {}: {e}", image.name());
+            state.problem = true;
+        }
+    }
+    Ok(())
 }
 
 /// Sends without waiting: a web role that does not read must not hold up this role while a button is down.

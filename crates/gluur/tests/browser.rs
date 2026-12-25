@@ -200,6 +200,16 @@ impl Tab {
         self.call("Input.insertText", json!({ "text": text })).await;
     }
 
+    /// Chooses a file as in the dialog of the browser.
+    async fn choose(&mut self, selector: &str, file: &std::path::Path) {
+        let code = format!("document.querySelector({})", json!(selector));
+        let r = self
+            .call("Runtime.evaluate", json!({ "expression": code }))
+            .await;
+        let p = json!({ "files": [file], "objectId": r["result"]["objectId"] });
+        self.call("DOM.setFileInputFiles", p).await;
+    }
+
     async fn key(&mut self, kind: &str, code: &str, key: &str, modifiers: u32) {
         self.call(
             "Input.dispatchKeyEvent",
@@ -310,6 +320,9 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.click("#combos button").await;
     recorded(&server, "keyboard 05 4c");
     t.js("document.querySelector('#keys').hidePopover()").await;
+    // The page gives the focus back a moment later.
+    t.until("document.activeElement === document.querySelector('#stage')")
+        .await;
     t.key("rawKeyDown", "Escape", "Escape", 0).await;
     recorded(&server, "keyboard 00 29");
     t.key("keyUp", "Escape", "Escape", 0).await;
@@ -487,4 +500,48 @@ async fn a_missing_picture_is_explained() {
     server.screen("");
     t.sees("1280 \u{d7} 720").await;
     t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.dark(false).await;
+    t.click("#drive-open").await;
+    t.sees("The drive is empty.").await;
+    let files = Dir::new();
+    let path = files.0.join("my disk.img");
+    std::fs::write(&path, vec![7; 9_000_000]).unwrap();
+    t.choose("#image-file", &path).await;
+    t.sees("9.0 MB").await;
+    t.until("document.querySelector('#upload').hidden && !document.querySelector('#image-choose').disabled")
+        .await;
+    t.click("#images button").await;
+    t.sees("The computer sees my disk.img.").await;
+    t.picture("drive").await;
+    assert_eq!(server.drive(), ["insert disk 9000000 my disk.img"]);
+
+    let bad = files.0.join("notes.txt");
+    std::fs::write(&bad, "x").unwrap();
+    t.choose("#image-file", &bad).await;
+    t.sees("This name cannot be used.").await;
+    t.size(360, 740, true).await;
+    t.dark(true).await;
+    t.fits(360).await;
+    t.picture("phone-drive-dark").await;
+    t.size(1280, 800, false).await;
+
+    t.click("#drive-eject").await;
+    t.sees("The drive is empty.").await;
+    let delete = "#images button:last-child";
+    t.click(delete).await;
+    t.sees("Really delete").await;
+    assert!(server.dir.0.join("web/images/my disk.img").exists());
+    t.click(delete).await;
+    t.until("document.querySelector('#images').children.length === 0")
+        .await;
+    assert!(!server.dir.0.join("web/images/my disk.img").exists());
+    t.no_errors(&["422 (Unprocessable"]);
 }

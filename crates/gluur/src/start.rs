@@ -142,6 +142,11 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
     let (a, b) = handoff::stream_pair()?;
     web.give(message(a));
     other.give(message(b));
+    if other.name == "input" {
+        let (a, b) = handoff::pair()?;
+        web.give(ToRole::Drive(a));
+        other.give(ToRole::Drive(b));
+    }
     Ok(())
 }
 

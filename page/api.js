@@ -26,6 +26,26 @@ export async function call(method, path, body) {
 }
 
 /**
+ * Sends a part of an image that begins at `at`.
+ * @param {string} path
+ * @param {Blob} part
+ * @param {number} at
+ * @param {AbortSignal} stop
+ * @returns {Promise<Reply>}
+ */
+export async function sendPart(path, part, at, stop) {
+  try {
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(300000)]);
+    const headers = { "Content-Type": "application/octet-stream", "Upload-Offset": String(at) };
+    const r = await fetch(path, { method: "PUT", headers, body: part, signal });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, data, error: r.ok ? "" : data.error || "other", seconds: 0 };
+  } catch {
+    return { ok: false, data: {}, error: "offline", seconds: 0 };
+  }
+}
+
+/**
  * What to tell the person.
  * @param {Reply} reply
  * @param {string} wrong the text for a wrong password or code
@@ -39,6 +59,15 @@ export function problem(reply, wrong) {
     case "state": return "This was already done. Reload the page.";
     case "login": return "You are no longer logged in. Reload the page.";
     case "storage": return "The device could not save this. Check its storage.";
+    case "name": return "This name cannot be used. Use letters without accents, digits, spaces and . _ - + ( ), and .iso or .img at the end.";
+    case "size": return "This file is empty or too large.";
+    case "many": return "There are too many images. Delete one first.";
+    case "exists": return "There already is an image with this name. Delete it first.";
+    case "different": return "Another file with this name was not uploaded completely. Delete that one first.";
+    case "inserted": return "The computer uses this image. Eject it first.";
+    case "uploading": return "An upload is going on. Try again in a moment.";
+    case "gone": return "This image is no longer there.";
+    case "full": return "There is not enough room on the device. Delete an image first.";
     case "offline": return "The device does not answer. Check the network.";
     default: return "Something went wrong. Reload the page and try again.";
   }

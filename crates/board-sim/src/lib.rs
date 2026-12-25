@@ -1,5 +1,6 @@
 //! A simulated board: a drawn screen that shows the keys and the mouse it receives. It runs on any Linux PC.
 
+mod drive;
 mod input;
 #[allow(dead_code)]
 mod mit;
@@ -9,6 +10,7 @@ mod video;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use drive::SimDrive;
 pub use input::{SimInput, SimPower};
 pub use video::SimVideo;
 
@@ -51,6 +53,16 @@ pub fn video(state: &Path, every: u32) -> io::Result<SimVideo> {
 /// Opens the simulated keyboard and mouse.
 pub fn input(state: &Path) -> io::Result<SimInput> {
     SimInput::new(&record_file(state), screen_socket(state))
+}
+
+/// Where the input role records what was in the drive, over all its restarts.
+pub fn drive_file(state: &Path) -> PathBuf {
+    state.join("sim-drive.log")
+}
+
+/// Opens the simulated drive.
+pub fn drive(state: &Path) -> io::Result<SimDrive> {
+    SimDrive::new(&drive_file(state), screen_socket(state))
 }
 
 /// Opens the simulated power and reset buttons.

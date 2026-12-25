@@ -26,6 +26,8 @@ pub struct Screen {
     buttons: u8,
     pointer: (usize, usize),
     wheel: i32,
+    /// What is in the virtual drive.
+    pub disk: String,
 }
 
 fn colour(rgb: u32) -> Colour {
@@ -65,6 +67,7 @@ impl Screen {
             buttons: 0,
             pointer: (WIDTH / 2, HEIGHT / 2),
             wheel: 0,
+            disk: String::new(),
         }
     }
 
@@ -184,6 +187,13 @@ impl Screen {
         } else {
             held.join("+")
         };
+        let disk = if self.disk.is_empty() {
+            "-"
+        } else {
+            &self.disk
+        };
+        let disk: String = format!("Drive: {disk}").chars().take(COLUMNS).collect();
+        self.write(10, 29, &disk, dark);
         self.write(10, 31, &format!("Keys held: {held}"), dark);
         let caps = if self.caps { "on" } else { "off" };
         self.write(10, 33, &format!("Caps lock: {caps}"), dark);

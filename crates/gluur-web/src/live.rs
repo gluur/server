@@ -9,6 +9,7 @@ use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
+use gluur_core::media::Image;
 use gluur_core::power::{Busy, Press};
 use gluur_core::video::Signal;
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,10 @@ enum FromPage {
     Press {
         press: PressName,
     },
+    Insert {
+        name: String,
+    },
+    Eject,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -77,6 +82,13 @@ impl From<Press> for PressName {
             Press::Reset => PressName::Reset,
         }
     }
+}
+
+#[derive(Serialize)]
+struct Drive {
+    /// The name of the image.
+    inserted: Option<String>,
+    problem: bool,
 }
 
 #[derive(Serialize)]
@@ -115,6 +127,8 @@ enum ToPage {
         ready: bool,
         /// `None`: no power buttons.
         power: Option<Power>,
+        /// `None`: no virtual drive.
+        drive: Option<Drive>,
     },
 }
 
@@ -136,7 +150,7 @@ fn screen(s: Screen) -> Message {
     })
 }
 
-fn desk(d: Desk, page: PageId) -> Message {
+fn desk(d: &Desk, page: PageId) -> Message {
     text(&ToPage::Control {
         mine: d.controller == Some(page),
         taken: d.controller.is_some_and(|c| c != page),
@@ -148,6 +162,10 @@ fn desk(d: Desk, page: PageId) -> Message {
                 _ => None,
             },
             waiting: p.busy == Busy::Waiting,
+        }),
+        drive: d.drive.as_ref().map(|d| Drive {
+            inserted: d.inserted.as_ref().map(|i| i.name().to_owned()),
+            problem: d.problem,
         }),
     })
 }
@@ -220,8 +238,8 @@ pub async fn run(
                         screen(s)
                     }
                     Ok(()) = desks.changed() => {
-                        let d = *desks.borrow_and_update();
-                        desk(d, page)
+                        let d = desks.borrow_and_update().clone();
+                        desk(&d, page)
                     }
                     _ = ping.tick() => Message::Ping(Bytes::new()),
                     Some(p) = pictures.recv() => {
@@ -267,6 +285,14 @@ pub async fn run(
                         Ok(FromPage::Direct) => ToHub::Direct { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
+                        Ok(FromPage::Eject) => ToHub::Eject { page },
+                        Ok(FromPage::Insert { name }) => {
+                            let Some(image) = Image::new(&name) else {
+                                return CLOSE_BAD;
+                            };
+                            let file = app.images.open(&name).await.ok();
+                            ToHub::Insert { page, image, file }
+                        }
                         Ok(FromPage::Press { press }) => ToHub::Press {
                             page,
                             press: press.into(),

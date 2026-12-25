@@ -5,14 +5,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State, WebSocketUpgrade};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
@@ -24,14 +26,21 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{Denied, SessionInfo, SignedIn};
+use crate::media::{NewImage, Problem, Received};
 use crate::{App, files, live};
 
 /// Open connections, over all browsers.
 const CONNECTIONS: usize = 64;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(10);
-/// The largest request body. Uploads will get their own rule.
+/// The largest request body, except for parts of images.
 const BODY: usize = 4 * 1024;
+/// The largest part of an image in one request. Between two of them the login is checked again.
+const PART: usize = 8 * 1024 * 1024;
+/// An upload from which nothing comes for so long is over. It can go on later.
+const QUIET: Duration = Duration::from_secs(20);
+/// Bytes that are written at once.
+const WRITE: usize = 256 * 1024;
 /// The prefix makes browsers accept it only over HTTPS and only from this exact host.
 const COOKIE: &str = "__Host-gluur";
 
@@ -48,6 +57,25 @@ pub struct Refusal(StatusCode, &'static str, Option<u64>);
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1, "seconds": self.2 }))).into_response()
+    }
+}
+
+impl From<Problem> for Refusal {
+    fn from(p: Problem) -> Self {
+        let (code, word) = match p {
+            Problem::Name => (StatusCode::UNPROCESSABLE_ENTITY, "name"),
+            Problem::Size => (StatusCode::PAYLOAD_TOO_LARGE, "size"),
+            Problem::Many => (StatusCode::CONFLICT, "many"),
+            Problem::Exists => (StatusCode::CONFLICT, "exists"),
+            Problem::Other => (StatusCode::CONFLICT, "different"),
+            Problem::Place => (StatusCode::CONFLICT, "place"),
+            Problem::Inserted => (StatusCode::CONFLICT, "inserted"),
+            Problem::Busy => (StatusCode::CONFLICT, "uploading"),
+            Problem::Gone => (StatusCode::NOT_FOUND, "gone"),
+            Problem::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
+            Problem::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
+        };
+        Refusal(code, word, None)
     }
 }
 
@@ -190,6 +218,8 @@ const ASSETS: &[Asset] = assets! {
     "/style.css" "style.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
     "/api.js" "api.js" "text/javascript; charset=utf-8",
+    "/dom.js" "dom.js" "text/javascript; charset=utf-8",
+    "/drive.js" "drive.js" "text/javascript; charset=utf-8",
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
@@ -220,6 +250,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/password", post(password))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}", delete(end_session))
+        .route("/api/images", get(images).post(new_image))
+        .route("/api/images/{name}", put(image_part).delete(delete_image))
         .route("/api/live", get(live_connection));
     for a in ASSETS {
         let tag = format!("\"{}\"", files::hex(&Sha256::digest(a.data)[..8]));
@@ -341,6 +373,72 @@ async fn end_session(
     } else {
         Err(Refusal(StatusCode::NOT_FOUND, "gone", None))
     }
+}
+
+async fn images(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
+    Ok(Json(app.images.list().await?).into_response())
+}
+
+async fn new_image(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    Json(b): Json<NewImage>,
+) -> Result<Json<Received>, Refusal> {
+    Ok(Json(app.images.begin(b).await?))
+}
+
+async fn image_part(
+    State(app): State<Arc<App>>,
+    mut who: SignedIn,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Received>, Refusal> {
+    let at = headers.get("upload-offset").and_then(|v| v.to_str().ok());
+    let at = at.and_then(|v| v.parse().ok()).ok_or(Problem::Place)?;
+    let mut upload = app.images.part(name, at).await?;
+    let mut body = body.into_data_stream();
+    let (mut data, mut total) = (Vec::new(), 0);
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = who.alive.changed() => None,
+            r = timeout(QUIET, body.next()) => r.ok().flatten(),
+        };
+        // When the connection breaks, what has arrived is still good.
+        let end = match next {
+            Some(Ok(b)) => {
+                total += b.len();
+                data.extend_from_slice(&b);
+                false
+            }
+            _ => true,
+        };
+        if total > PART {
+            return Err(Problem::Size.into());
+        }
+        if data.len() >= WRITE || end {
+            upload = upload.write(std::mem::take(&mut data)).await?;
+        }
+        if end {
+            return Ok(Json(upload.end().await?));
+        }
+    }
+}
+
+async fn delete_image(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    Path(name): Path<String>,
+) -> Result<Response, Refusal> {
+    let drive = app.desk.borrow().drive.clone();
+    let inserted = drive.and_then(|d| d.inserted);
+    if inserted.is_some_and(|i| i.name() == name) {
+        return Err(Problem::Inserted.into());
+    }
+    crate::log(&format!("deletes the image {name:?}"));
+    app.images.delete(name).await?;
+    Ok(Json(json!({})).into_response())
 }
 
 async fn live_connection(

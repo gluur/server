@@ -96,6 +96,18 @@ impl Client {
         )
     }
 
+    /// Sends a part of an image that begins at `at`.
+    pub async fn part(&self, path: &str, at: usize, data: Vec<u8>) -> (StatusCode, Value) {
+        let r = Request::builder()
+            .method("PUT")
+            .uri(path)
+            .header("origin", self.origin())
+            .header("upload-offset", at.to_string());
+        let r = self.send(r.body(Full::from(data)).unwrap()).await;
+        let body = serde_json::from_slice(r.body()).unwrap_or(Value::Null);
+        (r.status(), body)
+    }
+
     pub async fn setup(&mut self, code: &str, password: &str) -> (StatusCode, Value) {
         let body = serde_json::json!({ "code": code, "password": password });
         self.call("POST", "/api/setup", Some(body)).await

@@ -4,62 +4,24 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{PASSWORD, Server, eventually, lines};
+use common::{Server, a_moment, ask, eventually, has_control, hears, lines, other, signal};
 use futures_util::{SinkExt, StreamExt};
-use gluur_client::{Client, Page, text};
+use gluur_client::{Page, text};
 use gluur_core::random::Random;
 use hyper::StatusCode;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::Signal;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-
-/// Sends without looking whether the other side is still there.
-async fn ask(page: &mut Page, m: Value) {
-    let _ = page.send(Message::text(m.to_string())).await;
-}
 
 async fn key(page: &mut Page, key: u8) {
     let m = vec![1, 0, key, 0, 0, 0, 0, 0];
     let _ = page.send(Message::binary(m)).await;
 }
 
-/// Waits until the page hears this about control and power.
-async fn hears(page: &mut Page, what: &str, f: impl Fn(&Value) -> bool) -> Value {
-    let end = Instant::now() + Duration::from_secs(15);
-    loop {
-        let v = text(page, "control").await;
-        if f(&v) {
-            return v;
-        }
-        assert!(Instant::now() < end, "not heard: {what}; last: {v}");
-    }
-}
-
-async fn has_control(page: &mut Page) {
-    hears(page, "control", |v| v["mine"] == true && v["ready"] == true).await;
-}
-
-async fn other(server: &Server) -> Client {
-    let mut c = server.client();
-    assert_eq!(c.login(PASSWORD).await.0, StatusCode::OK);
-    c
-}
-
-fn signal(server: &Server, role: &str, signal: Signal) -> u32 {
-    let pid = server.role(role).unwrap();
-    kill_process(Pid::from_raw(pid as i32).unwrap(), signal).unwrap();
-    pid
-}
-
 fn released(server: &Server) {
     eventually("everything is released", || {
         server.record().ends_with("release\n").then_some(())
     });
-}
-
-/// Long enough for everything that is on its way.
-async fn a_moment() {
-    tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
 #[tokio::test]
@@ -315,6 +277,10 @@ async fn random_messages_from_a_page_do_no_harm() {
         "\"control\"",
         "\"resume\"",
         "\"offer\"",
+        "\"insert\"",
+        "\"eject\"",
+        "\"name\"",
+        "\"a.iso\"",
         "\"sdp\"",
         "null",
         "1e999",

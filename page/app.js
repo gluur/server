@@ -2,21 +2,11 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { get } from "./dom.js";
+import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
-
-/**
- * @template {HTMLElement} T
- * @param {string} id
- * @param {new () => T} type
- * @returns {T}
- */
-function get(id, type) {
-  const e = document.getElementById(id);
-  if (!(e instanceof type)) throw new Error(`no ${id}`);
-  return e;
-}
 
 const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
@@ -32,6 +22,7 @@ const typing = get("typing", HTMLTextAreaElement);
 const keysPanel = get("keys", HTMLElement);
 const settings = get("settings", HTMLDialogElement);
 const powerPanel = get("power", HTMLElement);
+const drivePanel = get("drive", HTMLElement);
 
 /** @param {string} id */
 const value = (id) => get(id, HTMLInputElement).value;
@@ -48,6 +39,7 @@ function show(screen) {
     if (settings.open) settings.close();
     keysPanel.hidePopover();
     powerPanel.hidePopover();
+    drivePanel.hidePopover();
     /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button"))?.focus();
   }
 }
@@ -111,7 +103,7 @@ function backToScreen() {
   if (!livePage.hidden && !matchMedia("(pointer: coarse)").matches) stage.focus();
 }
 settings.addEventListener("close", backToScreen);
-for (const panel of [keysPanel, powerPanel]) {
+for (const panel of [keysPanel, powerPanel, drivePanel]) {
   panel.addEventListener("toggle", (e) => {
     if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
   });
@@ -191,7 +183,7 @@ typing.addEventListener("focus", resetTyping);
 // ---- Who controls the computer, and its power ----
 
 /** @param {import("./live.js").Control} control */
-function showControl({ mine, taken, ready, power }) {
+function showControl({ mine, taken, ready, power, drive: inDrive }) {
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
   const works = mine && ready;
@@ -201,8 +193,11 @@ function showControl({ mine, taken, ready, power }) {
     ? "Keyboard and mouse do not work at the moment. Gluur is starting them again."
     : taken ? "Another browser controls the computer." : "Nobody controls the computer.";
   get("take-control", HTMLButtonElement).hidden = mine;
-  for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
+  for (const id of ["keyboard", "keys-open", "power-open", "drive-open"]) get(id, HTMLButtonElement).disabled = !works;
   get("power-open", HTMLButtonElement).hidden = !power;
+  get("drive-open", HTMLButtonElement).hidden = !inDrive;
+  drive.show(inDrive);
+  if (!works || !inDrive) drivePanel.hidePopover();
   if (!works) keysPanel.hidePopover();
   if (!works || !power) return powerPanel.hidePopover();
 
@@ -251,6 +246,17 @@ get("power-yes", HTMLButtonElement).addEventListener("click", () => {
   askPress(undefined);
 });
 powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
+
+// ---- The virtual drive ----
+
+const drive = new DrivePanel({
+  insert: (name) => live.insert(name),
+  eject: () => live.eject(),
+  login: () => show(login),
+});
+drivePanel.addEventListener("beforetoggle", (e) => {
+  if (/** @type {ToggleEvent} */ (e).newState === "open") drive.load();
+});
 
 // ---- Special keys ----
 

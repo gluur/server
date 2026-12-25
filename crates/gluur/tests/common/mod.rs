@@ -10,8 +10,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gluur_client::Client;
+use futures_util::SinkExt;
+use gluur_client::{Client, Page, text};
 use hyper::StatusCode;
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::Value;
+use tokio_tungstenite::tungstenite::Message;
 
 pub const PASSWORD: &str = "a good password";
 pub const PROGRAM: &str = env!("CARGO_BIN_EXE_gluur");
@@ -141,6 +145,11 @@ impl Server {
         lines(&self.dir.0.join("sim/sim-power.log"))
     }
 
+    /// What was in the simulated drive.
+    pub fn drive(&self) -> Vec<String> {
+        lines(&self.dir.0.join("sim/sim-drive.log"))
+    }
+
     /// The process of a role.
     pub fn role(&self, name: &str) -> Option<u32> {
         let me = self.child.id().to_string();
@@ -186,4 +195,42 @@ pub fn lines(file: &Path) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// Sends without looking whether the other side is still there.
+pub async fn ask(page: &mut Page, m: Value) {
+    let _ = page.send(Message::text(m.to_string())).await;
+}
+
+/// Waits until the page hears this about control and power.
+pub async fn hears(page: &mut Page, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let v = text(page, "control").await;
+        if f(&v) {
+            return v;
+        }
+        assert!(Instant::now() < end, "not heard: {what}; last: {v}");
+    }
+}
+
+pub async fn has_control(page: &mut Page) {
+    hears(page, "control", |v| v["mine"] == true && v["ready"] == true).await;
+}
+
+pub async fn other(server: &Server) -> Client {
+    let mut c = server.client();
+    assert_eq!(c.login(PASSWORD).await.0, StatusCode::OK);
+    c
+}
+
+pub fn signal(server: &Server, role: &str, signal: Signal) -> u32 {
+    let pid = server.role(role).unwrap();
+    kill_process(Pid::from_raw(pid as i32).unwrap(), signal).unwrap();
+    pid
+}
+
+/// Long enough for everything that is on its way.
+pub async fn a_moment() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
 }
