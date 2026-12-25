@@ -2,127 +2,14 @@
 
 mod common;
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Server, eventually};
-use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
-use str0m::change::SdpAnswer;
-use str0m::media::{Direction, MediaKind};
-use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, Input, Output, Rtc};
-use tokio::net::UdpSocket;
+use futures_util::SinkExt;
+use gluur_client::{direct, text, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-/// The types of the parts of an H.264 picture.
-fn parts(data: &[u8]) -> Vec<u8> {
-    let starts = data
-        .windows(4)
-        .enumerate()
-        .filter(|(_, w)| w == &[0, 0, 0, 1]);
-    starts
-        .filter_map(|(i, _)| data.get(i + 4))
-        .map(|b| b & 0x1f)
-        .collect()
-}
-
-async fn text(page: &mut common::Page, kind: &str) -> Value {
-    loop {
-        let m = tokio::time::timeout(Duration::from_secs(10), page.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        if let Message::Text(t) = m {
-            let v: Value = serde_json::from_str(&t).unwrap();
-            if v["type"] == kind {
-                return v;
-            }
-        }
-    }
-}
-
-/// Watches like a browser until `enough` pictures arrived.
-async fn watch(page: &mut common::Page, enough: usize) -> Vec<Vec<u8>> {
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let me: SocketAddr = udp.local_addr().unwrap();
-    let mut rtc = Rtc::builder()
-        .set_crypto_provider(Arc::new(gluur_rtc::crypto::software_provider()))
-        .build(Instant::now());
-    rtc.add_local_candidate(Candidate::host(me, "udp").unwrap());
-    let mut change = rtc.sdp_api();
-    change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-    let (offer, pending) = change.apply().unwrap();
-    page.send(Message::text(
-        json!({ "type": "offer", "sdp": offer.to_sdp_string() }).to_string(),
-    ))
-    .await
-    .unwrap();
-    let answer = text(page, "answer").await;
-    let answer = SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap();
-    rtc.sdp_api().accept_answer(pending, answer).unwrap();
-
-    let mut got = Vec::new();
-    let end = Instant::now() + Duration::from_secs(15);
-    let mut buf = vec![0; 2000];
-    while got.len() < enough {
-        assert!(
-            Instant::now() < end,
-            "only {} of {enough} pictures arrived",
-            got.len()
-        );
-        let next = loop {
-            match rtc.poll_output().unwrap() {
-                Output::Timeout(t) => break t,
-                Output::Transmit(t) => {
-                    udp.send_to(&t.contents, t.destination).await.unwrap();
-                }
-                Output::Event(Event::MediaData(d)) => got.push(d.data.to_vec()),
-                Output::Event(_) => {}
-            }
-        };
-        let wait = next
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(50));
-        match tokio::time::timeout(wait, udp.recv_from(&mut buf)).await {
-            Ok(r) => {
-                let (n, from) = r.unwrap();
-                let r = Receive::new(Protocol::Udp, from, me, &buf[..n]).unwrap();
-                rtc.handle_input(Input::Receive(Instant::now(), r)).unwrap();
-            }
-            Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).unwrap(),
-        }
-    }
-    got
-}
-
-/// Asks for the pictures without WebRTC.
-async fn direct(page: &mut common::Page, enough: usize) -> Vec<Vec<u8>> {
-    page.send(Message::text(r#"{"type":"direct"}"#))
-        .await
-        .unwrap();
-    let mut got = Vec::new();
-    let mut last = 0;
-    while got.len() < enough {
-        let m = tokio::time::timeout(Duration::from_secs(10), page.next())
-            .await
-            .expect("no pictures");
-        if let Message::Binary(b) = m.unwrap().unwrap() {
-            assert_eq!(
-                b[0] == 1,
-                parts(&b[9..]).contains(&5),
-                "the mark for complete pictures is wrong"
-            );
-            let time = u64::from_le_bytes(b[1..9].try_into().unwrap());
-            assert!(time > last, "time must move on");
-            last = time;
-            got.push(b[9..].to_vec());
-        }
-    }
-    got
-}
+const LIMIT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
 async fn video_arrives_over_webrtc() {
@@ -132,9 +19,10 @@ async fn video_arrives_over_webrtc() {
     let signal = text(&mut page, "signal").await;
     assert!(signal["width"].as_u64().unwrap() > 0);
     let start = Instant::now();
-    let got = watch(&mut page, 60).await;
+    let got = watch(&mut page, 60, LIMIT).await;
+    assert_eq!((got.at.len(), got.breaks), (60, 0));
     assert_eq!(
-        parts(&got[0]),
+        got.first,
         [7, 8, 5],
         "it must begin with a complete picture"
     );
@@ -146,7 +34,8 @@ async fn video_arrives_over_webrtc() {
 
     // A second page joins while the first is still open, and gets its own complete picture.
     let mut second = c.page().await;
-    assert_eq!(parts(&watch(&mut second, 10).await[0]), [7, 8, 5]);
+    let got = watch(&mut second, 10, LIMIT).await;
+    assert_eq!((got.at.len(), got.first), (10, vec![7, 8, 5]));
 }
 
 #[tokio::test]
@@ -154,8 +43,8 @@ async fn video_arrives_without_webrtc() {
     let server = Server::start();
     let c = server.owner().await;
     let mut page = c.page().await;
-    let got = direct(&mut page, 40).await;
-    assert_eq!(parts(&got[0]), [7, 8, 5]);
+    let got = direct(&mut page, 40, LIMIT).await;
+    assert_eq!((got.at.len(), got.first), (40, vec![7, 8, 5]));
 }
 
 #[tokio::test]
@@ -199,7 +88,7 @@ async fn a_role_that_stops_comes_back() {
     let server = Server::start();
     let c = server.owner().await;
     let mut page = c.page().await;
-    direct(&mut page, 5).await;
+    assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
     let kill = |pid: u32| {
         let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
@@ -214,7 +103,8 @@ async fn a_role_that_stops_comes_back() {
     eventually("a new video role", || {
         server.role("video").filter(|p| *p != old)
     });
-    assert_eq!(parts(&direct(&mut page, 20).await[0]), [7, 8, 5]);
+    let got = direct(&mut page, 20, LIMIT).await;
+    assert_eq!((got.at.len(), got.first), (20, vec![7, 8, 5]));
 
     kill(server.role("input").unwrap());
     eventually("a new input role", || {

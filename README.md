@@ -27,6 +27,7 @@ Delete the state folder to start again from the setup.
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/board-sim` | The simulated board |
 | `crates/board-sg2002` | Boards with the SG2002 chip: capture and H.264 |
+| `tools/client` | Test client, and `gluur-watch`, which measures the video from another computer |
 | `page` | The web page, built into the program |
 | `tools/bench` | Measures what a board can do |
 | `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |

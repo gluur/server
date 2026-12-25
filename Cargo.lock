@@ -791,18 +791,14 @@ dependencies = [
  "board-sg2002",
  "board-sim",
  "futures-util",
+ "gluur-client",
  "gluur-core",
- "gluur-rtc",
  "gluur-web",
  "http-body-util",
  "hyper",
- "hyper-util",
  "rustix",
- "rustls",
  "serde_json",
- "str0m",
  "tokio",
- "tokio-rustls",
  "tokio-tungstenite",
 ]
 
@@ -820,6 +816,23 @@ dependencies = [
  "str0m",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "gluur-client"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "gluur-rtc",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde_json",
+ "str0m",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
 ]
 
 [[package]]

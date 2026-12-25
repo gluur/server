@@ -8,7 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use common::{Client, Dir, Output, PROGRAM, eventually, lines};
+use common::{Dir, Output, PROGRAM, eventually, lines};
+use gluur_client::Client;
 use gluur_core::handoff::{self, FromWeb, ToRole};
 use gluur_core::input::ToInput;
 use gluur_core::link::{Inbox, encode};

@@ -1,0 +1,228 @@
+//! Watching the video, over WebRTC or directly, and what can be seen from the outside while doing so.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use str0m::change::SdpAnswer;
+use str0m::media::{Direction, MediaKind};
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event, Input, Output, Rtc};
+use tokio::net::UdpSocket;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::Page;
+
+/// The types of the parts of an H.264 picture.
+pub fn parts(data: &[u8]) -> Vec<u8> {
+    let starts = data
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == &[0, 0, 0, 1]);
+    starts
+        .filter_map(|(i, _)| data.get(i + 4))
+        .map(|b| b & 0x1f)
+        .collect()
+}
+
+/// The next message of this kind from the server.
+pub async fn text(page: &mut Page, kind: &str) -> Value {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), page.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == kind {
+                return v;
+            }
+        }
+    }
+}
+
+/// What arrived.
+#[derive(Default)]
+pub struct Pictures {
+    /// The time since the request, for each picture.
+    pub at: Vec<Duration>,
+    pub sizes: Vec<usize>,
+    pub complete: usize,
+    /// The parts of the first picture.
+    pub first: Vec<u8>,
+    /// Pictures before which others are missing.
+    pub breaks: usize,
+    /// Packets with video that arrived, and that did not arrive when they were first sent.
+    pub packets: u64,
+    pub lost: u64,
+}
+
+impl Pictures {
+    fn add(&mut self, at: Duration, data: &[u8]) {
+        let parts = parts(data);
+        self.complete += usize::from(parts.contains(&5));
+        if self.at.is_empty() {
+            self.first = parts;
+        }
+        self.at.push(at);
+        self.sizes.push(data.len());
+    }
+
+    /// Times between two pictures, the shortest first.
+    pub fn gaps(&self) -> Vec<Duration> {
+        let mut gaps: Vec<Duration> = self.at.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort();
+        gaps
+    }
+
+    /// Pictures per second, between the first and the last.
+    pub fn rate(&self) -> f64 {
+        match (self.at.first(), self.at.last()) {
+            (Some(a), Some(b)) if b > a => (self.at.len() - 1) as f64 / (*b - *a).as_secs_f64(),
+            _ => 0.0,
+        }
+    }
+}
+
+/// The sequence numbers of one stream. They have 16 bits, so they start again now and then.
+#[derive(Default)]
+struct Numbers {
+    seen: HashSet<u64>,
+    last: Option<u64>,
+}
+
+impl Numbers {
+    fn add(&mut self, n: u16) {
+        let last = self.last.unwrap_or(0x1_0000 + u64::from(n));
+        let step = n.wrapping_sub(last as u16) as i16;
+        let n = last.saturating_add_signed(step.into());
+        self.seen.insert(n);
+        self.last = Some(last.max(n));
+    }
+
+    fn lost(&self) -> u64 {
+        let (Some(first), Some(last)) = (self.seen.iter().min(), self.last) else {
+            return 0;
+        };
+        last - first + 1 - self.seen.len() as u64
+    }
+}
+
+/// Watches over WebRTC like a browser. It ends after `enough` pictures or after `limit`.
+pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
+    let server = page.get_ref().get_ref().0.peer_addr().unwrap();
+    let probe = std::net::UdpSocket::bind(if server.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })
+    .unwrap();
+    probe.connect(server).unwrap();
+    let udp = UdpSocket::bind((probe.local_addr().unwrap().ip(), 0))
+        .await
+        .unwrap();
+    let me = udp.local_addr().unwrap();
+    let mut rtc = Rtc::builder()
+        .set_crypto_provider(Arc::new(gluur_rtc::crypto::software_provider()))
+        .build(Instant::now());
+    rtc.add_local_candidate(Candidate::host(me, "udp").unwrap());
+    let mut change = rtc.sdp_api();
+    change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    let (offer, pending) = change.apply().unwrap();
+    let start = Instant::now();
+    let offer = json!({ "type": "offer", "sdp": offer.to_sdp_string() }).to_string();
+    page.send(Message::text(offer)).await.unwrap();
+    let answer = text(page, "answer").await;
+    let answer = SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap();
+    rtc.sdp_api().accept_answer(pending, answer).unwrap();
+
+    let mut got = Pictures::default();
+    let mut streams: HashMap<[u8; 4], Numbers> = HashMap::new();
+    let mut buf = vec![0; 2000];
+    while got.at.len() < enough && start.elapsed() < limit {
+        let next = loop {
+            match rtc.poll_output().unwrap() {
+                Output::Timeout(t) => break t,
+                Output::Transmit(t) => {
+                    udp.send_to(&t.contents, t.destination).await.unwrap();
+                }
+                Output::Event(Event::MediaData(d)) => {
+                    got.breaks += usize::from(!d.contiguous);
+                    got.add(start.elapsed(), &d.data);
+                }
+                Output::Event(_) => {}
+            }
+        };
+        let wait = next
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        match tokio::time::timeout(wait, udp.recv_from(&mut buf)).await {
+            Ok(r) => {
+                let (n, from) = r.unwrap();
+                let data = &buf[..n];
+                // Video, and not the messages about it, which use the types 64 to 95.
+                if n >= 12 && data[0] >> 6 == 2 && !(64..96).contains(&(data[1] & 0x7f)) {
+                    let stream = data[8..12].try_into().unwrap();
+                    let number = u16::from_be_bytes([data[2], data[3]]);
+                    streams.entry(stream).or_default().add(number);
+                }
+                let r = Receive::new(Protocol::Udp, from, me, data).unwrap();
+                rtc.handle_input(Input::Receive(Instant::now(), r)).unwrap();
+            }
+            Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).unwrap(),
+        }
+    }
+    // Packets that are sent again have a stream of their own, which is smaller.
+    if let Some(video) = streams.values().max_by_key(|s| s.seen.len()) {
+        (got.packets, got.lost) = (video.seen.len() as u64, video.lost());
+    }
+    got
+}
+
+/// Asks for the pictures without WebRTC. It ends after `enough` pictures or after `limit`.
+pub async fn direct(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
+    let start = Instant::now();
+    page.send(Message::text(r#"{"type":"direct"}"#))
+        .await
+        .unwrap();
+    let mut got = Pictures::default();
+    let mut last = 0;
+    while got.at.len() < enough {
+        let left = limit.saturating_sub(start.elapsed());
+        let Ok(m) = tokio::time::timeout(left, page.next()).await else {
+            break;
+        };
+        if let Message::Binary(b) = m.unwrap().unwrap() {
+            let complete = parts(&b[9..]).contains(&5);
+            assert_eq!(
+                b[0] == 1,
+                complete,
+                "the mark for complete pictures is wrong"
+            );
+            let time = u64::from_le_bytes(b[1..9].try_into().unwrap());
+            assert!(time > last, "time must move on");
+            last = time;
+            got.add(start.elapsed(), &b[9..]);
+        }
+    }
+    got
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_packets_are_counted_once() {
+        let mut n = Numbers::default();
+        assert_eq!(n.lost(), 0);
+        // One is late, one comes twice, 1 is missing.
+        for i in [65533, 65535, 65534, 65534, 0, 2, 3] {
+            n.add(i);
+        }
+        assert_eq!((n.seen.len(), n.lost()), (6, 1));
+    }
+}

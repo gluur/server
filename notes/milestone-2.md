@@ -17,7 +17,22 @@ receiver (value 3). It removes an encoder and memory pools that a killed process
 watchdog, USB or flash. The HDMI bridge must already be running, and the source must send 1920x1080: the size is assumed, not read.
 
 Tested without hardware: every argument is compared with the bytes that nanokvm-go makes; a simulated kernel checks the order of the
-calls, leftovers of a killed process, and that a failure at any step leaves nothing behind. Nothing has run on a card yet.
+calls, leftovers of a killed process, and that a failure at any step leaves nothing behind.
+
+Result on the PCIe card (2026-12-25, fresh boot): passed. First picture after 78 ms, 29.9 pictures/s, longest gap 38 ms, a complete
+picture 69 ms after asking, 3.9% of the processor and 116 kB of its own memory for the video role. Two of the ten pin registers had
+other values before (0x03001170 = 0, 0x0300118c = 5).
+
+## Second card test: live video
+
+`tools/card-live.sh` runs the whole server on the card, on port 8443, and writes what each role uses. `gluur-watch` (tools/client) runs on
+a PC and watches: one viewer over WebRTC, one without WebRTC, and three at once. It writes pictures per second, gaps between pictures,
+packets that were lost when they were first sent, and breaks in the video. Losses that were repaired are not errors.
+
+    card:  sh card-live.sh 90 30
+    PC:    ./gluur-watch <address>:8443 <setup code> 30 10
+
+Both pass with the simulated board on the build machine. Not yet run on a card.
 
 ## What each role needs
 

@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Reads until the server closes the page and returns the code.
-async fn closed(page: &mut common::Page) -> u16 {
+async fn closed(page: &mut gluur_client::Page) -> u16 {
     let end = async {
         while let Some(m) = page.next().await {
             if let Ok(Message::Close(Some(c))) = m {

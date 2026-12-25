@@ -12,11 +12,15 @@ T=$CARGO_TARGET_DIR
 CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV "$@" & card=$!
 CARGO_TARGET_DIR=$T cargo build -q -j 4 --release --locked "$@" & pc=$!
 wait $card; wait $pc
+# For any Linux PC: nothing from this machine is needed to run it.
+PC=x86_64-unknown-linux-gnu
+CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static' cargo build -q --release --locked --target $PC -p gluur-client
 mkdir -p out/riscv64 out/x86_64
 for b in gluur gluur-bench; do
     [ -f "$T/card/$RV/release/$b" ] && cp "$T/card/$RV/release/$b" out/riscv64/
     [ -f "$T/release/$b" ] && cp "$T/release/$b" out/x86_64/
 done
+cp "$T/watch/$PC/release/gluur-watch" out/x86_64/
 for f in out/riscv64/*; do
     file "$f" 2>/dev/null || true
     if "$X/bin/riscv64-linux-gnu-readelf" -l "$f" | grep -q INTERP; then echo "$f is not static" >&2; exit 1; fi

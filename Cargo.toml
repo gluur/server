@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/bench"]
+members = ["crates/*", "tools/bench", "tools/client"]
 default-members = ["crates/*"]
 exclude = ["vendor/dimpl"]
 
