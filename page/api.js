@@ -68,6 +68,9 @@ export function problem(reply, wrong) {
     case "uploading": return "An upload is going on. Try again in a moment.";
     case "gone": return "This image is no longer there.";
     case "full": return "There is not enough room on the device. Delete an image first.";
+    case "address": return "Passkeys do not work under this address.";
+    case "passkeys": return "There are too many passkeys. Remove one first.";
+    case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
     case "offline": return "The device does not answer. Check the network.";
     default: return "Something went wrong. Reload the page and try again.";
   }

@@ -8,10 +8,7 @@ use std::path::Path;
 /// Replaces a file in one step, readable for its owner only.
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     let new = path.with_extension("new");
-    match fs::remove_file(&new) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    remove(&new)?;
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -24,6 +21,14 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
         File::open(dir)?.sync_all()?;
     }
     Ok(())
+}
+
+/// Removes a file that may not be there.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
 }
 
 /// Random bytes from the kernel.

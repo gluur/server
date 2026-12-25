@@ -34,6 +34,7 @@ button:disabled { opacity: .55; cursor: default; }
 button.main { background: var(--yellow); color: var(--ink); border-color: var(--yellow); font-weight: 600; }
 button.main:hover { border-color: var(--ink); }
 input { background: var(--back); padding: 0 .75rem; width: 100%; }
+input[type="file"] { height: auto; padding: .5rem; }
 
 form { display: grid; }
 label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
@@ -46,7 +47,9 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 /* Setup and login */
 .door { width: min(100%, 24rem); margin: 0 auto; padding: clamp(1.5rem, 12vh, 8rem) 1.25rem 2rem; }
 .door p:not(.hint, .problem) { color: var(--quiet); margin-top: .5rem; }
-.door button.main { width: 100%; }
+.door button { width: 100%; }
+#passkey-login { margin-top: .75rem; }
+.print { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 #offline .main { margin-top: 1.5rem; }
 .brand { display: flex; align-items: center; gap: .75rem; margin-bottom: 2.5rem; }
 .brand img { display: block; }

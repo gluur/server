@@ -25,8 +25,10 @@ use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
-use crate::auth::{Denied, SessionInfo, SignedIn};
+use crate::auth::{Denied, PasskeyInfo, SessionInfo, SignedIn};
+use crate::cert::{self, Certificate};
 use crate::media::{NewImage, Problem, Received};
+use crate::passkey::{Answer, New, Site};
 use crate::{App, files, live};
 
 /// Open connections, over all browsers.
@@ -91,6 +93,8 @@ impl From<Denied> for Refusal {
             Denied::Unfit => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "unfit", None),
             Denied::State => Refusal(StatusCode::CONFLICT, "state", None),
             Denied::Storage => Refusal(StatusCode::INTERNAL_SERVER_ERROR, "storage", None),
+            Denied::Name => Refusal(StatusCode::CONFLICT, "address", None),
+            Denied::Many => Refusal(StatusCode::CONFLICT, "passkeys", None),
         }
     }
 }
@@ -123,6 +127,19 @@ impl<S: Sync> FromRequestParts<S> for Ends {
             .get::<Ends>()
             .copied()
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+/// The name in the address bar. `guard` has checked that a page that changes something has the same one.
+fn site(headers: &HeaderMap) -> Option<Site> {
+    Site::new(headers.get(header::HOST)?.to_str().ok()?)
+}
+
+impl<S: Sync> FromRequestParts<S> for Site {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Refusal> {
+        site(&parts.headers).ok_or(Denied::Name.into())
     }
 }
 
@@ -223,6 +240,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
     "/wordmark.svg" "wordmark.svg" "image/svg+xml",
 };
@@ -250,6 +268,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/password", post(password))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}", delete(end_session))
+        .route("/api/passkeys", get(passkeys).post(add_passkey))
+        .route("/api/passkeys/new", post(new_passkey))
+        .route("/api/passkeys/{id}", delete(remove_passkey))
+        .route("/api/passkey-login", post(passkey_login))
+        .route("/api/passkey-login/new", post(passkey_question))
+        .route(
+            "/api/certificate",
+            get(certificate)
+                .post(new_certificate)
+                .layer(DefaultBodyLimit::max(2 * cert::SIZE)),
+        )
+        .route("/api/certificate/reset", post(reset_certificate))
         .route("/api/images", get(images).post(new_image))
         .route("/api/images/{name}", put(image_part).delete(delete_image))
         .route("/api/live", get(live_connection));
@@ -273,8 +303,17 @@ pub fn router(app: Arc<App>) -> Router {
     .with_state(app)
 }
 
-async fn state(State(app): State<Arc<App>>, who: Result<SignedIn, Refusal>) -> Response {
-    Json(json!({ "setup": app.auth.needs_setup(), "signedIn": who.is_ok() })).into_response()
+async fn state(
+    State(app): State<Arc<App>>,
+    who: Result<SignedIn, Refusal>,
+    site: Result<Site, Refusal>,
+) -> Response {
+    let state = json!({
+        "setup": app.auth.needs_setup(),
+        "signedIn": who.is_ok(),
+        "passkeys": site.is_ok_and(|s| app.auth.has_passkeys(&s)),
+    });
+    Json(state).into_response()
 }
 
 fn with_cookie(value: &str, keep: bool) -> Response {
@@ -357,6 +396,116 @@ async fn password(
         .await?;
     crate::log("the password was changed; all other sessions ended");
     Ok(with_cookie(&c, true))
+}
+
+async fn passkeys(State(app): State<Arc<App>>, _: SignedIn) -> Json<Vec<PasskeyInfo>> {
+    Json(app.auth.passkeys())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Password {
+    password: String,
+}
+
+async fn new_passkey(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    _: Site,
+    ends: Ends,
+    Json(b): Json<Password>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip();
+    let question = app.auth.new_passkey(ip, b.password, &who.id).await?;
+    Ok(Json(json!({ "question": question })).into_response())
+}
+
+async fn add_passkey(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    site: Site,
+    Json(b): Json<New>,
+) -> Result<Response, Refusal> {
+    app.auth.add_passkey(&b, &who.id, &site)?;
+    crate::log(&format!("a new passkey for {}", site.name));
+    Ok(Json(json!({})).into_response())
+}
+
+async fn remove_passkey(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    if !app.auth.remove_passkey(&id)? {
+        return Err(Refusal(StatusCode::NOT_FOUND, "gone", None));
+    }
+    crate::log("a passkey was removed");
+    Ok(Json(json!({})).into_response())
+}
+
+async fn passkey_question(State(app): State<Arc<App>>, _: Site) -> Response {
+    Json(json!({ "question": app.auth.passkey_question() })).into_response()
+}
+
+async fn passkey_login(
+    State(app): State<Arc<App>>,
+    site: Site,
+    ends: Ends,
+    Browser(browser): Browser,
+    Json(b): Json<Answer>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip().to_canonical();
+    let result = app.auth.passkey_login(ip, &browser, &b, &site);
+    let what = match &result {
+        Ok(_) => "login with a passkey",
+        Err(_) => "refused a passkey",
+    };
+    crate::log(&format!("{what} from {ip}"));
+    Ok(with_cookie(&result?, true))
+}
+
+async fn certificate(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    let (fingerprint, from_owner) = app.certificate.info();
+    Json(json!({ "fingerprint": fingerprint, "own": from_owner })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewCertificate {
+    /// The key and the certificates in PEM form.
+    text: String,
+    password: String,
+}
+
+async fn new_certificate(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    ends: Ends,
+    Json(b): Json<NewCertificate>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), b.password).await?;
+    let storage = |_| Refusal::from(Denied::Storage);
+    let works = b.text.len() <= cert::SIZE && app.certificate.replace(&b.text).map_err(storage)?;
+    if !works {
+        let code = StatusCode::UNPROCESSABLE_ENTITY;
+        return Err(Refusal(code, "certificate", None));
+    }
+    let fingerprint = app.certificate.info().0;
+    crate::log(&format!("a new certificate, SHA-256 {fingerprint}"));
+    Ok(Json(json!({})).into_response())
+}
+
+async fn reset_certificate(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    ends: Ends,
+    Json(b): Json<Password>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), b.password).await?;
+    let storage = |_| Refusal::from(Denied::Storage);
+    app.certificate.reset().map_err(storage)?;
+    crate::log("back to the certificate that this device made");
+    Ok(Json(json!({})).into_response())
 }
 
 async fn sessions(State(app): State<Arc<App>>, who: SignedIn) -> Json<Vec<SessionInfo>> {
@@ -464,7 +613,11 @@ async fn live_connection(
 const UNSENT: u32 = 32 * 1024;
 
 /// Accepts connections for ever.
-pub async fn serve(listener: TcpListener, tls: TlsAcceptor, router: Router) -> io::Result<()> {
+pub async fn serve(
+    listener: TcpListener,
+    certificate: Arc<Certificate>,
+    router: Router,
+) -> io::Result<()> {
     let places = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
         let place = places
@@ -480,7 +633,7 @@ pub async fn serve(listener: TcpListener, tls: TlsAcceptor, router: Router) -> i
                 continue;
             }
         };
-        let (tls, router) = (tls.clone(), router.clone());
+        let (tls, router) = (TlsAcceptor::from(certificate.config()), router.clone());
         tokio::spawn(async move {
             let _place = place;
             connection(socket, remote, tls, router).await;

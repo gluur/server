@@ -7,6 +7,7 @@ import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
+import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
 
 const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
@@ -48,6 +49,7 @@ async function start() {
   const r = await call("GET", "/api/state");
   if (!r.ok) return show(offline);
   if (r.data.setup) return show(setup);
+  get("passkey-login", HTMLElement).hidden = !r.data.passkeys || Boolean(obstacle());
   if (!r.data.signedIn) return show(login);
   openLive();
 }
@@ -83,6 +85,13 @@ onSubmit(login, async () => {
   if (!r.ok) return problem(r, "That password is not right.");
   openLive();
   return "";
+});
+
+get("passkey-login", HTMLButtonElement).addEventListener("click", async () => {
+  const text = /** @type {HTMLElement} */ (login.querySelector(".problem"));
+  text.textContent = "";
+  text.textContent = await passkeyLogin();
+  if (!text.textContent) openLive();
 });
 
 get("retry", HTMLButtonElement).addEventListener("click", start);
@@ -313,6 +322,8 @@ if (!("requestPointerLock" in stage)) get("capture-part", HTMLElement).hidden = 
 get("settings-open", HTMLButtonElement).addEventListener("click", () => {
   settings.showModal();
   listSessions();
+  listPasskeys();
+  showCertificate();
 });
 
 /** A short name for a browser, from what it says about itself. @param {string} agent */
@@ -366,6 +377,80 @@ onSubmit(get("password", HTMLFormElement), async () => {
   openLive();
   return "";
 });
+
+/** @type {string[]} The ids of the passkeys. */
+let passkeys = [];
+
+async function listPasskeys() {
+  const text = get("passkeys-problem", HTMLElement);
+  const no = obstacle();
+  get("passkeys-obstacle", HTMLElement).textContent = no;
+  get("passkeys-obstacle", HTMLElement).hidden = !no;
+  get("passkey", HTMLFormElement).hidden = Boolean(no);
+  const r = await call("GET", "/api/passkeys");
+  if (r.error === "login") return show(login);
+  text.textContent = r.ok ? "" : problem(r, "");
+  if (!r.ok) return;
+  passkeys = r.data.map((/** @type {any} */ p) => p.id);
+  get("passkey-login", HTMLElement).hidden = Boolean(no) || !r.data.some((/** @type {any} */ p) => p.site === location.hostname);
+  const items = r.data.map((/** @type {any} */ p) => {
+    const li = document.createElement("li");
+    const about = document.createElement("div");
+    const more = document.createElement("span");
+    more.textContent = `for ${p.site}`;
+    about.append(p.name, more);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "Remove";
+    b.setAttribute("aria-label", `Remove the passkey ${p.name}`);
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      const gone = await call("DELETE", `/api/passkeys/${p.id}`);
+      await listPasskeys();
+      if (!gone.ok && gone.error !== "gone") text.textContent = problem(gone, "");
+    });
+    li.append(about, b);
+    return li;
+  });
+  get("passkeys", HTMLElement).replaceChildren(...items);
+}
+
+onSubmit(get("passkey", HTMLFormElement), async () => {
+  const r = await addPasskey(value("passkey-name"), value("passkey-password"), passkeys);
+  if (typeof r === "string") return r;
+  if (r.error === "login") show(login);
+  if (!r.ok) return problem(r, "The password is not right.");
+  await listPasskeys();
+  return "";
+});
+
+async function showCertificate() {
+  const r = await call("GET", "/api/certificate");
+  if (!r.ok) return;
+  get("certificate-state", HTMLElement).textContent = r.data.own
+    ? "This device uses the certificate that you gave it."
+    : "This device made its own certificate, so browsers show a warning. If you have one for the name of this device, choose it here.";
+  get("certificate-print", HTMLElement).textContent = r.data.fingerprint;
+  get("certificate-reset", HTMLFormElement).hidden = !r.data.own;
+}
+
+/** After another certificate the browser must connect again, and it may show a warning first. @param {import("./api.js").Reply} r */
+function newCertificate(r) {
+  if (r.error === "login") show(login);
+  if (!r.ok) return problem(r, "The password is not right.");
+  location.reload();
+  return "";
+}
+
+onSubmit(get("certificate", HTMLFormElement), async () => {
+  const files = [...(get("certificate-files", HTMLInputElement).files ?? [])];
+  if (files.reduce((n, f) => n + f.size, 0) > 32000) return "These files are too large for a certificate and a key.";
+  const text = (await Promise.all(files.map((f) => f.text()))).join("\n");
+  return newCertificate(await call("POST", "/api/certificate", { text, password: value("certificate-password") }));
+});
+
+onSubmit(get("certificate-reset", HTMLFormElement), async () =>
+  newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {
   await call("POST", "/api/logout", {});

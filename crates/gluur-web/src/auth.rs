@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 
 use crate::files::{self, hex, random, unhex};
+use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 
 pub const PASSWORD_MIN: usize = 10;
 const PASSWORD_MAX: usize = 256;
@@ -41,6 +42,10 @@ pub enum Denied {
     State,
     /// Could not store it.
     Storage,
+    /// Passkeys do not work under this address.
+    Name,
+    /// There are too many passkeys.
+    Many,
 }
 
 /// The cost of a password check. It is stored with the password, so that it can change later.
@@ -68,9 +73,11 @@ struct Stored {
     hash: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuthFile {
     password: Stored,
+    #[serde(default)]
+    passkeys: Vec<Passkey>,
 }
 
 fn hash(password: &str, salt: &[u8], cost: Cost) -> Option<[u8; 32]> {
@@ -171,6 +178,8 @@ struct Session {
     seen: Instant,
     address: IpAddr,
     browser: String,
+    /// The passkey that opened it.
+    passkey: Option<String>,
     /// Dropping this ends everything that runs in the session.
     alive: watch::Sender<()>,
 }
@@ -196,11 +205,24 @@ pub struct SignedIn {
 }
 
 struct Inner {
-    password: Option<Stored>,
+    /// What is in the file. `None` before the setup.
+    saved: Option<AuthFile>,
     code: Option<String>,
     sessions: Vec<Session>,
     throttle: Throttle,
+    questions: Questions,
 }
+
+/// A passkey as the page shows it.
+#[derive(Debug, Serialize)]
+pub struct PasskeyInfo {
+    pub id: String,
+    pub name: String,
+    pub site: String,
+}
+
+/// What a question for a passkey is for. The other purpose is a new passkey for one session.
+const LOGIN: &str = "login";
 
 pub struct Auth {
     file: PathBuf,
@@ -243,25 +265,25 @@ fn fit(password: &str) -> Result<(), Denied> {
 impl Auth {
     pub fn load(state: &Path, cost: Cost) -> io::Result<Self> {
         let file = state.join("auth.toml");
-        let password = match std::fs::read_to_string(&file) {
+        let saved = match std::fs::read_to_string(&file) {
             // A damaged or empty file must not open the setup to everybody, so this is an error.
             Ok(s) => {
-                let f: AuthFile =
-                    toml::from_str(&s).map_err(|_| io::Error::other("auth.toml is damaged"))?;
-                Some(f.password)
+                let f = toml::from_str(&s);
+                Some(f.map_err(|_| io::Error::other("auth.toml is damaged"))?)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let code = password.is_none().then(new_code);
+        let code = saved.is_none().then(new_code);
         Ok(Auth {
             file,
             cost,
             inner: Mutex::new(Inner {
-                password,
+                saved,
                 code,
                 sessions: Vec::new(),
                 throttle: Throttle::default(),
+                questions: Questions::default(),
             }),
             waiting: Semaphore::new(WAITING_MAX),
             checking: Semaphore::new(1),
@@ -281,7 +303,7 @@ impl Auth {
     }
 
     pub fn needs_setup(&self) -> bool {
-        self.inner().password.is_none()
+        self.inner().saved.is_none()
     }
 
     /// Runs one password check or hash at a time, away from the network.
@@ -329,25 +351,30 @@ impl Auth {
         if inner.code.is_none() {
             return Err(Denied::State);
         }
-        self.store(&mut inner, stored)?;
+        let file = AuthFile {
+            password: stored,
+            passkeys: Vec::new(),
+        };
+        self.store(&mut inner, file)?;
         inner.code = None;
         inner.throttle.right(ip);
-        Ok(inner.open(ip, browser))
+        Ok(inner.open(ip, browser, None))
     }
 
-    fn store(&self, inner: &mut Inner, stored: Stored) -> Result<(), Denied> {
-        let file = AuthFile { password: stored };
+    fn store(&self, inner: &mut Inner, file: AuthFile) -> Result<(), Denied> {
         let text = toml::to_string(&file).map_err(|_| Denied::Storage)?;
         files::save(&self.file, text.as_bytes()).map_err(|_| Denied::Storage)?;
-        inner.password = Some(file.password);
+        inner.saved = Some(file);
         Ok(())
     }
 
-    async fn check(&self, ip: IpAddr, password: String) -> Result<(), Denied> {
+    /// Whether this is the password. A login alone is not enough to change who can get in.
+    pub async fn check(&self, ip: IpAddr, password: String) -> Result<(), Denied> {
         let stored = {
             let inner = self.inner();
             inner.throttle.check(ip, Instant::now())?;
-            inner.password.clone().ok_or(Denied::State)?
+            let saved = inner.saved.as_ref().ok_or(Denied::State)?;
+            saved.password.clone()
         };
         let right = password.len() <= PASSWORD_MAX
             && self.slowly(ip, move || stored.matches(&password)).await?;
@@ -369,7 +396,104 @@ impl Auth {
         password: String,
     ) -> Result<String, Denied> {
         self.check(ip, password).await?;
-        Ok(self.inner().open(ip, browser))
+        Ok(self.inner().open(ip, browser, None))
+    }
+
+    /// Whether there is a passkey for this name.
+    pub fn has_passkeys(&self, site: &Site) -> bool {
+        let inner = self.inner();
+        let saved = inner.saved.iter().flat_map(|s| &s.passkeys);
+        saved.into_iter().any(|p| p.site == site.name)
+    }
+
+    pub fn passkeys(&self) -> Vec<PasskeyInfo> {
+        let inner = self.inner();
+        let saved = inner.saved.iter().flat_map(|s| &s.passkeys);
+        let info = saved.map(|p| PasskeyInfo {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            site: p.site.clone(),
+        });
+        info.collect()
+    }
+
+    /// A question for a new passkey, for somebody who is logged in and knows the password.
+    pub async fn new_passkey(
+        &self,
+        ip: IpAddr,
+        password: String,
+        session: &str,
+    ) -> Result<String, Denied> {
+        self.check(ip, password).await?;
+        let inner = self.inner();
+        let saved = inner.saved.as_ref().ok_or(Denied::State)?;
+        if saved.passkeys.len() >= PASSKEYS_MAX {
+            return Err(Denied::Many);
+        }
+        let purpose = format!("new {session}");
+        Ok(inner.questions.ask(&purpose, Instant::now()))
+    }
+
+    pub fn add_passkey(&self, new: &New, session: &str, site: &Site) -> Result<(), Denied> {
+        let mut inner = self.inner();
+        let purpose = format!("new {session}");
+        let made = inner.questions.accept(new, &purpose, site, Instant::now());
+        let made = made.ok_or(Denied::Wrong)?;
+        let mut file = inner.saved.clone().ok_or(Denied::State)?;
+        file.passkeys.retain(|p| p.id != made.id);
+        if file.passkeys.len() >= PASSKEYS_MAX {
+            return Err(Denied::Many);
+        }
+        file.passkeys.push(made);
+        self.store(&mut inner, file)
+    }
+
+    /// Removes a passkey and ends the sessions that it opened. `false` if there is none with this id.
+    pub fn remove_passkey(&self, id: &str) -> Result<bool, Denied> {
+        let mut inner = self.inner();
+        let mut file = inner.saved.clone().ok_or(Denied::State)?;
+        let before = file.passkeys.len();
+        file.passkeys.retain(|p| p.id != id);
+        if file.passkeys.len() == before {
+            return Ok(false);
+        }
+        self.store(&mut inner, file)?;
+        inner.sessions.retain(|s| s.passkey.as_deref() != Some(id));
+        Ok(true)
+    }
+
+    /// A question for a login. Anybody may ask.
+    pub fn passkey_question(&self) -> String {
+        self.inner().questions.ask(LOGIN, Instant::now())
+    }
+
+    /// Returns the cookie value of the new session.
+    pub fn passkey_login(
+        &self,
+        ip: IpAddr,
+        browser: &str,
+        answer: &Answer,
+        site: &Site,
+    ) -> Result<String, Denied> {
+        let now = Instant::now();
+        let mut inner = self.inner();
+        inner.throttle.check(ip, now)?;
+        let mut file = inner.saved.clone().ok_or(Denied::State)?;
+        let passkey = file.passkeys.iter_mut().find(|p| p.id == answer.id);
+        let right = passkey.and_then(|p| {
+            let count = inner.questions.verify(answer, p, LOGIN, site, now)?;
+            Some(p.used(count))
+        });
+        let Some(counted) = right else {
+            inner.throttle.wrong(ip, now);
+            return Err(Denied::Wrong);
+        };
+        // Without room for the new count the person can still get in.
+        if counted && self.store(&mut inner, file).is_err() {
+            crate::log("could not store the counter of a passkey");
+        }
+        inner.throttle.right(ip);
+        Ok(inner.open(ip, browser, Some(answer.id.clone())))
     }
 
     /// Changes the password, ends all sessions and returns the cookie value of a new one.
@@ -388,9 +512,11 @@ impl Auth {
             .await?
             .ok_or(Denied::Storage)?;
         let mut inner = self.inner();
-        self.store(&mut inner, stored)?;
+        let mut file = inner.saved.clone().ok_or(Denied::State)?;
+        file.password = stored;
+        self.store(&mut inner, file)?;
         inner.sessions.clear();
-        Ok(inner.open(ip, browser))
+        Ok(inner.open(ip, browser, None))
     }
 
     /// Finds the session of a cookie and notes that it is in use.
@@ -453,7 +579,7 @@ impl Inner {
             .retain(|s| now < s.seen + SESSION_IDLE && now < s.created + SESSION_AGE);
     }
 
-    fn open(&mut self, ip: IpAddr, browser: &str) -> String {
+    fn open(&mut self, ip: IpAddr, browser: &str, passkey: Option<String>) -> String {
         let now = Instant::now();
         self.prune(now);
         if self.sessions.len() >= SESSIONS_MAX
@@ -473,6 +599,7 @@ impl Inner {
                 .filter(|c| !c.is_control())
                 .take(200)
                 .collect(),
+            passkey,
             alive: watch::Sender::new(()),
         });
         hex(&cookie)
@@ -664,6 +791,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn passkeys_need_the_password_and_end_with_their_sessions() {
+        use crate::passkey::tests::{SoftKey, site};
+        let dir = Dir::new();
+        let (a, first) = ready(&dir).await;
+        let me = a.session(&first).unwrap().id;
+        let (key, site) = (SoftKey::new(), site());
+        let wrong = a.new_passkey(IP, "wrong password".into(), &me).await;
+        assert_eq!(wrong, Err(Denied::Wrong));
+        let question = a.new_passkey(IP, PASSWORD.into(), &me).await.unwrap();
+        let new = key.make(&question, &site);
+        // The question belongs to one session, and nobody can use one for a login.
+        assert_eq!(a.add_passkey(&new, "other", &site), Err(Denied::Wrong));
+        let public = key.make(&a.passkey_question(), &site);
+        assert_eq!(a.add_passkey(&public, &me, &site), Err(Denied::Wrong));
+        assert_eq!(a.add_passkey(&new, &me, &site), Ok(()));
+        assert_eq!(a.add_passkey(&new, &me, &site), Err(Denied::Wrong));
+        assert!(a.has_passkeys(&site));
+        assert!(!a.has_passkeys(&Site::new("other.example.org").unwrap()));
+
+        // They are still there after a restart and with a new password.
+        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let new = a.change_password(IP, "", PASSWORD.into(), "a new password".into());
+        let owner = new.await.unwrap();
+        let answer = key.answer(&a.passkey_question(), &site);
+        let cookie = a.passkey_login(IP, "", &answer, &site).unwrap();
+        assert!(a.session(&cookie).is_some());
+        // The same answer again, and one of a stranger, which counts as guessing.
+        for answer in [answer, SoftKey::new().answer(&a.passkey_question(), &site)] {
+            let r = a.passkey_login(OTHER, "", &answer, &site);
+            assert_eq!(r, Err(Denied::Wrong));
+        }
+        let answer = key.answer(&a.passkey_question(), &site);
+        let strange = SoftKey::new().answer(&a.passkey_question(), &site);
+        assert_eq!(
+            a.passkey_login(OTHER, "", &strange, &site),
+            Err(Denied::Wrong)
+        );
+        let r = a.passkey_login(OTHER, "", &answer, &site);
+        assert!(matches!(r, Err(Denied::Wait(_))));
+
+        let id = a.passkeys()[0].id.clone();
+        assert_eq!(a.remove_passkey("other"), Ok(false));
+        assert_eq!(a.remove_passkey(&id), Ok(true));
+        assert!(a.session(&cookie).is_none());
+        assert!(a.session(&owner).is_some());
+        assert_eq!(a.passkey_login(IP, "", &answer, &site), Err(Denied::Wrong));
+    }
+
+    #[tokio::test]
+    async fn a_file_from_before_passkeys_still_works() {
+        let dir = Dir::new();
+        ready(&dir).await;
+        let path = dir.0.join("auth.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old: String = text
+            .lines()
+            .filter(|l| !l.starts_with("passkeys"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(old, text);
+        std::fs::write(&path, old).unwrap();
+        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        assert!(a.login(IP, "", PASSWORD.into()).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn junk_cookies_find_nothing_and_sessions_are_limited() {
         let dir = Dir::new();
         let (a, first) = ready(&dir).await;
@@ -671,7 +864,7 @@ mod tests {
             assert!(a.session(junk).is_none());
         }
         for _ in 0..40 {
-            a.inner().open(IP, "");
+            a.inner().open(IP, "", None);
         }
         assert_eq!(a.list("").len(), SESSIONS_MAX);
     }
@@ -679,12 +872,13 @@ mod tests {
     #[test]
     fn old_sessions_end() {
         let mut inner = Inner {
-            password: None,
+            saved: None,
             code: None,
             sessions: vec![],
             throttle: Throttle::default(),
+            questions: Questions::default(),
         };
-        inner.open(IP, "");
+        inner.open(IP, "", None);
         let now = Instant::now();
         inner.prune(now + SESSION_IDLE - Duration::from_secs(5));
         assert_eq!(inner.sessions.len(), 1);

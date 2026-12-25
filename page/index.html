@@ -37,6 +37,7 @@
     <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="200" required>
     <p class="problem" role="alert"></p>
     <button class="main">Log in</button>
+    <button id="passkey-login" type="button" hidden>Log in with a passkey</button>
   </form>
 
   <div id="offline" hidden>
@@ -137,6 +138,46 @@
       <input id="password-again" type="password" autocomplete="new-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
       <button class="main">Change password</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>Passkeys</h2>
+    <p>Log in with your fingerprint, face or PIN. The password keeps working.</p>
+    <ul id="passkeys" class="sessions"></ul>
+    <p id="passkeys-problem" class="problem" role="alert"></p>
+    <p id="passkeys-obstacle" class="hint" hidden></p>
+    <form id="passkey">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="passkey-name">Name for the new passkey</label>
+      <input id="passkey-name" autocomplete="off" maxlength="60" placeholder="My phone" required>
+      <label for="passkey-password">Password</label>
+      <input id="passkey-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Add a passkey</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>Certificate</h2>
+    <p id="certificate-state"></p>
+    <p class="hint">SHA-256 <span id="certificate-print" class="print"></span></p>
+    <form id="certificate">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="certificate-files">Certificate and key</label>
+      <input id="certificate-files" type="file" accept=".pem,.crt,.cer,.key" multiple aria-describedby="certificate-hint" required>
+      <p id="certificate-hint" class="hint">PEM files, for example fullchain.pem and privkey.pem. Choose them together.</p>
+      <label for="certificate-password">Password</label>
+      <input id="certificate-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Use this certificate</button>
+    </form>
+    <form id="certificate-reset" hidden>
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="certificate-reset-password">Password</label>
+      <input id="certificate-reset-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Go back to the certificate of this device</button>
     </form>
   </section>
 

@@ -31,7 +31,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let mut c = server.client();
     assert_eq!(
         c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": true, "signedIn": false })
+        json!({ "setup": true, "signedIn": false, "passkeys": false })
     );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
     assert_eq!(
@@ -46,7 +46,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     server.output.wait("The setup code is no longer needed.");
     assert_eq!(
         c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": false, "signedIn": true })
+        json!({ "setup": false, "signedIn": true, "passkeys": false })
     );
     assert_eq!(
         server.client().setup(&server.code(), PASSWORD).await.0,
@@ -239,4 +239,50 @@ async fn junk_does_not_stop_the_web_role() {
         "nothing may reach the attached computer"
     );
     assert_eq!(c.call("GET", "/api/sessions", None).await.0, StatusCode::OK);
+}
+
+/// Who can get in is changed only by somebody who is logged in and knows the password.
+#[tokio::test]
+async fn passkeys_and_the_certificate_need_a_login_and_the_password() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    let password = |p: &str| json!({ "password": p });
+    let certificate = json!({ "text": "", "password": "wrong password" });
+    let calls = [
+        ("GET", "/api/passkeys", None),
+        ("POST", "/api/passkeys/new", Some(password(PASSWORD))),
+        ("DELETE", "/api/passkeys/x", None),
+        ("GET", "/api/certificate", None),
+        ("POST", "/api/certificate", Some(certificate.clone())),
+        ("POST", "/api/certificate/reset", Some(password(PASSWORD))),
+    ];
+    for (method, path, body) in calls {
+        let (status, _) = server.client().call(method, path, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    // The page is open under a number here, and then there are no passkeys.
+    for path in ["/api/passkeys/new", "/api/passkey-login/new"] {
+        let (status, body) = c.call("POST", path, Some(password(PASSWORD))).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::CONFLICT, &json!("address"))
+        );
+    }
+    let wrong = c.call("POST", "/api/certificate", Some(certificate)).await;
+    assert_eq!(wrong.0, StatusCode::FORBIDDEN);
+    let wrong = c.call(
+        "POST",
+        "/api/certificate/reset",
+        Some(password("wrong password")),
+    );
+    assert_eq!(wrong.await.0, StatusCode::FORBIDDEN);
+    let bad = json!({ "text": "x", "password": PASSWORD });
+    let (status, body) = c.call("POST", "/api/certificate", Some(bad)).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("certificate"))
+    );
+    let long = json!({ "text": "x".repeat(70_000), "password": PASSWORD });
+    let (status, _) = c.call("POST", "/api/certificate", Some(long)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }

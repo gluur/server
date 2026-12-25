@@ -20,11 +20,13 @@ gluur-rtc = { path = "crates/gluur-rtc" }
 gluur-usb = { path = "crates/gluur-usb" }
 
 aes = "0.9"
+base64 = "0.22"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 ctr = "0.10"
 dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
 hmac = "0.13"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+ring = "0.17"
 rustix = { version = "1", features = ["event", "fs", "mount", "net", "param", "process", "rand", "system", "thread", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 seccompiler = "0.5"

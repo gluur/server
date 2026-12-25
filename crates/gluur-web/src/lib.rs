@@ -10,6 +10,7 @@ mod http;
 mod hub;
 mod live;
 mod media;
+mod passkey;
 mod send;
 
 use std::io;
@@ -24,9 +25,9 @@ use gluur_core::handoff::{self, FromWeb, ToRole};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket, UnixStream};
 use tokio::sync::{mpsc, watch};
-use tokio_rustls::TlsAcceptor;
 
 use auth::{Auth, Cost};
+use cert::Certificate;
 use hub::{Hub, ToHub};
 
 pub struct Config {
@@ -46,6 +47,7 @@ pub struct Config {
 
 struct App {
     auth: Auth,
+    certificate: Arc<Certificate>,
     hub: mpsc::Sender<ToHub>,
     screen: watch::Receiver<hub::Screen>,
     desk: watch::Receiver<hub::Desk>,
@@ -127,7 +129,7 @@ async fn web(
     listener: std::net::TcpListener,
     udp: std::net::UdpSocket,
 ) -> io::Result<()> {
-    let (tls, fingerprint) = cert::load(&config.state, names())?;
+    let certificate = Arc::new(Certificate::load(&config.state, names())?);
     let images = media::Images::load(&config.images)?;
     let auth = Auth::load(&config.state, Cost::default())?;
     let listener = TcpListener::from_std(listener)?;
@@ -140,7 +142,7 @@ async fn web(
         handoff::send_from_web(&*control, &FromWeb::ShowCode(code))?;
     }
     log(&format!("listening on https://{address}"));
-    log(&format!("certificate SHA-256 {fingerprint}"));
+    log(&format!("certificate SHA-256 {}", certificate.info().0));
 
     let (to_hub, commands) = mpsc::channel(256);
     let (screen_in, screen) = watch::channel(hub::Screen::default());
@@ -149,6 +151,7 @@ async fn web(
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
     let app = Arc::new(App {
         auth,
+        certificate: certificate.clone(),
         hub: to_hub.clone(),
         screen,
         desk,
@@ -157,7 +160,7 @@ async fn web(
     });
     let router = http::router(app);
     tokio::select! {
-        r = http::serve(listener, TlsAcceptor::from(tls), router) => r,
+        r = http::serve(listener, certificate, router) => r,
         r = links(control, to_hub) => r,
     }
 }

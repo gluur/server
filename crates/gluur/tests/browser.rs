@@ -38,6 +38,17 @@ impl Drop for Tab {
 
 impl Tab {
     async fn open(server: &Server, options: &[&str]) -> Tab {
+        let mut t = Tab::empty(options).await;
+        t.go(&server.address.to_string()).await;
+        t
+    }
+
+    async fn go(&mut self, host: &str) {
+        let p = json!({ "url": format!("https://{host}/") });
+        self.call("Page.navigate", p).await;
+    }
+
+    async fn empty(options: &[&str]) -> Tab {
         let dir = Dir::new();
         let mut child = Command::new(
             std::env::var_os("GLUUR_BROWSER").expect("GLUUR_BROWSER names the browser"),
@@ -89,11 +100,6 @@ impl Tab {
             t.call(domain, json!({})).await;
         }
         t.size(1280, 800, false).await;
-        t.call(
-            "Page.navigate",
-            json!({ "url": format!("https://{}/", server.address) }),
-        )
-        .await;
         t
     }
 
@@ -202,11 +208,15 @@ impl Tab {
 
     /// Chooses a file as in the dialog of the browser.
     async fn choose(&mut self, selector: &str, file: &std::path::Path) {
+        self.choose_all(selector, &[file]).await;
+    }
+
+    async fn choose_all(&mut self, selector: &str, files: &[&std::path::Path]) {
         let code = format!("document.querySelector({})", json!(selector));
         let r = self
             .call("Runtime.evaluate", json!({ "expression": code }))
             .await;
-        let p = json!({ "files": [file], "objectId": r["result"]["objectId"] });
+        let p = json!({ "files": files, "objectId": r["result"]["objectId"] });
         self.call("DOM.setFileInputFiles", p).await;
     }
 
@@ -618,4 +628,116 @@ async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {
         .await;
     assert!(!server.dir.0.join("web/images/my disk.img").exists());
     t.no_errors(&["422 (Unprocessable"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_uses_a_certificate_and_a_passkey() {
+    let server = Server::start();
+    let mut t = Tab::empty(&[]).await;
+    t.dark(false).await;
+    t.call("WebAuthn.enable", json!({})).await;
+    let phone = json!({ "options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": true, "hasUserVerification": true,
+        "isUserVerified": true, "automaticPresenceSimulation": true,
+    }});
+    let phone = t.call("WebAuthn.addVirtualAuthenticator", phone).await["authenticatorId"].clone();
+
+    // With a number instead of a name there are no passkeys, and the page says why.
+    t.go(&server.address.to_string()).await;
+    t.setup(&server).await;
+    t.click("#settings-open").await;
+    t.sees("You opened this page with a number.").await;
+    t.until("!document.querySelector('#passkey').checkVisibility()")
+        .await;
+
+    // A certificate from the owner. Here nobody made it, but the files are the same.
+    let (cert, key) = certificate("localhost");
+    let folder = Dir::new();
+    let (cert_file, key_file) = (folder.0.join("fullchain.pem"), folder.0.join("privkey.pem"));
+    std::fs::write(&cert_file, cert).unwrap();
+    std::fs::write(&key_file, key).unwrap();
+    t.sees("so browsers show a warning").await;
+    t.choose("#certificate-files", &cert_file).await;
+    t.write("#certificate-password", PASSWORD).await;
+    t.click("#certificate button").await;
+    t.sees("Choose the certificate and its key").await;
+    t.choose_all("#certificate-files", &[&cert_file, &key_file])
+        .await;
+    t.click("#certificate button").await;
+    server.output.wait("web: a new certificate, SHA-256 ");
+    t.until("document.querySelector('#settings')?.open === false")
+        .await;
+    t.sees("1280 \u{d7} 720").await;
+
+    let host = format!("localhost:{}", server.address.port());
+    t.go(&host).await;
+    t.sees("Log in").await;
+    t.until("!document.querySelector('#passkey-login').checkVisibility()")
+        .await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.click("#settings-open").await;
+    t.sees("the certificate that you gave it").await;
+    t.write("#passkey-name", "My phone").await;
+    t.write("#passkey-password", "not my password").await;
+    t.click("#passkey button").await;
+    t.sees("The password is not right.").await;
+    t.js("document.querySelector('#passkey-password').value = ''")
+        .await;
+    t.write("#passkey-password", PASSWORD).await;
+    t.click("#passkey button").await;
+    t.sees("for localhost").await;
+    t.js("document.querySelector('#passkeys').scrollIntoView()")
+        .await;
+    t.picture("passkeys-light").await;
+
+    // The same phone does not make a second one.
+    t.write("#passkey-name", "Again").await;
+    t.write("#passkey-password", PASSWORD).await;
+    t.click("#passkey button").await;
+    t.sees("There is already a passkey for this device.").await;
+
+    t.click("#logout").await;
+    t.sees("Log in with a passkey").await;
+    t.picture("login-passkey-light").await;
+    t.click("#passkey-login").await;
+    t.sees("1280 \u{d7} 720").await;
+    server.output.wait("web: login with a passkey from ");
+    // It is also there for a new visit.
+    t.js("fetch('/api/logout', { method: 'POST' }).then(() => {})")
+        .await;
+    t.go(&host).await;
+    t.click("#passkey-login").await;
+    t.sees("1280 \u{d7} 720").await;
+
+    // Without a finger, a face or a PIN there is no login.
+    t.click("#settings-open").await;
+    t.click("#logout").await;
+    let p = json!({ "authenticatorId": phone, "isUserVerified": false });
+    t.call("WebAuthn.setUserVerified", p).await;
+    t.click("#passkey-login").await;
+    t.sees("You were not logged in.").await;
+    let p = json!({ "authenticatorId": phone, "isUserVerified": true });
+    t.call("WebAuthn.setUserVerified", p).await;
+    t.click("#passkey-login").await;
+    t.sees("1280 \u{d7} 720").await;
+
+    // Removing it ends the session that it opened.
+    t.click("#settings-open").await;
+    t.click("#passkeys button").await;
+    t.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.no_errors(&[
+        "403 (Forbidden)",
+        "422 (Unprocessable",
+        "401 (Unauthorized)",
+    ]);
+}
+
+/// A certificate for this name, and its key.
+fn certificate(name: &str) -> (String, String) {
+    let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
+    (made.cert.pem(), made.signing_key.serialize_pem())
 }
