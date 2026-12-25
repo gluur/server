@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use str0m::change::SdpAnswer;
 use str0m::media::{Direction, MediaKind};
 use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, Input, Output, Rtc};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -47,6 +47,24 @@ pub async fn text(page: &mut Page, kind: &str) -> Value {
     }
 }
 
+/// Without a picture for so long at the end, a viewer did not watch until the end.
+const SILENT: Duration = Duration::from_secs(3);
+
+/// Whether the live connection ended with this. Everything else on it does not matter to somebody who only watches.
+fn end(m: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) -> Option<String> {
+    match m {
+        None => Some("the server closed the live connection".into()),
+        Some(Err(e)) => Some(format!("the live connection broke: {e}")),
+        Some(Ok(Message::Close(c))) => {
+            let code = c.map_or(0, |c| c.code.into());
+            Some(format!(
+                "the server closed the live connection, code {code}"
+            ))
+        }
+        Some(Ok(_)) => None,
+    }
+}
+
 /// What arrived.
 #[derive(Default)]
 pub struct Pictures {
@@ -63,6 +81,10 @@ pub struct Pictures {
     /// Packets with video that arrived, and that did not arrive when they were first sent.
     pub packets: u64,
     pub lost: u64,
+    /// How long somebody watched.
+    pub watched: Duration,
+    /// Why it ended before that was wanted.
+    pub ended: Option<String>,
 }
 
 impl Pictures {
@@ -75,6 +97,22 @@ impl Pictures {
         }
         self.at.push(at);
         self.sizes.push(data.len());
+    }
+
+    /// What is wrong when the pictures did not come until the end.
+    pub fn problem(&self) -> Option<String> {
+        if let Some(why) = &self.ended {
+            return Some(format!(
+                "ended after {:.1} s: {why}",
+                self.watched.as_secs_f64()
+            ));
+        }
+        let last = self.at.last().copied().unwrap_or_default();
+        let silent = self.watched.saturating_sub(last);
+        (silent > SILENT).then(|| {
+            let (silent, all) = (silent.as_secs_f64(), self.watched.as_secs_f64());
+            format!("no picture in the last {silent:.1} of {all:.1} s")
+        })
     }
 
     /// Times between two pictures, the shortest first.
@@ -131,7 +169,7 @@ impl Numbers {
     }
 }
 
-/// Watches over WebRTC like a browser. It ends after `enough` pictures or after `limit`.
+/// Watches over WebRTC like a browser. It ends after `enough` pictures or after `limit`. Other messages that come meanwhile are lost.
 pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
     watch_slowly(page, enough, limit, f64::INFINITY).await
 }
@@ -180,7 +218,7 @@ pub async fn watch_without_room(
     let mut buf = vec![0; 2000];
     let mut on_the_way: VecDeque<(Instant, SocketAddr, Vec<u8>)> = VecDeque::new();
     let mut free = Instant::now();
-    while got.at.len() < enough && start.elapsed() < limit {
+    while got.at.len() < enough && start.elapsed() < limit && got.ended.is_none() {
         let next = loop {
             match rtc.poll_output().unwrap() {
                 Output::Timeout(t) => break t,
@@ -190,6 +228,11 @@ pub async fn watch_without_room(
                 Output::Event(Event::MediaData(d)) => {
                     got.breaks += usize::from(!d.contiguous);
                     got.add(start.elapsed(), d.time.as_seconds(), &d.data);
+                }
+                Output::Event(Event::IceConnectionStateChange(
+                    IceConnectionState::Disconnected,
+                )) => {
+                    got.ended = Some("WebRTC lost the server".into());
                 }
                 Output::Event(_) => {}
             }
@@ -206,7 +249,15 @@ pub async fn watch_without_room(
             .min(arrives.unwrap_or(next))
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(50));
-        match tokio::time::timeout(wait, udp.recv_from(&mut buf)).await {
+        let received = tokio::select! {
+            r = tokio::time::timeout(wait, udp.recv_from(&mut buf)) => r,
+            // Reading also answers the pings of the server. Without an answer it takes us for gone after a while.
+            m = page.next() => {
+                got.ended = end(m);
+                continue;
+            }
+        };
+        match received {
             Ok(r) => {
                 let (n, from) = r.unwrap();
                 let data = &buf[..n];
@@ -226,6 +277,7 @@ pub async fn watch_without_room(
             Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).unwrap(),
         }
     }
+    got.watched = start.elapsed();
     // Packets that are sent again have a stream of their own, which is smaller.
     if let Some(video) = streams.values().max_by_key(|s| s.seen.len()) {
         (got.packets, got.lost) = (video.seen.len() as u64, video.lost());
@@ -257,7 +309,14 @@ pub async fn direct_slowly(page: &mut Page, enough: usize, limit: Duration, rate
         let Ok(m) = tokio::time::timeout(left, page.next()).await else {
             break;
         };
-        if let Message::Binary(b) = m.unwrap().unwrap() {
+        let m = match m {
+            Some(Ok(m)) if !m.is_close() => m,
+            m => {
+                got.ended = end(m);
+                break;
+            }
+        };
+        if let Message::Binary(b) = m {
             let complete = parts(&b[9..]).contains(&5);
             assert_eq!(
                 b[0] == 1,
@@ -271,12 +330,33 @@ pub async fn direct_slowly(page: &mut Page, enough: usize, limit: Duration, rate
             got.add(start.elapsed(), time as f64 / 1e6, &b[9..]);
         }
     }
+    got.watched = start.elapsed();
     got
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewer_that_ends_early_is_noticed() {
+        let seconds = Duration::from_secs;
+        let mut p = Pictures {
+            at: (0..45).map(seconds).collect(),
+            watched: seconds(45),
+            ..Pictures::default()
+        };
+        assert_eq!(p.problem(), None);
+        p.at.truncate(35);
+        assert_eq!(
+            p.problem().unwrap(),
+            "no picture in the last 11.0 of 45.0 s"
+        );
+        p.at.clear();
+        assert!(p.problem().is_some());
+        p.ended = Some("x".into());
+        assert_eq!(p.problem().unwrap(), "ended after 45.0 s: x");
+    }
 
     #[test]
     fn lost_packets_are_counted_once() {

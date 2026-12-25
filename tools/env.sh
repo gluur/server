@@ -13,3 +13,5 @@ export CFLAGS_riscv64gc_unknown_linux_musl="-march=rv64gc -mabi=lp64d -isystem $
 export CC_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-gcc
 export AR_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-ar
 export CFLAGS_aarch64_unknown_linux_musl="-isystem $A/aarch64-linux-gnu/include -U_FORTIFY_SOURCE -fno-stack-protector -mno-outline-atomics"
+# The data for faster repeated builds takes many gigabytes, and the disk of the build machine is small.
+export CARGO_INCREMENTAL=0

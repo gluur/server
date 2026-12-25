@@ -76,6 +76,13 @@ impl Report {
         self.failed += u32::from(!ok);
     }
 
+    /// Says only something when the pictures ended early.
+    fn until_the_end(&mut self, who: &str, p: &Pictures) {
+        if let Some(why) = p.problem() {
+            self.check(false, &format!("{who}: {why}"));
+        }
+    }
+
     /// `least` is the part of the expected rate that must arrive.
     fn pictures(&mut self, who: &str, p: &Pictures, least: f64) {
         let first = p.at.first().map_or(0, Duration::as_millis);
@@ -83,9 +90,24 @@ impl Report {
             p.first == [7, 8, 5],
             &format!("{who}: first picture after {first} ms, parts {:?}", p.first),
         );
+        self.until_the_end(who, p);
         let rate = p.rate();
         let text = format!("{who}: {rate:.1} pictures/s, {} expected", self.expected);
         self.check(rate >= self.expected * least, &text);
+        // All of them, so that a pause counts too.
+        let time = p
+            .watched
+            .saturating_sub(p.at.first().copied().unwrap_or_default());
+        let wanted = self.expected * least * time.as_secs_f64();
+        let text = format!(
+            "{who}: {} pictures in {:.1} s, at least {wanted:.0} expected",
+            p.at.len(),
+            p.watched.as_secs_f64()
+        );
+        self.check(
+            p.at.len() as f64 >= wanted.floor() && !p.at.is_empty(),
+            &text,
+        );
         let gaps = p.gaps();
         let late = gaps
             .iter()
@@ -203,6 +225,7 @@ async fn load(
                     part(&delays, 100)
                 );
                 r.check(p.at.len() > 1, &text);
+                r.until_the_end(&format!("run {run}, {count} at once"), &p);
             }
             // So that the board can tell the two apart.
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -335,6 +358,7 @@ async fn one_by_one(address: SocketAddr, code: &str, count: usize, busy: usize) 
                 part(&p.gaps(), 100)
             );
             r.check(p.at.len() > 1, &text);
+            r.until_the_end("then 20 s", &p);
         }
         end.notify_waiters();
     };

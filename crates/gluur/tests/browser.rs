@@ -407,6 +407,42 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.no_errors(&["403 (Forbidden)"]);
 }
 
+/// Much longer than each limit for silence: 35 s for the live connection, and those of WebRTC. The page would connect again by itself, so what the
+/// server says counts too.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn viewers_stay_for_minutes() {
+    const TIME: Duration = Duration::from_secs(150);
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.until("document.querySelector('video').videoWidth === 1280")
+        .await;
+    let n = "document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames";
+    let before = t.js(n).await.as_u64().unwrap();
+    let mut c = server.client();
+    assert!(c.login(PASSWORD).await.0.is_success());
+    let (mut over_rtc, mut without) = (c.page().await, c.page().await);
+    let (over_rtc, without) = tokio::join!(
+        gluur_client::watch(&mut over_rtc, usize::MAX, TIME),
+        gluur_client::direct(&mut without, usize::MAX, TIME),
+    );
+    let seen = t.js(n).await.as_u64().unwrap() - before;
+    println!(
+        "{seen} pictures in the browser, {} over WebRTC, {} without",
+        over_rtc.at.len(),
+        without.at.len()
+    );
+    for p in [&over_rtc, &without] {
+        assert_eq!((p.problem(), p.breaks), (None, 0));
+        assert!(p.at.len() as u64 > TIME.as_secs() * 25, "{}", p.at.len());
+    }
+    assert!(seen > TIME.as_secs() * 25, "{seen}");
+    let ended = server.output.text().matches("a viewer ended").count();
+    assert!(ended <= 1, "{ended} ended, and only our own one may have");
+    t.no_errors(&[]);
+}
+
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn without_webrtc_the_picture_still_comes() {

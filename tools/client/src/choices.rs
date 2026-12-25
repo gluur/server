@@ -94,6 +94,7 @@ pub async fn run(address: SocketAddr, code: &str, step: Duration, many: u32) -> 
             from = q.0;
         }
         for (i, (_, p)) in viewers.iter().enumerate() {
+            r.until_the_end(&format!("{} of {count}", i + 1), p);
             r.check(
                 p.breaks == 0,
                 &format!(
@@ -123,6 +124,7 @@ pub async fn run(address: SocketAddr, code: &str, step: Duration, many: u32) -> 
     };
     let (viewers, ()) = watched(&c, 1, time, changes).await;
     let (_, p) = &viewers[0];
+    r.until_the_end("many changes", p);
     r.check(
         p.at.len() > 1 && p.breaks == 0 && part(&p.gaps(), 100) < 2000.0,
         &format!(
@@ -136,6 +138,7 @@ pub async fn run(address: SocketAddr, code: &str, step: Duration, many: u32) -> 
     );
     let mut page = c.page().await;
     let p = watch(&mut page, usize::MAX, Duration::from_secs(5)).await;
+    r.until_the_end("the last choice", &p);
     let fps = p.rate();
     r.check(
         (10.5..33.0).contains(&fps),
