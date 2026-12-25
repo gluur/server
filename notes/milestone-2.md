@@ -262,5 +262,16 @@ new connections per second are made with 30 at once: about 1400 instead of 1700 
 
 Together the second and third row explain the gap of 1762 ms well, but it was not seen again on a card, so this is not proven.
 
+Card test 9 on the PCIe card (2026-12-25, commit 52f1845) passed, all 12 runs:
+
+| Run | Pictures/s | Longest gap |
+|---|---|---|
+| `viewers 10 busy` (4 at once), 8 runs | 30.1 | 105 to 165 ms |
+| `viewers 10 busy 30`, 3 runs | 30.1 to 30.2 | 111 to 128 ms, with about 1250 new connections per run |
+| `card-live.sh 90` with `30 10` | passed | 104 ms over WebRTC, 58 ms direct, up to 157 ms with three viewers |
+
+No picture was skipped for a slow network. The server of card test 8 failed `busy 30` in 3 of 3 runs: the first viewer got no picture within 10 s. The gap of 1762 ms came
+in one of 8 runs before, so this fits the explanation but does not strictly prove it. Not covered: moving content and a real browser.
+
 **Seen once and not explained:** `large_pictures_get_through_a_network_without_room` failed in one complete run, with 487 of 1257 packets lost and a delay of 4 s. It passed in
 more than 30 runs after that, with and without load, before and after these changes.
