@@ -18,7 +18,7 @@ use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 use crate::rights::Rights;
 
 pub const PASSWORD_MIN: usize = 10;
-const PASSWORD_MAX: usize = 256;
+pub const PASSWORD_MAX: usize = 256;
 /// Letters and digits that are hard to confuse. Eight of them are about 40 bits.
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
@@ -84,24 +84,24 @@ impl Default for Cost {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Stored {
+pub struct Stored {
     #[serde(flatten)]
-    cost: Cost,
-    salt: String,
-    hash: String,
+    pub cost: Cost,
+    pub salt: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct User {
+pub struct User {
     /// Stays the same when the name changes. Passkeys carry it.
-    id: String,
-    name: String,
-    rights: Rights,
-    enabled: bool,
-    password: Stored,
+    pub id: String,
+    pub name: String,
+    pub rights: Rights,
+    pub enabled: bool,
+    pub password: Stored,
     #[serde(default)]
-    passkeys: Vec<Passkey>,
+    pub passkeys: Vec<Passkey>,
 }
 
 impl User {
@@ -112,8 +112,8 @@ impl User {
 
 /// What is in the file, without what is there only for older versions.
 #[derive(Debug, Clone, Default, Deserialize)]
-struct AuthFile {
-    users: Vec<User>,
+pub struct AuthFile {
+    pub users: Vec<User>,
 }
 
 /// The file from before there were users. A new file also has these fields, for one administrator: when an update does not work, the version
@@ -127,7 +127,7 @@ struct OneOwner {
 
 impl AuthFile {
     /// Returns also whether it was an old one. A damaged or empty file must not open the setup to everybody, so that is an error.
-    fn read(text: &str) -> Option<(Self, bool)> {
+    pub fn read(text: &str) -> Option<(Self, bool)> {
         let file = toml::from_str::<AuthFile>(text);
         let table: toml::Table = toml::from_str(text).ok()?;
         if !table.contains_key("users") {
@@ -147,7 +147,7 @@ impl AuthFile {
         Some((file, false))
     }
 
-    fn write(&self) -> Option<String> {
+    pub fn write(&self) -> Option<String> {
         #[derive(Serialize)]
         struct Both<'a> {
             #[serde(flatten)]
@@ -172,8 +172,15 @@ impl AuthFile {
         all.find(|u| u.id == id).ok_or(Denied::Gone)
     }
 
+    /// The id of the user with this name.
+    pub fn typed_exactly(&self, name: &str) -> Option<String> {
+        let name = name.trim().to_lowercase();
+        let user = self.users.iter().find(|u| u.name.to_lowercase() == name);
+        user.map(|u| u.id.clone())
+    }
+
     /// Whoever typed this name to log in. Without a name it is the only user, if there is just one.
-    fn typed(&self, name: &str) -> Option<&User> {
+    pub fn typed(&self, name: &str) -> Option<&User> {
         let name = name.trim().to_lowercase();
         match &self.users[..] {
             [one] if name.is_empty() => Some(one),
@@ -182,7 +189,7 @@ impl AuthFile {
     }
 
     /// A name that is good and that no other user has.
-    fn name(&self, name: &str, id: Option<&str>) -> Result<String, Denied> {
+    pub fn name(&self, name: &str, id: Option<&str>) -> Result<String, Denied> {
         let name = name.trim();
         let good = |c: char| c.is_alphanumeric() || " ._-@".contains(c);
         if name.is_empty() || name.chars().count() > NAME_MAX || !name.chars().all(good) {
@@ -252,7 +259,7 @@ fn hash(password: &str, salt: &[u8], cost: Cost) -> Option<[u8; 32]> {
 }
 
 impl Stored {
-    fn new(password: &str, cost: Cost) -> Option<Self> {
+    pub fn new(password: &str, cost: Cost) -> Option<Self> {
         let salt: [u8; 16] = random();
         Some(Stored {
             cost,
@@ -261,7 +268,7 @@ impl Stored {
         })
     }
 
-    fn matches(&self, password: &str) -> bool {
+    pub fn matches(&self, password: &str) -> bool {
         let (Some(salt), Some(want)) = (unhex::<16>(&self.salt), unhex::<32>(&self.hash)) else {
             return false;
         };

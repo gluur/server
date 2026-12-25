@@ -788,6 +788,7 @@ dependencies = [
 name = "gluur"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "board-sg2002",
  "board-sim",
  "futures-util",
@@ -806,8 +807,10 @@ dependencies = [
  "rustix",
  "seccompiler",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]

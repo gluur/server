@@ -1,0 +1,468 @@
+use super::*;
+use gluur_core::net::Secret;
+
+struct Folders(PathBuf);
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const SECRET: &str = "hunter2 hunter2";
+const WIFI: &str = "wifi of the owner";
+const KEY_LINE: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me@home";
+
+impl Folders {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("gluur-import-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for f in ["from", "state"] {
+            fs::create_dir_all(d.join(f)).unwrap();
+        }
+        Folders(d)
+    }
+
+    fn give(&self, name: &str, data: impl AsRef<[u8]>) {
+        fs::write(self.0.join("from").join(name), data).unwrap();
+    }
+
+    /// `left`: the steps until the power is cut.
+    fn run_until(&self, left: Option<usize>) -> io::Result<Outcome> {
+        let (from, state, system) = (
+            self.0.join("from"),
+            self.0.join("state"),
+            self.0.join("state/system"),
+        );
+        Import {
+            from: &from,
+            state: &state,
+            system: &system,
+            disk: Disk { left },
+        }
+        .run()
+    }
+
+    fn run(&self) -> Outcome {
+        self.run_until(None).unwrap()
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        let data = fs::read(self.0.join(name)).ok()?;
+        Some(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    fn result(&self) -> String {
+        self.read("from/result.txt").unwrap_or_default()
+    }
+
+    /// All files below this folder with what is in them.
+    fn all(&self, folder: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(folder: &Path, all: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for e in fs::read_dir(folder).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, all);
+                } else {
+                    all.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut all = BTreeMap::new();
+        walk(&self.0.join(folder), &mut all);
+        all
+    }
+
+    fn network(&self) -> Settings {
+        gluur_net::decode(&fs::read(self.0.join("state/net/settings")).unwrap()).unwrap()
+    }
+}
+
+/// A certificate and its key.
+fn pair() -> (String, String) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["kvm.example.org".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    (cert.pem(), key.serialize_pem())
+}
+
+fn full() -> String {
+    let hash = web::Password::new(SECRET).unwrap().hash();
+    format!(
+        r#"
+[admin]
+name = "Anna"
+password_hash = "{hash}"
+[ssh]
+enabled = true
+[device]
+hostname = "kvm-1"
+[network]
+mode = "fixed"
+address = "192.0.2.10/24"
+gateway = "192.0.2.1"
+dns = ["192.0.2.1", "192.0.2.2"]
+[wifi]
+country = "NL"
+name = "home"
+password = "{WIFI}"
+hidden = true
+"#
+    )
+}
+
+fn give_all(f: &Folders, pair: &(String, String), config: &str) {
+    f.give("gluur.toml", config);
+    f.give("tls.crt", &pair.0);
+    f.give("tls.key", &pair.1);
+    f.give("authorized_keys", format!("# mine\n\n{KEY_LINE}\n"));
+}
+
+fn check_all(f: &Folders, pair: &(String, String)) {
+    let s = f.network();
+    let Address::Fixed {
+        address,
+        prefix,
+        router,
+        dns,
+    } = &s.wired
+    else {
+        panic!("{s:?}");
+    };
+    assert_eq!((address.to_string(), *prefix), ("192.0.2.10".into(), 24));
+    assert_eq!((router.unwrap().octets()[3], dns.len()), (1, 2));
+    let w = s.wireless.unwrap();
+    assert_eq!((&w.network[..], w.hidden), ("home", true));
+    assert!(w.secret == Secret::New(WIFI.into()) && w.address == Address::Auto);
+    assert_eq!(f.read("state/net/country").unwrap(), "NL");
+    assert_eq!(f.read("state/system/ssh").unwrap(), "on\n");
+    assert_eq!(f.read("state/system/hostname").unwrap(), "kvm-1\n");
+    assert!(
+        f.read("state/system/authorized_keys")
+            .unwrap()
+            .contains(KEY_LINE)
+    );
+    let own = f.read("state/web/own-certificate.pem").unwrap();
+    assert!(own.contains(pair.0.trim()) && own.contains(pair.1.trim()));
+    let auth = f.read("state/web/auth.toml").unwrap();
+    assert_eq!(auth.matches("name = \"Anna\"").count(), 1, "{auth}");
+    // Only the note for the owner is left, and nothing half done.
+    let left: Vec<_> = f.all("from").into_keys().collect();
+    assert_eq!(left, [f.0.join("from/result.txt")]);
+    assert_eq!(f.all("state").len(), 7, "{:?}", f.all("state").keys());
+}
+
+#[test]
+fn everything_is_imported_once() {
+    let (f, pair) = (Folders::new(), pair());
+    assert_eq!(f.run(), Outcome::Nothing);
+    give_all(&f, &pair, &full());
+    assert_eq!(f.run(), Outcome::Done);
+    check_all(&f, &pair);
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["web/auth.toml", "web/own-certificate.pem", "net/settings"] {
+        let mode = fs::metadata(f.0.join("state").join(name)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+    let result = f.result();
+    for good in ["Anna", "home", "kvm-1", "SSH is on", "192.0.2.10/24"] {
+        assert!(result.contains(good), "{result}");
+    }
+    for secret in [SECRET, WIFI, "argon2id", "PRIVATE"] {
+        assert!(!result.contains(secret), "{result}");
+    }
+    let before = f.all("state");
+    assert_eq!(f.run(), Outcome::Nothing);
+    assert_eq!(f.all("state"), before);
+
+    // Other settings later leave the rest alone.
+    f.give(
+        "gluur.toml",
+        "[network]\nmode = \"automatic\"\n[ssh]\nenabled = false",
+    );
+    assert_eq!(f.run(), Outcome::Done);
+    let s = f.network();
+    assert!(s.wired == Address::Auto && s.wireless.is_some());
+    assert_eq!(f.read("state/system/ssh").unwrap(), "off\n");
+    // The keys are still there, so none are needed now.
+    f.give("gluur.toml", "[ssh]\nenabled = true");
+    assert_eq!(f.run(), Outcome::Done);
+    // The same file a second time is a new wish, for example after the password was forgotten.
+    f.give("gluur.toml", full());
+    assert_eq!(f.run(), Outcome::Done);
+    f.give("gluur.toml", full());
+    assert_eq!(f.run(), Outcome::Done);
+    check_all(&f, &pair);
+}
+
+/// The power is cut before each step, and also a second time during the start after that.
+#[test]
+fn after_a_power_cut_the_next_start_completes_it() {
+    let (pair, config) = (pair(), full());
+    let f = Folders::new();
+    give_all(&f, &pair, &config);
+    let mut steps = 0;
+    for left in 0.. {
+        let f = Folders::new();
+        give_all(&f, &pair, &config);
+        // Problems with the note for the owner do not count, so look whether it came to the end.
+        let done = f.run_until(Some(left));
+        if matches!(done, Ok(Outcome::Done)) && f.all("from").len() == 1 {
+            steps = left;
+            check_all(&f, &pair);
+            break;
+        }
+        let _ = f.run_until(Some(left / 2));
+        f.run();
+        // Old files that were only renamed go at the start after that at the latest.
+        f.run();
+        check_all(&f, &pair);
+        assert!(!f.result().contains("Nothing was changed"), "{left}");
+    }
+    assert!((30..200).contains(&steps), "{steps}");
+}
+
+#[test]
+fn what_windows_makes_of_it_works_too() {
+    let (f, pair) = (Folders::new(), pair());
+    let crlf = |s: &str| format!("\u{feff}{}", s.replace('\n', "\r\n"));
+    f.give("GLUUR.TOML", crlf(&full()));
+    f.give("TLS.CRT", crlf(&pair.0));
+    f.give("Tls.Key", crlf(&pair.1));
+    f.give("AUTHORIZED_KEYS", crlf(&format!("{KEY_LINE}\n")));
+    assert_eq!(f.run(), Outcome::Done, "{}", f.result());
+    let keys = f.read("state/system/authorized_keys").unwrap();
+    assert_eq!(keys, format!("{KEY_LINE}\n"));
+    assert_eq!(f.all("from").len(), 1);
+    // As the editor of Windows stores "Unicode".
+    let wide: Vec<u8> = "[ssh]".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    f.give("gluur.toml", wide);
+    assert_eq!(f.run(), Outcome::Refused);
+    assert!(f.result().contains("Save it as UTF-8"));
+}
+
+#[test]
+fn the_example_has_every_setting_and_changes_nothing() {
+    let example = include_str!("../../../gluur.toml.example");
+    let f = Folders::new();
+    f.give("gluur.toml.example", example);
+    assert_eq!(f.run(), Outcome::Nothing);
+    f.give("gluur.toml", example);
+    assert_eq!(f.run(), Outcome::Refused);
+    assert!(f.result().contains("commented out"));
+    // With the first of the two ways everywhere, and then with the second one.
+    let lines = example.lines().filter_map(|l| {
+        let l = l.strip_prefix('#')?;
+        let setting =
+            l.starts_with('[') || l.split_once(" = ").is_some_and(|(n, _)| !n.contains(' '));
+        setting.then_some(l)
+    });
+    let lines: Vec<_> = lines.collect();
+    let without = |all: &[&str]| {
+        let kept = lines.iter().filter(|l| !all.contains(l));
+        kept.copied().collect::<Vec<_>>().join("\n")
+    };
+    f.give("authorized_keys", KEY_LINE);
+    let fixed: Vec<_> = lines
+        .iter()
+        .filter(|l| {
+            ["mode = \"f", "address", "gateway", "dns"]
+                .iter()
+                .any(|n| l.starts_with(n))
+        })
+        .copied()
+        .collect();
+    assert_eq!(fixed.len(), 4);
+    let hash = "password_hash = \"$argon2id$...\"";
+    let first = without(&[&fixed[..], &[hash]].concat());
+    f.give("gluur.toml", &first);
+    assert_eq!(f.run(), Outcome::Done, "{}\n{first}", f.result());
+    f.give("gluur.toml", without(&[hash, "mode = \"automatic\""]));
+    assert_eq!(f.run(), Outcome::Done, "{}", f.result());
+}
+
+#[test]
+fn a_mistake_changes_nothing_and_is_explained_without_secrets() {
+    let pair = pair();
+    let f = Folders::new();
+    f.give(
+        "gluur.toml",
+        "[admin]\nname = \"Ben\"\npassword = \"the first password\"",
+    );
+    assert_eq!(f.run(), Outcome::Done);
+    let before = f.all("state");
+    // What is wrong, and in which line of the file the owner finds it.
+    let good = "[admin]\nname = \"Anna\"\npassword = \"hunter2 hunter2\"\n";
+    for (more, line) in [
+        ("x = 1", 4),
+        ("[other]\nx = 1", 4),
+        ("[admin]\n", 4),
+        ("[ssh]\nenabled = \"hunter2 hunter2\"", 5),
+        ("[ssh]\nenabled = hunter2 hunter2", 5),
+        ("[ssh]\n", 4),
+        ("[ssh]\nenabled = true", 5),
+        ("ssh = \"hunter2 hunter2\"", 4),
+        ("\"hunter2 hunter2\" = 1", 4),
+        ("password_hash = \"hunter2 hunter2\"", 4),
+        ("[device]\nhostname = \"hunter2 hunter2\"", 5),
+        ("[device]\nhostname = \"-a\"", 5),
+        ("[network]\naddress = \"192.0.2.1/24\"", 4),
+        ("[network]\nmode = \"hunter2 hunter2\"", 5),
+        (
+            "[network]\nmode = \"automatic\"\naddress = \"192.0.2.1/24\"",
+            6,
+        ),
+        ("[network]\nmode = \"fixed\"", 4),
+        ("[network]\nmode = \"fixed\"\naddress = \"192.0.2.1\"", 6),
+        ("[network]\nmode = \"fixed\"\naddress = \"192.0.2.1/+4\"", 6),
+        (
+            "[network]\nmode = \"fixed\"\naddress = \"192.0.2.255/24\"",
+            6,
+        ),
+        (
+            "[network]\nmode = \"fixed\"\naddress = \"192.0.2.9/24\"\ngateway = \"10.0.0.1\"",
+            6,
+        ),
+        (
+            "[network]\nmode = \"fixed\"\naddress = \"192.0.2.9/24\"\ndns = \"192.0.2.1\"",
+            7,
+        ),
+        (
+            "[network]\nmode = \"fixed\"\naddress = \"192.0.2.9/24\"\ndns = [\"x\"]",
+            7,
+        ),
+        ("[wifi]\npassword = \"hunter2 hunter2\"", 4),
+        ("[wifi]\nname = \"a\"\npassword = \"short\"", 6),
+        ("[wifi]\nname = \"a\"\ncountry = \"nl\"", 6),
+        ("[wifi]\nname = \"a\"\nhidden = 1", 6),
+        ("[wifi]\nname = \"a\\nb\"", 5),
+        ("hunter2 hunter2", 4),
+        ("name = \"twice\"", 4),
+    ] {
+        f.give("gluur.toml", format!("{good}{more}\n"));
+        assert_eq!(f.run(), Outcome::Refused, "{more}");
+        let result = f.result();
+        assert!(
+            result.contains(&format!("gluur.toml, line {line}: ")),
+            "{more}: {result}"
+        );
+        assert!(!result.contains("hunter2"), "{more}: {result}");
+        assert!(f.read("from/gluur.toml").unwrap().contains(more));
+        assert_eq!(f.all("state"), before, "{more}");
+    }
+    f.give(
+        "gluur.toml",
+        "[admin]\nname = \"a\"\npassword = \"hunter2\"",
+    );
+    assert_eq!(f.run(), Outcome::Refused);
+    f.give(
+        "gluur.toml",
+        "[admin]\nname = \"a/b\"\npassword = \"hunter2 hunter2\"",
+    );
+    assert_eq!(f.run(), Outcome::Refused);
+
+    // Also when only another file is wrong.
+    f.give("gluur.toml", good);
+    let other = self::pair();
+    let long = "x".repeat(70_000);
+    let broken = pair.0.replace("MII", "AAA");
+    for (chain, key, text) in [
+        (Some(&pair.0), Some(&other.1), "not together"),
+        (Some(&pair.0), None, "tls.key is missing"),
+        (None, Some(&pair.1), "tls.crt is missing"),
+        (Some(&broken), Some(&pair.1), "do not work"),
+        (Some(&long), Some(&pair.1), "tls.crt: "),
+    ] {
+        for (name, data) in [("tls.crt", chain), ("tls.key", key)] {
+            let _ = fs::remove_file(f.0.join("from").join(name));
+            if let Some(d) = data {
+                f.give(name, d);
+            }
+        }
+        assert_eq!(f.run(), Outcome::Refused, "{text}");
+        assert!(f.result().contains(text), "{text}: {}", f.result());
+        assert!(!f.result().contains("BEGIN"));
+        assert_eq!(f.all("state"), before, "{text}");
+    }
+    for name in ["tls.crt", "tls.key"] {
+        let _ = fs::remove_file(f.0.join("from").join(name));
+    }
+    for bad in [
+        "",
+        "# nothing",
+        "ssh-ed25519",
+        "ssh-ed25519 AAAA",
+        "command=\"x\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+        "ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+    ] {
+        f.give("authorized_keys", bad);
+        assert_eq!(f.run(), Outcome::Refused, "{bad}");
+        assert!(f.result().contains("authorized_keys"), "{}", f.result());
+        assert_eq!(f.all("state"), before, "{bad}");
+    }
+    // Repaired, and all is well. It does not matter which of the two files has the certificate and which the key.
+    f.give("authorized_keys", KEY_LINE);
+    f.give("tls.crt", &pair.1);
+    f.give("tls.key", &pair.0);
+    assert_eq!(f.run(), Outcome::Done);
+}
+
+#[test]
+fn damaged_folders_do_not_stop_the_start() {
+    let f = Folders::new();
+    let missing = f.0.join("missing");
+    let state = f.0.join("state");
+    assert_eq!(run(&missing, &state, &state).unwrap(), Outcome::Nothing);
+    // Neither a file, a folder nor something that never ends.
+    fs::create_dir(f.0.join("from/gluur.toml")).unwrap();
+    assert_eq!(f.run(), Outcome::Refused);
+    fs::remove_dir(f.0.join("from/gluur.toml")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", f.0.join("from/gluur.toml")).unwrap();
+    assert_eq!(f.run(), Outcome::Refused);
+    fs::remove_file(f.0.join("from/gluur.toml")).unwrap();
+
+    // A damaged list of users: that is what this is for.
+    fs::create_dir_all(state.join("web")).unwrap();
+    fs::write(state.join("web/auth.toml"), "x").unwrap();
+    f.give(
+        "gluur.toml",
+        "[admin]\nname = \"Ben\"\npassword = \"a new password\"",
+    );
+    assert_eq!(f.run(), Outcome::Done);
+    assert!(f.result().contains("was damaged"));
+}
+
+/// On a card that cannot be written, the same file must not set the old password again at each start.
+#[test]
+fn what_cannot_be_removed_is_not_imported_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Folders::new();
+    let config = "[admin]\nname = \"Ben\"\npassword = \"a new password\"";
+    f.give("gluur.toml", config);
+    let from = f.0.join("from");
+    let writable = |yes: bool| {
+        let mode = if yes { 0o755 } else { 0o555 };
+        fs::set_permissions(&from, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(false);
+    if fs::write(from.join("x"), "").is_ok() {
+        // Root can write everywhere. The test in the virtual machine has a real partition for this.
+        writable(true);
+        return;
+    }
+    assert_eq!(f.run(), Outcome::Done);
+    let before = f.all("state");
+    for _ in 0..3 {
+        assert_eq!(f.run(), Outcome::Nothing);
+        assert_eq!(f.all("state"), before);
+    }
+    writable(true);
+    assert_eq!(f.run(), Outcome::Nothing);
+    assert!(f.all("from").is_empty() && !f.0.join("state/imported").exists());
+}

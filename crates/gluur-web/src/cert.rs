@@ -44,7 +44,7 @@ fn create(names: Vec<String>) -> io::Result<(String, String)> {
 }
 
 /// The settings for TLS with this certificate, and its SHA-256 fingerprint. `text` has the key and the chain in PEM form, in any order.
-fn settings(text: &str) -> io::Result<(Arc<ServerConfig>, String)> {
+pub fn settings(text: &str) -> io::Result<(Arc<ServerConfig>, String)> {
     let chain = CertificateDer::pem_slice_iter(text.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(other)?;
@@ -168,7 +168,7 @@ impl Certificate {
 }
 
 /// The key and the certificates from the owner, in one file, so that a power cut cannot leave two that do not fit.
-const GIVEN: &str = "own-certificate.pem";
+pub const GIVEN: &str = "own-certificate.pem";
 
 #[cfg(test)]
 mod tests {

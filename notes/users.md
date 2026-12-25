@@ -60,8 +60,7 @@ can log in, and a new password there drops the other users.
 
 ## The way back when all administrators lost access
 
-It needs the card in hand: the `[admin]` part of `gluur.toml` on the configuration partition. That part is not built yet; it comes with `gluur import-config`. Until then the only way is
-to delete `web/auth.toml` as root, which also deletes all users.
+It needs the card in hand: the `[admin]` part of `gluur.toml` on the configuration partition, see `import.md`. It works also when the list of users is damaged.
 
 ## The log
 

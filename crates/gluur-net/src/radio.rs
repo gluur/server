@@ -29,8 +29,11 @@ fn key(password: &str, network: &str) -> [u8; 32] {
 }
 
 /// The settings for `wpa_supplicant`. `None`: only for a look around.
-pub fn settings(control: &Path, w: Option<&Wireless>) -> String {
+pub fn settings(control: &Path, country: Option<&str>, w: Option<&Wireless>) -> String {
     let mut text = format!("ctrl_interface={}\n", control.display());
+    if let Some(c) = country {
+        text += &format!("country={c}\n");
+    }
     let Some(w) = w else { return text };
     // Everything as a number, so that no letter can mean anything. Even between quotation marks, `"` and `#` together do.
     let name = hex(w.network.as_bytes());
@@ -236,13 +239,15 @@ mod tests {
             hidden: true,
             address: Address::Auto,
         };
-        let text = settings(Path::new("/run/x"), Some(&w));
+        let text = settings(Path::new("/run/x"), None, Some(&w));
         assert!(text.contains("\tssid=61220a7d\n"), "{text}");
         assert!(
             text.contains("\tsae_password=7061737322776f72647d7b23\n"),
             "{text}"
         );
         assert_eq!(text.lines().count(), 9);
-        assert_eq!(settings(Path::new("/r"), None), "ctrl_interface=/r\n");
+        assert_eq!(settings(Path::new("/r"), None, None), "ctrl_interface=/r\n");
+        let text = settings(Path::new("/r"), Some("NL"), None);
+        assert_eq!(text, "ctrl_interface=/r\ncountry=NL\n");
     }
 }

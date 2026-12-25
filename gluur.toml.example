@@ -1,0 +1,65 @@
+# First settings for Gluur.
+#
+# 1. Copy this file and name the copy  gluur.toml  (not gluur.toml.txt).
+# 2. Remove the # in front of the lines that you need, also in front of the names in [brackets], and fill them in.
+# 3. Put the card back and start the device.
+#
+# Afterwards result.txt says what happened. If all was right, gluur.toml, tls.crt, tls.key and authorized_keys are gone from this card, and the
+# settings are in the device. If something was wrong, nothing was changed.
+#
+# What you leave out stays as it is. You can do this again at any time, for example when you forgot the password.
+#
+# Until the device has started once, everybody who has this card can read the passwords in gluur.toml.
+
+
+# ---- Who can log in ----
+# This user becomes an administrator. If the user is there already, the password is replaced, and the user's passkeys are removed.
+# Without this part you make the first user in the browser, with the code from the device.
+
+#[admin]
+#name = "admin"
+#password = "at least 10 characters"
+
+# Instead of the password, what `gluur hash-password` printed:
+#password_hash = "$argon2id$..."
+
+
+# ---- The network cable ----
+# "automatic" is normal: the router gives an address.
+
+#[network]
+#mode = "automatic"
+
+# Or a fixed address. gateway and dns can be left out:
+#mode = "fixed"
+#address = "192.0.2.10/24"
+#gateway = "192.0.2.1"
+#dns = ["192.0.2.1"]
+
+
+# ---- Wi-Fi ----
+# Only for devices that have it. Leave out the password for an open network. mode, address, gateway and dns work here too.
+
+#[wifi]
+#country = "NL"
+#name = "my network"
+#password = "password of the network"
+# true if the network does not show its name:
+#hidden = false
+
+
+# ---- The name of the device in the network ----
+
+#[device]
+#hostname = "kvm-1"
+
+
+# ---- SSH, for experts ----
+# With keys only, never with a password. Put your public key into a file with the name  authorized_keys  next to this one.
+
+#[ssh]
+#enabled = true
+
+
+# ---- Your own certificate ----
+# Not in this file: put  tls.crt  (the certificate and the ones above it) and  tls.key  (its key, without a password) next to it. Both are PEM files.

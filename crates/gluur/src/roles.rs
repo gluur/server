@@ -114,10 +114,12 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             sandbox::enter(&place, layers)?;
             let (system, folder): (Box<dyn Network>, _) = match simulated {
                 Some(s) => (Box::new(s), place.inside),
-                None => (
-                    Box::new(gluur_net::Linux::new(&place.inside)?),
-                    place.inside.join(sandbox::NET_SETTINGS),
-                ),
+                None => {
+                    let folder = place.inside.join(sandbox::NET_SETTINGS);
+                    let country = gluur_net::country(&folder);
+                    let linux = gluur_net::Linux::new(&place.inside, country)?;
+                    (Box::new(linux), folder)
+                }
             };
             let keeper = gluur_net::Keeper::new(system, &folder, options.network_trial);
             net(&control, keeper)

@@ -79,13 +79,14 @@ pub struct Linux {
     /// `udhcpc` for the cable and for the radio.
     dhcp: [Option<Helper>; 2],
     supplicant: Option<Helper>,
+    country: Option<String>,
     used: Settings,
     /// The cable and the radio were there and got their settings. A driver may be slower than we are.
     done: [bool; 2],
 }
 
 impl Linux {
-    pub fn new(folder: &Path) -> io::Result<Self> {
+    pub fn new(folder: &Path, country: Option<String>) -> io::Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -95,6 +96,7 @@ impl Linux {
             folder: folder.into(),
             dhcp: [None, None],
             supplicant: None,
+            country,
             used: Settings::default(),
             done: [false; 2],
         };
@@ -159,7 +161,7 @@ impl Linux {
 
     fn supplicant(&self, port: &str, w: Option<&Wireless>) -> io::Result<Helper> {
         let file = self.folder.join("radio.conf");
-        let text = radio::settings(&self.folder.join("radio"), w);
+        let text = radio::settings(&self.folder.join("radio"), self.country.as_deref(), w);
         write_private(&file, &text)?;
         // What a killed one leaves behind would keep the next one from starting.
         let _ = fs::remove_file(self.folder.join("radio").join(port));

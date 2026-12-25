@@ -57,6 +57,8 @@ GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 
 `tools/test-net.sh` tests the network settings in a third one, with real programs, a router and a simulated radio. See [notes/network.md](notes/network.md).
 
+`tools/test-import.sh` tests the first settings from the card, `gluur import-config`, with a real FAT partition. See [notes/import.md](notes/import.md).
+
 `tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
 
 ## Licence

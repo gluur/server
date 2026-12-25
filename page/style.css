@@ -151,3 +151,5 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
   .tools { gap: .25rem; }
   .tools button { padding: 0 .4375rem; }
 }
+#user fieldset { margin-top: 1rem; }
+#user .inner { margin-top: 0; }

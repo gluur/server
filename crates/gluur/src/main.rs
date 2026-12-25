@@ -5,6 +5,7 @@ macro_rules! say {
     ($($text:tt)*) => { crate::say(format!($($text)*)) };
 }
 
+mod import;
 mod launcher;
 mod probe;
 mod roles;
@@ -31,6 +32,8 @@ const HELP: &str = "\
 Gluur: see and control a computer from a browser.
 
 Usage: gluur run --board <name> --state <folder> [options]
+       gluur import-config --from <folder> --state <folder> --system-out <folder>
+       gluur hash-password
        gluur test-roles --board <name> --state <folder>
        gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
        gluur test-bridge
@@ -68,6 +71,10 @@ Usage: gluur run --board <name> --state <folder> [options]
 
 As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105. The one that installs an update stays root, but
 without the special rights of root, and sees only the folder of the versions.
+
+`import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
+system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. `hash-password` reads a password
+and prints what can stand in gluur.toml instead of it.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
@@ -282,6 +289,11 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::from(2),
             };
         }
+        Some("import-config") => match import::command(&args[1..]) {
+            Ok(Ok(import::Outcome::Refused)) => return ExitCode::FAILURE,
+            r => r.map(|r| r.map(|_| ())),
+        },
+        Some("hash-password") if args.len() == 1 => Ok(import::hash_password()),
         Some("test-roles") => match options(&args[1..]).map(|o| probe::test(&o)) {
             Ok(Ok(false)) => return ExitCode::FAILURE,
             r => r.map(|r| r.map(|_| ())),

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gluur_core::board::Network;
-use gluur_core::link::{Message, encode};
+use gluur_core::link::{self, Message};
 use gluur_core::net::{FromNet, Phase, Refused, Secret, Settings, State, ToNet, Wireless};
 use gluur_core::wire::Fields;
 
@@ -21,6 +21,9 @@ enum Stage {
     /// They are in use, and the old ones come back then.
     Trial(Instant),
 }
+
+/// The name of the file.
+pub const SETTINGS: &str = "settings";
 
 pub struct Keeper {
     system: Box<dyn Network>,
@@ -36,7 +39,7 @@ pub struct Keeper {
 impl Keeper {
     /// Uses the stored settings. Without any, the wired network gets its address from the router, and the radio stays off.
     pub fn new(system: Box<dyn Network>, folder: &Path, trial: Duration) -> Self {
-        let file = folder.join("settings");
+        let file = folder.join(SETTINGS);
         let stored = load(&file).unwrap_or_else(|e| {
             gluur_core::log!("net: the settings cannot be read, so the normal ones are used: {e}");
             Settings::default()
@@ -192,6 +195,11 @@ fn load(file: &Path) -> io::Result<Settings> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         r => r?,
     };
+    decode(&data)
+}
+
+/// Reads what [`encode`] made.
+pub fn decode(data: &[u8]) -> io::Result<Settings> {
     let mut f = Fields(data.get(4..).unwrap_or_default());
     let message = ToNet::read(&mut f).and_then(|m| f.end().map(|()| m));
     match message.map_err(io::Error::other)? {
@@ -200,10 +208,16 @@ fn load(file: &Path) -> io::Result<Settings> {
     }
 }
 
+/// The settings as they are in the file.
+pub fn encode(settings: &Settings) -> Vec<u8> {
+    let mut data = Vec::new();
+    link::encode(&ToNet::Try(settings.clone()), &mut data);
+    data
+}
+
 /// Only root can read it, because the password of the wireless network is in it. After a power cut either the old or the new one is there.
 fn store(file: &Path, settings: &Settings) -> io::Result<()> {
-    let mut data = Vec::new();
-    encode(&ToNet::Try(settings.clone()), &mut data);
+    let data = encode(settings);
     let new = file.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut f = File::options()
@@ -409,7 +423,7 @@ mod tests {
     fn a_damaged_file_does_not_stop_the_device() {
         let t = Test::new("damaged");
         for bad in [&b""[..], b"x", &[9; 100]] {
-            std::fs::write(t.folder.join("settings"), bad).unwrap();
+            std::fs::write(t.folder.join(SETTINGS), bad).unwrap();
             t.keeper(true, false);
             assert_eq!(t.last(), Settings::default());
         }

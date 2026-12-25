@@ -89,6 +89,11 @@ pub fn is_network_name(s: &str) -> bool {
     (1..=32).contains(&s.len()) && !s.chars().any(char::is_control)
 }
 
+/// Two capital letters, ISO 3166-1. A radio may use other channels in each country.
+pub fn is_country(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wireless {
     pub network: String,
