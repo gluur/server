@@ -635,7 +635,7 @@ impl Hub {
             self.release();
         }
         self.control_video(now);
-        self.send_packets();
+        self.send_packets(now);
     }
 
     fn control_video(&mut self, now: Instant) {
@@ -673,13 +673,13 @@ impl Hub {
         self.show(|screen| screen.missing = missing && screen.signal != Signal::None);
     }
 
-    fn send_packets(&mut self) {
+    fn send_packets(&mut self, now: Instant) {
         if self.blocked {
             return;
         }
         for v in self.pages.values_mut().filter_map(|p| p.viewer.as_mut()) {
             loop {
-                let (packets, to) = v.packets(self.group);
+                let (packets, to) = v.packets(self.group, now);
                 let count = packets.len();
                 let to = match to.ip() {
                     IpAddr::V4(ip) if self.v6 => {
@@ -702,7 +702,7 @@ impl Hub {
                         self.group = 1;
                     }
                     // Sent, or it cannot be sent at all.
-                    _ => v.sent(count),
+                    _ => v.sent(count, now),
                 }
             }
         }

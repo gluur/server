@@ -138,6 +138,17 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
 
 /// The same behind a network that takes only so many bytes per second and lets everything else wait.
 pub async fn watch_slowly(page: &mut Page, enough: usize, limit: Duration, rate: f64) -> Pictures {
+    watch_without_room(page, enough, limit, rate, f64::INFINITY).await
+}
+
+/// The same behind a network that lets only `room` bytes wait and throws the rest away.
+pub async fn watch_without_room(
+    page: &mut Page,
+    enough: usize,
+    limit: Duration,
+    rate: f64,
+    room: f64,
+) -> Pictures {
     let server = page.get_ref().get_ref().0.peer_addr().unwrap();
     let probe = std::net::UdpSocket::bind(if server.is_ipv4() {
         "0.0.0.0:0"
@@ -199,6 +210,10 @@ pub async fn watch_slowly(page: &mut Page, enough: usize, limit: Duration, rate:
             Ok(r) => {
                 let (n, from) = r.unwrap();
                 let data = &buf[..n];
+                let wait = free.saturating_duration_since(Instant::now());
+                if room.is_finite() && wait.as_secs_f64() * rate > room {
+                    continue;
+                }
                 // Video, and not the messages about it, which use the types 64 to 95.
                 if n >= 12 && data[0] >> 6 == 2 && !(64..96).contains(&(data[1] & 0x7f)) {
                     let stream = data[8..12].try_into().unwrap();

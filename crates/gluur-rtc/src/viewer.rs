@@ -45,6 +45,9 @@ struct Packet {
     data: Vec<u8>,
     /// It is not protected yet, and this is needed for that.
     open: Option<Open>,
+    /// It has video, with this sequence number if it is sent for the first time.
+    #[allow(clippy::option_option)]
+    video: Option<Option<u16>>,
 }
 
 impl Packet {
@@ -91,6 +94,8 @@ pub struct Viewer {
     /// The browser asked for a complete picture.
     asked: bool,
     next: Instant,
+    /// When the next packets with video may go out, if they have to wait.
+    next_group: Option<Instant>,
     queue: VecDeque<Packet>,
     /// Packets that were thrown away because they waited too long.
     dropped: u64,
@@ -140,6 +145,7 @@ impl Viewer {
             need_complete: true,
             asked: false,
             next: now,
+            next_group: None,
             queue: VecDeque::new(),
             dropped: 0,
             flow: Flow::new(now),
@@ -173,14 +179,16 @@ impl Viewer {
 
     /// When [`Viewer::wake`] must be called at the latest.
     pub fn next_wake(&self) -> Instant {
-        self.next
+        self.next.min(self.next_group.unwrap_or(self.next))
     }
 
     pub fn wake(&mut self, now: Instant) {
         if !self.connected && now > self.created + CONNECT {
             self.gone = true;
         }
-        self.input(Input::Timeout(now), now);
+        if now >= self.next {
+            self.input(Input::Timeout(now), now);
+        }
     }
 
     /// Sends a picture, an H.264 access unit with start codes. `time` is in microseconds.
@@ -188,8 +196,11 @@ impl Viewer {
         if !self.connected || self.gone {
             return;
         }
-        if self.queue.front().is_some_and(|p| now > p.queued + QUEUE) {
+        let most = QUEUE + self.flow.patience();
+        if self.queue.front().is_some_and(|p| now > p.queued + most) {
             self.dropped += self.queue.len() as u64;
+            let video = self.queue.iter().filter(|p| p.video.is_some());
+            self.flow.forget(video.map(|p| p.data.len()).sum());
             self.queue.clear();
             self.need_complete = true;
         }
@@ -223,7 +234,18 @@ impl Viewer {
 
     /// The next packets, at most `most`. They go to the same address and have the same size, only the last one may be shorter, so that
     /// the kernel can take them all at once. Empty if there is nothing to send.
-    pub fn packets(&mut self, most: usize) -> (Vec<&[u8]>, SocketAddr) {
+    pub fn packets(&mut self, most: usize, now: Instant) -> (Vec<&[u8]>, SocketAddr) {
+        self.next_group = None;
+        let mut room = usize::MAX;
+        if self.queue.front().is_some_and(|p| p.video.is_some())
+            && let Some((at, bytes)) = self.flow.next_group(now)
+        {
+            if at > now {
+                self.next_group = Some(at);
+                return (Vec::new(), self.local);
+            }
+            room = bytes;
+        }
         while self.queue.front().is_some_and(|p| p.open.is_some()) {
             self.protect();
         }
@@ -237,14 +259,22 @@ impl Viewer {
             if p.open.is_some() || p.to != to || p.data.len() > size || shorter {
                 break;
             }
+            if !run.is_empty() && p.data.len() > room {
+                break;
+            }
+            room = room.saturating_sub(p.data.len());
             run.push(&p.data);
         }
         (run, to)
     }
 
     /// Call after this many packets from [`Viewer::packets`] were sent.
-    pub fn sent(&mut self, count: usize) {
-        self.queue.drain(..count.min(self.queue.len()));
+    pub fn sent(&mut self, count: usize, now: Instant) {
+        for p in self.queue.drain(..count.min(self.queue.len())) {
+            if let Some(number) = p.video {
+                self.flow.packet(number, p.data.len(), now);
+            }
+        }
     }
 
     pub fn protected(&self) -> Protected {
@@ -282,7 +312,9 @@ impl Viewer {
                 if done < count {
                     // Nobody knows what is in the others now. To protect them again could even undo the encryption, so they are lost.
                     // The browser asks for them, and then they are made again.
-                    self.queue.drain(done..count);
+                    let lost = self.queue.drain(done..count);
+                    let video = lost.filter(|p| p.video.is_some());
+                    self.flow.forget(video.map(|p| p.data.len()).sum());
                     self.protection = Protection::Software;
                 }
                 return;
@@ -343,15 +375,22 @@ impl Viewer {
                     if is_dtls(&data) {
                         self.first_message.get_or_insert(now);
                     }
-                    if let Some(number) = self.video_number(&data) {
-                        self.flow.packet(number, data.len(), now);
+                    let video = self.video_number(&data);
+                    let mut place = self.queue.len();
+                    if video.is_some() {
+                        self.flow.queue(data.len(), now);
+                    } else if let Some(first) = self.queue.iter().position(|p| p.video.is_some()) {
+                        // Messages about the connection do not wait for video that is spread over time.
+                        place = first;
                     }
-                    self.queue.push_back(Packet {
+                    let packet = Packet {
                         queued: now,
                         to: t.destination,
                         data,
                         open,
-                    });
+                        video,
+                    };
+                    self.queue.insert(place, packet);
                 }
                 Ok(Output::Event(e)) => self.event(&e, now),
                 Err(_) => {
@@ -478,7 +517,7 @@ mod tests {
     fn step(viewer: &mut Viewer, browser: &mut Browser, now: &mut Instant) {
         *now += Duration::from_millis(5);
         loop {
-            let (packets, to) = viewer.packets(16);
+            let (packets, to) = viewer.packets(16, *now);
             let (count, size) = (packets.len(), packets.first().map_or(0, |p| p.len()));
             if count == 0 {
                 break;
@@ -491,7 +530,7 @@ mod tests {
                 browser.drain();
             }
             browser.largest = browser.largest.max(count);
-            viewer.sent(count);
+            viewer.sent(count, *now);
         }
         browser.rtc.handle_input(Input::Timeout(*now)).unwrap();
         browser.drain();
@@ -561,7 +600,13 @@ mod tests {
         );
         // Incomplete pictures are useless before the first complete one.
         viewer.send(&picture(9, 100), false, 0, now);
-        assert!(viewer.packets(1).0.first().is_none_or(|p| p.len() < 100));
+        assert!(
+            viewer
+                .packets(1, now)
+                .0
+                .first()
+                .is_none_or(|p| p.len() < 100)
+        );
         let sent: Vec<_> = (0..10).map(|n| picture(n, 5000)).collect();
         for (n, p) in sent.iter().enumerate() {
             viewer.send(p, n == 0, n as u64 * 33_333, now);
@@ -596,6 +641,42 @@ mod tests {
         assert!(viewer.queue.len() < full);
         assert!(viewer.dropped() > 0);
         assert!(viewer.take_request());
+    }
+
+    /// What waits must be split up and still arrive in order and whole.
+    #[test]
+    fn a_picture_that_is_spread_arrives_unchanged() {
+        let mut now = Instant::now();
+        let (mut viewer, mut browser) = connect(&mut now);
+        viewer.send(&picture(0, 5000), true, 0, now);
+        for _ in 0..300 {
+            step(&mut viewer, &mut browser, &mut now);
+        }
+        // Half of everything got lost, says the browser.
+        for n in 0..40 {
+            viewer.flow.queue(1000, now);
+            viewer.flow.packet(Some(n), 1000, now);
+        }
+        viewer.flow.report(39, 20, now);
+        let large = picture(1, 60_000);
+        while !viewer.flow.is_empty(now) {
+            step(&mut viewer, &mut browser, &mut now);
+        }
+        browser.largest = 0;
+        let before = browser.got.len();
+        viewer.send(&large, true, 1_000_000, now);
+        let start = now;
+        while browser.got.len() == before {
+            step(&mut viewer, &mut browser, &mut now);
+            assert!(now < start + Duration::from_secs(10), "it did not arrive");
+        }
+        assert_eq!(browser.got[before][..], large[..]);
+        assert!(
+            now > start + Duration::from_millis(100),
+            "it was not spread"
+        );
+        assert!(browser.largest < 16, "{}", browser.largest);
+        assert_eq!(viewer.dropped(), 0);
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //! The browser reports about once a second which packet was the last to arrive. From when that one and the next were sent follows how
 //! late the network is, and how much it can take. As long as it keeps up, nothing is limited. Pictures build on each other, so after a
 //! skipped one nothing helps but a complete one; it is sent when the network should be nearly empty again.
+//!
+//! Some networks have no room for all packets of a large picture at once and throw the rest away. Once packets got lost, those for this
+//! viewer are spread over time.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -21,13 +24,32 @@ const LEAST: f64 = 12_500.0;
 const CAREFUL: f64 = 0.85;
 /// After a good report, try this much more.
 const MORE: f64 = 1.1;
+/// The same near the speed at which packets got lost before.
+const NEAR: f64 = 1.02;
+/// A small loss there: go back a little, but expect a little more next time, because some networks always lose something.
+const BACK: f64 = 0.9;
+const EXPECT: f64 = 1.05;
+/// The same while we look for the speed of a network that lost packets. What arrived says little then, because most of the time
+/// nothing was sent.
+const SEARCH: f64 = 1.5;
+/// Spread packets are sent in groups for this long, so that there are not too many wake-ups.
+const GROUP: Duration = Duration::from_millis(5);
+/// Such a group has at least one packet.
+const PACKET: f64 = 1250.0;
+/// After a loss packets are spread at this many times the bytes that all pictures need, and more and more slowly after others.
+const SPREAD: f64 = 4.0;
+const TIGHTER: f64 = 0.7;
+/// At so many times they are not spread any more.
+const NO_SPREAD: f64 = 20.0;
+/// With each good report they are spread a little less. It takes minutes, because each try that goes wrong costs a picture.
+const CLOSER: f64 = 1.01;
 /// Packets that the browser reports on; older ones are forgotten.
 const PACKETS: usize = 8192;
 
 struct Sent {
     number: u16,
     at: Instant,
-    /// All bytes up to and with this packet.
+    /// All bytes that were sent up to and with this packet.
     total: f64,
 }
 
@@ -41,6 +63,8 @@ pub struct Flow {
     /// Packets that were not reported yet.
     sent: VecDeque<Sent>,
     total: f64,
+    /// Bytes that were not sent yet.
+    queued: f64,
     report: Option<Report>,
     /// How late packets are when nothing waits.
     best: Option<Duration>,
@@ -54,6 +78,14 @@ pub struct Flow {
     complete: Duration,
     /// What it would take to send all pictures, in bytes per second.
     offered: f64,
+    /// Bytes per second at which packets are spread while there is no other limit. `None`: a picture goes out at once.
+    spread: Option<f64>,
+    /// Bytes that may be sent now, at that time. Below zero after a group that was larger.
+    credit: (f64, Instant),
+    /// What the network took when it last lost many packets that were spread.
+    ceiling: Option<f64>,
+    /// The speed was only found by a loss and may be much too low.
+    searching: bool,
     last_offer: Option<Instant>,
     last_picture: Instant,
 }
@@ -67,6 +99,7 @@ impl Flow {
         Flow {
             sent: VecDeque::new(),
             total: 0.0,
+            queued: 0.0,
             report: None,
             best: None,
             rate: None,
@@ -74,6 +107,10 @@ impl Flow {
             allowed: WAITING,
             complete: Duration::ZERO,
             offered: 0.0,
+            spread: None,
+            credit: (0.0, now),
+            ceiling: None,
+            searching: false,
             last_offer: None,
             last_picture: now,
         }
@@ -90,10 +127,59 @@ impl Flow {
         self.rate.is_some()
     }
 
-    /// Any packet with video. `number` is its sequence number, or `None` if it was sent before.
-    pub fn packet(&mut self, number: Option<u16>, bytes: usize, now: Instant) {
+    /// A packet with video that will be sent.
+    pub fn queue(&mut self, bytes: usize, now: Instant) {
         self.drain(now);
         self.waiting.0 += bytes as f64;
+        self.queued += bytes as f64;
+    }
+
+    /// Packets that will not be sent after all.
+    pub fn forget(&mut self, bytes: usize) {
+        self.waiting.0 = (self.waiting.0 - bytes as f64).max(0.0);
+        self.queued = (self.queued - bytes as f64).max(0.0);
+    }
+
+    /// The bytes per second at which packets go out, if they are spread.
+    fn pace(&self) -> Option<f64> {
+        self.spread.map(|s| self.rate.unwrap_or(s))
+    }
+
+    fn group(pace: f64) -> f64 {
+        (pace * GROUP.as_secs_f64()).max(PACKET)
+    }
+
+    /// Whether the next packets can go out. `None`: now, as many as there are; otherwise when, and how many bytes then.
+    pub fn next_group(&mut self, now: Instant) -> Option<(Instant, usize)> {
+        let pace = self.pace()?;
+        let group = Self::group(pace);
+        let time = now.saturating_duration_since(self.credit.1).as_secs_f64();
+        self.credit = (
+            (self.credit.0 + pace * time).min(group),
+            now.max(self.credit.1),
+        );
+        // A little less is fine too; otherwise rounding could give a time that is never reached.
+        let missing = group - 1.0 - self.credit.0;
+        if missing <= 0.0 {
+            Some((now, group as usize))
+        } else {
+            let wait = seconds(missing, pace).max(Duration::from_micros(100));
+            Some((now + wait, group as usize))
+        }
+    }
+
+    /// Packets of a picture that was taken go out within this time.
+    pub fn patience(&self) -> Duration {
+        match self.spread {
+            Some(_) => self.allowed + self.complete,
+            None => Duration::ZERO,
+        }
+    }
+
+    /// A packet with video goes out. `number` is its sequence number, or `None` if it was sent before.
+    pub fn packet(&mut self, number: Option<u16>, bytes: usize, now: Instant) {
+        self.queued = (self.queued - bytes as f64).max(0.0);
+        self.credit.0 -= bytes as f64;
         self.total += bytes as f64;
         let Some(number) = number else { return };
         if self.sent.len() == PACKETS {
@@ -192,6 +278,8 @@ impl Flow {
         if was_silent {
             // The network is back. What was true before says nothing now, so measure again.
             self.rate = None;
+            self.ceiling = None;
+            self.searching = false;
             self.complete = Duration::ZERO;
             return;
         }
@@ -205,20 +293,52 @@ impl Flow {
         }
         let waits = late > best + LATE + self.complete;
         let loses = packets >= 20 && part > 0.1;
+        // A large picture now and then is a small part of all packets, so this begins with much less than the limit.
+        let was_spread = self.spread.is_some();
+        if newly >= 5 && part > 0.01 {
+            let spread = self.spread.map_or(SPREAD * self.offered, |s| s * TIGHTER);
+            self.spread = Some(spread.max(1.5 * self.offered).max(LEAST));
+        }
         if waits {
+            self.searching = false;
             self.limit(speed * CAREFUL, now);
         } else if loses {
+            // The first loss came from sending everything at once and says little about the speed.
+            self.searching = !was_spread;
             self.allowed /= 2;
             // Radio networks lose packets for other reasons too. Do not go to nearly nothing for that.
-            let least = if part < 0.3 { self.offered / 4.0 } else { 0.0 };
+            let least = match part {
+                0.3.. => 0.0,
+                _ if was_spread => self.offered / 8.0,
+                _ => self.offered / 4.0,
+            };
+            self.ceiling = was_spread.then_some(speed);
             self.limit((speed * CAREFUL).max(least), now);
         } else if let Some(rate) = self.rate {
             self.allowed = self.allowed.mul_f64(MORE).clamp(EMPTY, WAITING);
-            self.limit((rate * MORE).max(speed), now);
+            let more = if self.searching { SEARCH } else { MORE };
+            let mut new = (rate * more).max(speed);
+            if let Some(c) = self.ceiling.filter(|c| new > c * BACK) {
+                new = (rate * NEAR).max(c * BACK);
+                if new > c * BACK && part > 0.01 {
+                    new = c * BACK;
+                    self.ceiling = Some(c * EXPECT);
+                } else if new > c * 1.2 {
+                    // It takes more now.
+                    self.ceiling = None;
+                }
+            }
+            self.limit(new, now);
+        } else if let Some(s) = self.spread {
+            let s = if newly == 0 { s * CLOSER } else { s };
+            let s = s.max(1.5 * self.offered);
+            self.spread = (s < NO_SPREAD * self.offered).then_some(s);
         }
         // Enough for everything, also when the screen changes more.
         if self.rate.is_some_and(|r| r > 2.0 * self.offered) {
             self.rate = None;
+            self.ceiling = None;
+            self.searching = false;
             self.allowed = WAITING;
             self.complete = Duration::ZERO;
         }
@@ -230,7 +350,8 @@ impl Flow {
         // What was not reported still waits, except for what is always on the way.
         let arrived = self.report.as_ref().map_or(0.0, |r| r.total);
         let moving = rate * self.best.unwrap_or_default().as_secs_f64();
-        self.waiting = ((self.total - arrived - moving).max(0.0), now);
+        let on_the_way = (self.total - arrived - moving).max(0.0);
+        self.waiting = (self.queued + on_the_way, now);
     }
 }
 
@@ -267,6 +388,10 @@ mod tests {
         /// How long each picture was on its way, with the time at which it was sent.
         delays: Vec<(Instant, Duration)>,
         complete: usize,
+        /// Packets that wait in the server: the picture they belong to, and whether they are its last.
+        queue: VecDeque<(usize, bool)>,
+        /// Pictures of which a packet got lost.
+        broken: std::collections::HashSet<usize>,
     }
 
     impl Test {
@@ -294,28 +419,49 @@ mod tests {
                 small: 10_000,
                 delays: Vec::new(),
                 complete: 0,
+                queue: VecDeque::new(),
+                broken: std::collections::HashSet::new(),
             }
         }
 
-        fn packet(&mut self, bytes: usize) -> Duration {
-            self.flow.packet(Some(self.number), bytes, self.now);
-            let n = &mut self.network;
-            let start = n.free.max(self.now);
-            if n.broken || (start - self.now).as_secs_f64() * n.rate > n.room {
-                n.lost += 1;
-            } else {
-                n.free = start + seconds(bytes as f64, n.rate);
-                n.on_the_way.push_back((n.free + n.way, self.number));
+        /// Sends packets of 1000 bytes that wait, as far as they may go out.
+        fn send(&mut self) {
+            while let Some((picture, last)) = self.queue.front().copied() {
+                if self
+                    .flow
+                    .next_group(self.now)
+                    .is_some_and(|(t, _)| t > self.now)
+                {
+                    return;
+                }
+                self.queue.pop_front();
+                self.flow.packet(Some(self.number), 1000, self.now);
+                let n = &mut self.network;
+                let start = n.free.max(self.now);
+                if n.broken || (start - self.now).as_secs_f64() * n.rate > n.room {
+                    n.lost += 1;
+                    self.broken.insert(picture);
+                } else {
+                    n.free = start + seconds(1000.0, n.rate);
+                    n.on_the_way.push_back((n.free + n.way, self.number));
+                }
+                self.number = self.number.wrapping_add(1);
+                if last {
+                    let made = self.delays[picture].0;
+                    self.delays[picture].1 = n.free.max(self.now) + n.way - made;
+                }
             }
-            self.number = self.number.wrapping_add(1);
-            n.free.max(self.now) + n.way - self.now
         }
 
         /// Returns the number of pictures that were sent in this time.
         fn run(&mut self, time: Duration) -> usize {
             let before = self.delays.len();
             for _ in 0..time.as_millis() * 30 / 1000 {
-                self.now += SECOND / 30;
+                // Packets that are spread go out between the pictures.
+                for _ in 0..33 {
+                    self.now += SECOND / 30 / 33;
+                    self.send();
+                }
                 self.ticks += 1;
                 while let Some((at, number)) = self.network.on_the_way.front().copied() {
                     if at > self.now {
@@ -340,13 +486,24 @@ mod tests {
                 }
                 self.need_complete = false;
                 self.complete += usize::from(complete);
-                let mut delay = Duration::ZERO;
-                for _ in 0..bytes / 1000 {
-                    delay = self.packet(1000);
+                let picture = self.delays.len();
+                self.delays.push((self.now, Duration::ZERO));
+                let packets = (bytes / 1000).max(1);
+                for i in 1..=packets {
+                    self.flow.queue(1000, self.now);
+                    self.queue.push_back((picture, i == packets));
                 }
-                self.delays.push((self.now, delay));
+                self.send();
             }
             self.delays.len() - before
+        }
+
+        /// How many of the last pictures arrived without a loss.
+        fn whole(&self, count: usize) -> usize {
+            let all = self.delays.len();
+            (all - count..all)
+                .filter(|p| !self.broken.contains(p))
+                .count()
         }
 
         /// The longest delay of the last pictures.
@@ -407,6 +564,49 @@ mod tests {
         let lost = t.network.lost;
         assert!(t.run(30 * SECOND) > 90);
         assert!(t.network.lost - lost < 300, "{}", t.network.lost - lost);
+    }
+
+    /// The network has room for much less than a complete picture. Without spreading not one of them ever arrives.
+    #[test]
+    fn large_pictures_get_through_a_network_without_room() {
+        // Pictures per second that must arrive, and how much of what is sent. The first network can take a fifth of what the pictures
+        // need, and this browser does not ask for lost packets again, as a real one does.
+        for (rate, least, part) in [
+            (60_000.0, 2, 0.8),
+            (120_000.0, 4, 0.9),
+            (400_000.0, 20, 0.95),
+            (3_000_000.0, 28, 0.95),
+        ] {
+            let mut t = Test::new(rate, 15_000.0);
+            t.run(30 * SECOND);
+            assert!(t.flow.spread.is_some());
+            let (lost, complete) = (t.network.lost, t.complete);
+            let got = t.run(120 * SECOND);
+            let whole = t.whole(got);
+            println!(
+                "{rate}: {got} pictures, {whole} whole, {} complete ones, longest {:?}, {} packets lost",
+                t.complete - complete,
+                t.longest(got),
+                t.network.lost - lost
+            );
+            assert!(whole >= 120 * least, "{rate}: {whole} of {got}");
+            assert!(
+                whole as f64 >= got as f64 * part,
+                "{rate}: {whole} of {got}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_network_that_lost_something_once_is_not_slowed_down() {
+        let mut t = Test::new(5e6, 1e9);
+        t.run(5 * SECOND);
+        t.network.lost += 200;
+        t.run(30 * SECOND);
+        assert!(!t.flow.is_limited());
+        let got = t.run(30 * SECOND);
+        assert_eq!(got, 900);
+        assert!(t.longest(got) < 60 * MS, "{:?}", t.longest(got));
     }
 
     #[test]

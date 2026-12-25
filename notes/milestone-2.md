@@ -193,8 +193,33 @@ Simulated, 20 s, a busy screen with 2.6 Mbit/s, one viewer with 0.8 Mbit/s and t
 | without WebRTC | 76 pictures, at most 1.2 s late | all pictures, at most 21 ms late, 12 complete ones |
 | WebRTC, limit switched off | 13.5 s late after 20 s | not measured |
 
-Late means later than the fastest picture. Not solved: a network that has room for less than one complete picture and throws the rest
-away. For that, packets of one picture would have to be spread over time. Nothing of this was tried on the card or on a real slow network.
+Late means later than the fastest picture. Nothing of this was tried on the card or on a real slow network.
+
+### Networks without room for a large picture
+
+A complete picture is about 50 packets at once. Some networks have no room for that and throw the rest away, although they are fast enough
+on average. So once at least 5 packets and more than 1% got lost, the packets for that viewer are spread over time, in groups of 5 ms:
+
+- At first at 4 times the bytes that all pictures need, and closer to 1.5 times with each further loss. Without loss it goes back up by 1%
+  a second, and at 20 times the spreading ends.
+- When the viewer has a limit (above), its packets go out at that speed. The speed at which many packets got lost is remembered, and
+  approached only slowly.
+- Messages about the connection do not wait for video. Viewers that never lost packets are not touched, so nothing changes for them.
+
+The price is delay: a complete picture of 60 kB takes up to about 0.15 s longer without a limit, and as long as the network needs with one.
+
+Simulated, pictures of 10 kB at 30 per second and complete ones of 60 kB, 120 s, room for 15 kB. Here lost packets are not sent again, so
+one lost packet spoils a picture:
+
+| The network takes | Pictures that arrived whole |
+|---|---|
+| 60 kB/s | 288 of 321 (without spreading 0 of 374) |
+| 120 kB/s | 828 of 903 |
+| 400 kB/s | all 3600 |
+| 3 MB/s | all 3600 |
+
+Through the whole server with 600 kB/s and room for 20 kB, 20 s: 1 gap in the video and 41 packets lost, against 4 gaps and 413 packets
+without spreading (one run each). The fast viewer next to it lost nothing.
 
 When there is a signal but no picture for 3 s while somebody watches, the page says so, and names the only size that the board can show
 (1920x1080 for now, a constant in `board-sg2002/src/video.rs`). The same hint is in the message for a missing signal, because the

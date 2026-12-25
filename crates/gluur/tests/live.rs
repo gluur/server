@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use common::{Server, eventually};
 use futures_util::SinkExt;
-use gluur_client::{Pictures, direct, direct_slowly, text, watch, watch_slowly};
+use gluur_client::{
+    Pictures, direct, direct_slowly, text, watch, watch_slowly, watch_without_room,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 const LIMIT: Duration = Duration::from_secs(15);
@@ -182,6 +184,32 @@ async fn a_slow_viewer_does_not_disturb_two_fast_ones() {
     slow_but_live("slow", &s);
     fast("fast 1", &a, 20);
     fast("fast 2", &b, 20);
+}
+
+/// The network is fast enough on average, but has no room for all packets of a large picture.
+#[tokio::test]
+async fn large_pictures_get_through_a_network_without_room() {
+    let server = Server::start();
+    server.screen("busy");
+    let c = server.owner().await;
+    let (mut a, mut s) = (c.page().await, c.page().await);
+    let time = Duration::from_secs(20);
+    let (a, s) = tokio::join!(
+        watch(&mut a, usize::MAX, time),
+        watch_without_room(&mut s, usize::MAX, time, 600_000.0, 20_000.0),
+    );
+    println!(
+        "without room: {} pictures, {} complete, {} breaks, {} of {} packets lost, longest delay {:?}",
+        s.at.len(),
+        s.complete,
+        s.breaks,
+        s.lost,
+        s.packets,
+        s.delays().last()
+    );
+    fast("fast", &a, 20);
+    assert!(s.at.len() > 300, "only {} pictures", s.at.len());
+    assert!(s.breaks <= 6, "{} breaks", s.breaks);
 }
 
 #[tokio::test]
