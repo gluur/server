@@ -6,13 +6,14 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Dir, Output, PROGRAM, eventually, lines};
 use gluur_client::Client;
 use gluur_core::handoff::{self, FromWeb, ToRole};
 use gluur_core::input::ToInput;
 use gluur_core::link::{Inbox, encode};
+use gluur_core::power::Press;
 use gluur_core::video::{FromVideo, ToVideo};
 use hyper::StatusCode;
 
@@ -164,6 +165,66 @@ fn the_input_role_passes_on_valid_input_only() {
     role.ends();
 }
 
+fn send(link: &mut UnixStream, m: &ToInput) {
+    let mut bytes = Vec::new();
+    encode(m, &mut bytes);
+    link.write_all(&bytes).unwrap();
+}
+
+/// A web role that was taken over asks for presses all the time and does not read the answers.
+#[test]
+fn the_input_role_limits_the_power_buttons_itself() {
+    let mut role = Role::start("input");
+    let record = role.dir.0.join("sim/sim-power.log");
+    let start = Instant::now();
+    // New links do not help it either.
+    while start.elapsed() < Duration::from_secs(12) {
+        let mut link = role.link(ToRole::Input);
+        for press in Press::ALL.iter().cycle().take(300) {
+            send(&mut link, &ToInput::Press(*press));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let downs = lines(&record)
+        .iter()
+        .filter(|l| l.ends_with("down"))
+        .count();
+    // Half a second and the pause of two seconds, at the shortest.
+    assert!((2..=5).contains(&downs), "{downs}: {:?}", lines(&record));
+    // At its end it lets go of both buttons, whatever it was doing.
+    role.control = None;
+    eventually("the role ends", || (!role.runs()).then_some(()));
+    assert!(lines(&record).ends_with(&["power up".into(), "reset up".into()]));
+    role.ends();
+}
+
+#[test]
+fn the_input_role_lets_go_when_the_web_role_hangs() {
+    let role = Role::start("input");
+    let record = role.dir.0.join("sim/sim-input.log");
+    let mut link = role.link(ToRole::Input);
+    let key = ToInput::Keyboard {
+        modifiers: 2,
+        keys: [0; 6],
+    };
+    let mouse = ToInput::Mouse {
+        buttons: 0,
+        x: 1,
+        y: 1,
+        wheel: 0,
+    };
+    send(&mut link, &key);
+    send(&mut link, &mouse);
+    let start = Instant::now();
+    eventually("the key is released", || {
+        let end = ["mouse 00 1 1 0".into(), "release".into()];
+        lines(&record).ends_with(&end).then_some(())
+    });
+    assert!(start.elapsed() > Duration::from_secs(4));
+    drop(link);
+    role.ends();
+}
+
 #[test]
 fn the_video_role_survives_junk() {
     let mut role = Role::start("video");
@@ -209,7 +270,6 @@ async fn the_web_role_survives_a_hostile_video_role() {
             ToRole::Input
         });
         let _ = link.write_all(&bytes);
-        // The web role reads only from the video role.
         drop(link);
     }
     assert!(role.runs(), "{}", role.output.text());

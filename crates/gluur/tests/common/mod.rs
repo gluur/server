@@ -129,6 +129,18 @@ impl Server {
         std::fs::read_to_string(self.dir.0.join("sim/sim-input.log")).unwrap_or_default()
     }
 
+    /// The same without the lines that only let go of everything.
+    pub fn typed(&self) -> Vec<String> {
+        let record = self.record();
+        let lines = record.lines().filter(|l| *l != "release");
+        lines.map(str::to_owned).collect()
+    }
+
+    /// What happened to the simulated power and reset buttons.
+    pub fn power(&self) -> Vec<String> {
+        lines(&self.dir.0.join("sim/sim-power.log"))
+    }
+
     /// The process of a role.
     pub fn role(&self, name: &str) -> Option<u32> {
         let me = self.child.id().to_string();

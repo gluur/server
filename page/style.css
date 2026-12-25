@@ -73,6 +73,8 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .stage:focus::after { content: ""; position: absolute; inset: 0; border-top: 2px solid var(--yellow); pointer-events: none; }
 .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: crosshair; }
 .notice { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 1rem; text-align: center; background: rgb(0 0 0 / .72); }
+.watching { position: absolute; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); display: flex; align-items: center; gap: 1rem; padding: .625rem .75rem .625rem 1rem; border: 1px solid #6d7482; border-radius: 10px; background: #22252c; }
+.watching button { flex: none; }
 .typing { position: fixed; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
 
 /* Keys */
@@ -82,6 +84,9 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
 .grid.four { grid-template-columns: repeat(4, 1fr); }
 .grid button { padding: 0 .25rem; font-size: .9375rem; }
+.choices { display: grid; gap: 1rem; margin-top: 1rem; }
+.choices button { width: 100%; }
+.confirm { display: grid; gap: .625rem; margin-top: 1rem; }
 button[aria-pressed="true"] { background: var(--yellow); color: var(--ink); border-color: var(--yellow); }
 
 /* Settings */
@@ -105,5 +110,7 @@ dialog section > p:not(.problem) { color: var(--quiet); }
   .bar { gap: .5rem; }
   .status { visibility: hidden; }
   .keys { inset: auto .75rem max(.75rem, env(safe-area-inset-bottom)); }
+  .bar img { display: none; }
+  .tools { flex: none; }
   .tools button { padding: 0 .625rem; }
 }

@@ -9,7 +9,7 @@ mod video;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use input::SimInput;
+pub use input::{SimInput, SimPower};
 pub use video::SimVideo;
 
 /// The simulated computer: what the input role received is sent to the video role through this socket, so that the screen can
@@ -23,6 +23,16 @@ pub fn record_file(state: &Path) -> PathBuf {
     state.join("sim-input.log")
 }
 
+/// Where the input role records the power buttons, over all its restarts.
+pub fn power_file(state: &Path) -> PathBuf {
+    state.join("sim-power.log")
+}
+
+/// Whether the simulated computer is on: `on ` or `off`.
+fn computer_file(state: &Path) -> PathBuf {
+    state.join("sim-computer")
+}
+
 /// A test can write what the screen does: `busy`, much changes, or `stuck`, no pictures come although there is a signal.
 pub fn screen_file(state: &Path) -> PathBuf {
     state.join("sim-screen")
@@ -30,10 +40,20 @@ pub fn screen_file(state: &Path) -> PathBuf {
 
 /// Opens the simulated video input. A complete picture comes at least every `every` pictures.
 pub fn video(state: &Path, every: u32) -> io::Result<SimVideo> {
-    SimVideo::new(&screen_socket(state), &screen_file(state), every)
+    SimVideo::new(
+        &screen_socket(state),
+        &screen_file(state),
+        &computer_file(state),
+        every,
+    )
 }
 
 /// Opens the simulated keyboard and mouse.
 pub fn input(state: &Path) -> io::Result<SimInput> {
     SimInput::new(&record_file(state), screen_socket(state))
+}
+
+/// Opens the simulated power and reset buttons.
+pub fn power(state: &Path) -> io::Result<SimPower> {
+    SimPower::new(&power_file(state), &computer_file(state))
 }

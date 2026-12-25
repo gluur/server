@@ -1,17 +1,19 @@
 //! The roles, as seen from their own process. Standard input is the link to the starting process.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use gluur_core::board::{InputSink, VideoSource};
+use gluur_core::board::{InputSink, PowerButtons, VideoSource};
 use gluur_core::handoff::{self, ToRole};
-use gluur_core::input::ToInput;
+use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
+use gluur_core::power::{Button, FromInput, PowerState, Presser};
 use gluur_core::steps;
 use gluur_core::video::{FromVideo, ToVideo};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::SendFlags;
 
 use crate::Options;
 use crate::sandbox::{self, Layers, Place, Role};
@@ -62,9 +64,14 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             result
         }
         "input" => {
-            let mut sink = input_sink(options)?;
+            // A power button must not stay down, so this role also ends only when its link closes.
+            sandbox::ignore_signals()?;
+            let mut hands = hands(options)?;
             sandbox::enter(&Place::new(Role::Input, options), layers)?;
-            input(&control, &mut *sink)
+            // An earlier process of this role may have been killed with something down.
+            hands.release()?;
+            let result = input(&control, &mut hands);
+            hands.release().and(result)
         }
         _ => Err(io::Error::other("unknown role")),
     }
@@ -86,12 +93,38 @@ fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
     })?))
 }
 
-fn input_sink(options: &Options) -> io::Result<Box<dyn InputSink>> {
-    if options.board == "sim" {
-        return Ok(Box::new(board_sim::input(&options.state.join("sim"))?));
+/// Everything with which the input role touches the attached computer.
+struct Hands {
+    sink: Box<dyn InputSink>,
+    buttons: Option<Box<dyn PowerButtons>>,
+}
+
+impl Hands {
+    fn release(&mut self) -> io::Result<()> {
+        // All of them, also when one fails.
+        let mut result = Ok(());
+        if let Some(b) = &mut self.buttons {
+            for button in Button::ALL {
+                result = result.and(b.set(button, false));
+            }
+        }
+        result.and(self.sink.send(&ToInput::Release))
     }
-    eprintln!("input: this board has no keyboard and mouse yet");
-    Ok(Box::new(Nothing))
+}
+
+fn hands(options: &Options) -> io::Result<Hands> {
+    if options.board == "sim" {
+        let sim = options.state.join("sim");
+        return Ok(Hands {
+            sink: Box::new(board_sim::input(&sim)?),
+            buttons: Some(Box::new(board_sim::power(&sim)?)),
+        });
+    }
+    eprintln!("input: this board has no keyboard, mouse and power buttons yet");
+    Ok(Hands {
+        sink: Box::new(Nothing),
+        buttons: None,
+    })
 }
 
 struct Nothing;
@@ -106,6 +139,8 @@ impl InputSink for Nothing {
 struct Link<M> {
     socket: UnixStream,
     inbox: Inbox<M>,
+    /// Nothing was done with it yet. Within one wait an old link can close and a new one come.
+    new: bool,
 }
 
 /// Waits until something can be read from the link or from the starting process, which may hand over a new link.
@@ -141,6 +176,7 @@ fn wait<M: Message>(
                 *link = Some(Link {
                     socket: fd.into(),
                     inbox: Inbox::default(),
+                    new: true,
                 });
             }
         }
@@ -150,7 +186,7 @@ fn wait<M: Message>(
 
 /// The next message. A link with a bad message is closed; the starting process does not make a new one, because then the web role
 /// is broken or was taken over, and it can only come back by a restart.
-fn next<M: Message>(link: &mut Option<Link<M>>, role: &str) -> Option<M> {
+fn next_message<M: Message>(link: &mut Option<Link<M>>, role: &str) -> Option<M> {
     match link.as_mut()?.inbox.next() {
         Ok(m) => m,
         Err(e) => {
@@ -170,7 +206,6 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     // After an error, wait before the next try, longer each time. Capture goes on: to start and stop it again and again is a risk.
     let (mut next_try, mut pause_after_error) = (Instant::now(), RETRY);
     loop {
-        let had_link = link.is_some();
         // While somebody watches, the wait is inside `next_picture`.
         let try_now = watched && Instant::now() >= next_try;
         let pause = if try_now {
@@ -181,7 +216,14 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
         if !wait(control, &mut link, Some(pause))? {
             return Ok(());
         }
-        while let Some(m) = next(&mut link, "video") {
+        if link.as_mut().is_none_or(|l| std::mem::take(&mut l.new)) {
+            told = None;
+            if watched {
+                watched = false;
+                source.pause();
+            }
+        }
+        while let Some(m) = next_message(&mut link, "video") {
             match m {
                 ToVideo::Start => (watched, complete) = (true, true),
                 ToVideo::Stop => {
@@ -189,13 +231,6 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
                     source.pause();
                 }
                 ToVideo::Keyframe => complete = true,
-            }
-        }
-        if link.is_none() || !had_link {
-            told = None;
-            if link.is_none() && watched {
-                watched = false;
-                source.pause();
             }
         }
         let Some(l) = &mut link else { continue };
@@ -233,20 +268,95 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     }
 }
 
-fn input(control: &OwnedFd, sink: &mut dyn InputSink) -> io::Result<()> {
+/// The web role lets go of keys after three seconds without a sign of life from the page. This is for a web role that hangs.
+const SILENCE: Duration = Duration::from_secs(5);
+/// How often to look whether the computer is on.
+const LOOK: Duration = Duration::from_millis(500);
+
+fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut link: Option<Link<ToInput>> = None;
+    let mut held = Held::default();
+    let mut presser = Presser::default();
+    let mut told = None;
     loop {
-        let had_link = link.is_some();
-        if !wait(control, &mut link, None)? {
-            return sink.send(&ToInput::Release);
+        let now = Instant::now();
+        let next = [
+            presser.next(now),
+            held.since().map(|t| t + SILENCE),
+            (link.is_some() && hands.buttons.is_some()).then(|| now + LOOK),
+        ];
+        let next = next.into_iter().flatten().min();
+        let pause = next.map(|t| t.saturating_duration_since(now));
+        if !wait(control, &mut link, pause)? {
+            return Ok(());
         }
-        while let Some(m) = next(&mut link, "input") {
-            sink.send(&m)?;
+        let now = Instant::now();
+        // First of all, so that nothing below can make a press longer.
+        if let (Some(button), Some(b)) = (presser.end(now), &mut hands.buttons) {
+            b.set(button, false)?;
         }
-        // Without the web role nobody can let go of a key any more.
-        if had_link && link.is_none() {
-            sink.send(&ToInput::Release)?;
+        let new = link.as_mut().is_none_or(|l| std::mem::take(&mut l.new));
+        if new {
+            told = None;
         }
-        io::stderr().flush()?;
+        // Without the web role nobody can let go of a key any more. A press of the power button goes on: it ends by itself, and a
+        // long press that is cut off would be a short one, which means something else.
+        if held.since().is_some_and(|t| new || now >= t + SILENCE) {
+            held = Held::default();
+            hands.sink.send(&ToInput::Release)?;
+        }
+        while let Some(m) = next_message(&mut link, "input") {
+            match (m, &mut hands.buttons) {
+                (ToInput::Press(p), Some(b)) => {
+                    if presser.ask(p, now) {
+                        eprintln!("input: {p:?} press, {:?} button", p.button());
+                        b.set(p.button(), true)?;
+                    }
+                }
+                (ToInput::Press(_), None) => {}
+                (m, _) => {
+                    held.note(&m, now);
+                    hands.sink.send(&m)?;
+                }
+            }
+        }
+        // The link may just have closed because of a bad message.
+        if link.is_none() && held.since().is_some() {
+            held = Held::default();
+            hands.sink.send(&ToInput::Release)?;
+        }
+        let Some(l) = &mut link else { continue };
+        let state = hands.buttons.as_mut().map(|b| PowerState {
+            on: b.is_on(),
+            busy: presser.busy(now),
+        });
+        if told != Some(state) {
+            told = Some(state);
+            if !tell(&l.socket, &FromInput::Power(state)) {
+                link = None;
+            }
+        }
+    }
+}
+
+/// Sends without waiting: a web role that does not read must not hold up this role while a button is down.
+fn tell(to: &UnixStream, message: &FromInput) -> bool {
+    let mut out = Vec::new();
+    link::encode(message, &mut out);
+    let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
+    rustix::net::send(to, &out, flags) == Ok(out.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_web_role_that_does_not_read_holds_nothing_up() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let start = Instant::now();
+        let sent = (0..1_000_000).find(|_| !tell(&ours, &FromInput::Power(None)));
+        assert!(sent.is_some_and(|n| n > 10), "{sent:?}");
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

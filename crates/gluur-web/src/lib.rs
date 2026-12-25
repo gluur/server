@@ -45,6 +45,7 @@ struct App {
     auth: Auth,
     hub: mpsc::Sender<ToHub>,
     screen: watch::Receiver<hub::Screen>,
+    desk: watch::Receiver<hub::Desk>,
     control: Arc<UnixStream>,
 }
 
@@ -138,11 +139,14 @@ async fn web(
 
     let (to_hub, commands) = mpsc::channel(256);
     let (screen_in, screen) = watch::channel(hub::Screen::default());
-    tokio::spawn(Hub::new(commands, udp, screen_in, config.crypto, config.groups)?.run());
+    let (desk_in, desk) = watch::channel(hub::Desk::default());
+    let (crypto, groups) = (config.crypto, config.groups);
+    tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
     let app = Arc::new(App {
         auth,
         hub: to_hub.clone(),
         screen,
+        desk,
         control: control.clone(),
     });
     let router = http::router(app);

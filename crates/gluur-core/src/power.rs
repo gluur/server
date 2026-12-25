@@ -1,0 +1,240 @@
+//! The power and reset buttons of the attached computer.
+//!
+//! The input role times each press itself and limits how often it presses. So a web role that hangs or was taken over can neither
+//! hold a button for ever nor press it all the time.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use crate::link::Message;
+use crate::wire::{Bad, Fields};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Power,
+    Reset,
+}
+
+impl Button {
+    pub const ALL: [Button; 2] = [Button::Power, Button::Reset];
+}
+
+/// What a page can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// The power button, short: turns the computer on, or asks its system to shut down.
+    Short,
+    /// The power button, long enough to cut the power.
+    Long,
+    /// The reset button, short.
+    Reset,
+}
+
+impl Press {
+    pub const ALL: [Press; 3] = [Press::Short, Press::Long, Press::Reset];
+
+    pub fn button(self) -> Button {
+        match self {
+            Press::Short | Press::Long => Button::Power,
+            Press::Reset => Button::Reset,
+        }
+    }
+
+    pub fn time(self) -> Duration {
+        match self {
+            Press::Short | Press::Reset => Duration::from_millis(500),
+            // ACPI, "power button override": more than four seconds.
+            Press::Long => Duration::from_secs(6),
+        }
+    }
+
+    pub(crate) fn number(self) -> u8 {
+        match self {
+            Press::Short => 1,
+            Press::Long => 2,
+            Press::Reset => 3,
+        }
+    }
+
+    pub(crate) fn from_number(n: u8) -> Result<Self, Bad> {
+        Press::ALL
+            .into_iter()
+            .find(|p| p.number() == n)
+            .ok_or(Bad::Value("press"))
+    }
+}
+
+/// Whether a button can be pressed now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    No,
+    Pressing(Press),
+    /// The last press was too short ago, or there were too many.
+    Waiting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerState {
+    /// Whether the computer is on, if the board can tell.
+    pub on: Option<bool>,
+    pub busy: Busy,
+}
+
+/// From the input role to the web role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromInput {
+    /// `None`: this board has no power buttons.
+    Power(Option<PowerState>),
+}
+
+impl Message for FromInput {
+    const MAX: usize = 8;
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let FromInput::Power(state) = self;
+        let Some(s) = state else {
+            return out.push(1);
+        };
+        let on = s.on.map_or(0, |on| 1 + u8::from(on));
+        let busy = match s.busy {
+            Busy::No => 0,
+            Busy::Pressing(p) => p.number(),
+            Busy::Waiting => 4,
+        };
+        out.extend_from_slice(&[2, on, busy]);
+    }
+
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+        match f.u8()? {
+            1 => Ok(FromInput::Power(None)),
+            2 => {
+                let on = match f.u8()? {
+                    0 => None,
+                    1 => Some(false),
+                    2 => Some(true),
+                    _ => return Err(Bad::Value("power")),
+                };
+                let busy = match f.u8()? {
+                    0 => Busy::No,
+                    4 => Busy::Waiting,
+                    n => Busy::Pressing(Press::from_number(n)?),
+                };
+                Ok(FromInput::Power(Some(PowerState { on, busy })))
+            }
+            k => Err(Bad::Kind(k)),
+        }
+    }
+}
+
+/// From the end of a press to the next one.
+const PAUSE: Duration = Duration::from_secs(2);
+/// So many presses can begin within [`WINDOW`].
+const MOST: usize = 6;
+const WINDOW: Duration = Duration::from_secs(60);
+
+/// Decides when a button goes down and up. It does not touch the buttons itself.
+#[derive(Debug, Default)]
+pub struct Presser {
+    down: Option<(Press, Instant)>,
+    ended: Option<Instant>,
+    /// The last presses, the oldest first.
+    begun: VecDeque<Instant>,
+}
+
+impl Presser {
+    /// `true`: press the button now. Presses that come too early are refused and not kept for later.
+    pub fn ask(&mut self, press: Press, now: Instant) -> bool {
+        if self.busy(now) != Busy::No {
+            return false;
+        }
+        if self.begun.len() == MOST {
+            self.begun.pop_front();
+        }
+        self.begun.push_back(now);
+        self.down = Some((press, now + press.time()));
+        true
+    }
+
+    /// The button that must be let go now.
+    pub fn end(&mut self, now: Instant) -> Option<Button> {
+        let (press, _) = self.down.take_if(|(_, end)| now >= *end)?;
+        self.ended = Some(now);
+        Some(press.button())
+    }
+
+    pub fn busy(&self, now: Instant) -> Busy {
+        match (self.down, self.free_at()) {
+            (Some((press, _)), _) => Busy::Pressing(press),
+            (None, Some(t)) if now < t => Busy::Waiting,
+            _ => Busy::No,
+        }
+    }
+
+    fn free_at(&self) -> Option<Instant> {
+        let oldest = self.begun.front().filter(|_| self.begun.len() == MOST);
+        self.ended
+            .map(|t| t + PAUSE)
+            .max(oldest.map(|t| *t + WINDOW))
+    }
+
+    /// When something changes by itself.
+    pub fn next(&self, now: Instant) -> Option<Instant> {
+        match self.down {
+            Some((_, end)) => Some(end),
+            None => self.free_at().filter(|t| *t > now),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::Random;
+
+    #[test]
+    fn a_press_ends_by_itself_and_the_next_one_waits() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut p = Presser::default();
+        assert!(p.ask(Press::Long, t));
+        assert!(!p.ask(Press::Reset, t + ms(100)), "one at a time");
+        assert_eq!(p.end(t + ms(5999)), None);
+        assert_eq!(p.busy(t + ms(5999)), Busy::Pressing(Press::Long));
+        assert_eq!(p.next(t), Some(t + ms(6000)));
+        assert_eq!(p.end(t + ms(6000)), Some(Button::Power));
+        assert_eq!(p.end(t + ms(6000)), None);
+        assert_eq!(p.busy(t + ms(7999)), Busy::Waiting);
+        assert!(!p.ask(Press::Short, t + ms(7999)));
+        assert_eq!(p.next(t + ms(7000)), Some(t + ms(8000)));
+        assert_eq!(p.next(t + ms(8000)), None);
+        assert!(p.ask(Press::Reset, t + ms(8000)));
+        assert_eq!(p.end(t + ms(8500)), Some(Button::Reset));
+    }
+
+    /// Whoever asks all the time gets no more than the limits allow, and no press is longer than it should be.
+    #[test]
+    fn nobody_can_press_without_end() {
+        let mut random = Random::new(1);
+        let start = Instant::now();
+        let (mut p, mut now) = (Presser::default(), start);
+        let mut begun: Vec<(Instant, Press)> = Vec::new();
+        let mut ended = start;
+        while now < start + Duration::from_secs(3600) {
+            now += Duration::from_millis(random.below(200));
+            if p.end(now).is_some() {
+                let (t, press) = begun.last().unwrap();
+                assert!(now - *t < press.time() + Duration::from_millis(200));
+                ended = now;
+            }
+            let press = Press::ALL[random.below(3) as usize];
+            if p.ask(press, now) {
+                assert!(begun.is_empty() || now >= ended + PAUSE);
+                begun.push((now, press));
+            }
+        }
+        for w in begun.windows(MOST + 1) {
+            assert!(w[MOST].0 - w[0].0 >= WINDOW);
+        }
+        assert!(begun.len() > 300, "{}", begun.len());
+    }
+}

@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use gluur_core::board::{OpenPacketCrypto, PACKETS};
-use gluur_core::input::ToInput;
+use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
+use gluur_core::power::{FromInput, PowerState, Press};
 use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
@@ -37,6 +39,8 @@ const AGAIN: Duration = Duration::from_secs(2);
 const FORGET: Duration = Duration::from_secs(10);
 /// Somebody watches and there is a signal, but no picture for so long: tell the pages.
 const MISSING: Duration = Duration::from_secs(3);
+/// How soon to try again to let go of all keys, when the input role had no room for that.
+const RELEASE: Duration = Duration::from_millis(50);
 
 pub type PageId = u64;
 
@@ -50,6 +54,17 @@ pub struct Screen {
     pub missing: bool,
 }
 
+/// What the pages show about keyboard, mouse and power.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Desk {
+    /// The only page whose keys, mouse and power presses count.
+    pub controller: Option<PageId>,
+    /// The input role is there and has let go of everything: it says so with its first message.
+    pub ready: bool,
+    /// `None`: there are no power buttons.
+    pub power: Option<PowerState>,
+}
+
 /// A picture for a page without WebRTC.
 pub struct Direct {
     pub complete: bool,
@@ -61,6 +76,9 @@ pub struct Direct {
 pub enum ToHub {
     Join {
         page: PageId,
+        /// The login of this page.
+        session: String,
+        remote: IpAddr,
         pictures: mpsc::Sender<Direct>,
         accepted: oneshot::Sender<bool>,
     },
@@ -82,15 +100,29 @@ pub enum ToHub {
     Late {
         page: PageId,
     },
+    /// The page wants to control the computer.
+    Control {
+        page: PageId,
+        /// It had control before its connection was lost, and must not take it from somebody else.
+        again: bool,
+    },
+    /// Keys or mouse. They count only from the page that has control.
     Input {
         page: PageId,
         event: ToInput,
+    },
+    /// The same for the power buttons.
+    Press {
+        page: PageId,
+        press: Press,
     },
     VideoRole(UnixStream),
     InputRole(UnixStream),
 }
 
 struct Page {
+    session: String,
+    remote: IpAddr,
     pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
     direct: bool,
@@ -98,8 +130,6 @@ struct Page {
     need_complete: bool,
     /// When it last asked for a complete picture and did not have to wait.
     asked: Option<Instant>,
-    /// When a key or button that is held was last confirmed.
-    held: Option<Instant>,
 }
 
 impl Page {
@@ -145,9 +175,9 @@ impl<M: Message + Send + Sync + 'static> RoleSender<M> {
         RoleSender(tx)
     }
 
-    /// `false` if the role is gone or does not read any more.
-    fn send(&self, m: M) -> bool {
-        self.0.try_send(m).is_ok()
+    /// An error means that the role is gone, or that it reads too slowly.
+    fn send(&self, m: M) -> Result<(), TrySendError<M>> {
+        self.0.try_send(m)
     }
 }
 
@@ -158,6 +188,14 @@ struct VideoRole {
     started: bool,
 }
 
+struct InputRole {
+    from: OwnedReadHalf,
+    inbox: Inbox<FromInput>,
+    to: RoleSender<ToInput>,
+    /// It had no room for something, maybe for the end of a key press. So all keys must be released before anything else.
+    owes_release: bool,
+}
+
 pub struct Hub {
     commands: mpsc::Receiver<ToHub>,
     udp: UdpSocket,
@@ -165,9 +203,12 @@ pub struct Hub {
     v6: bool,
     port: u16,
     screen: watch::Sender<Screen>,
+    desk: watch::Sender<Desk>,
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
-    input: Option<RoleSender<ToInput>>,
+    input: Option<InputRole>,
+    /// What the page with control holds down.
+    held: Held,
     /// The socket is full; wait until it takes packets again.
     blocked: bool,
     wanted: Wanted,
@@ -187,6 +228,7 @@ enum Happened {
     Packets,
     CanSend,
     Video(io::Result<usize>),
+    Input(io::Result<usize>),
     Time,
 }
 
@@ -195,6 +237,7 @@ impl Hub {
         commands: mpsc::Receiver<ToHub>,
         udp: UdpSocket,
         screen: watch::Sender<Screen>,
+        desk: watch::Sender<Desk>,
         crypto: Option<OpenPacketCrypto>,
         groups: bool,
     ) -> io::Result<Self> {
@@ -205,9 +248,11 @@ impl Hub {
             port: local.port(),
             udp,
             screen,
+            desk,
             pages: HashMap::new(),
             video: None,
             input: None,
+            held: Held::default(),
             blocked: false,
             wanted: Wanted::No,
             last_request: None,
@@ -229,6 +274,7 @@ impl Hub {
                 Happened::Packets => self.receive(now),
                 Happened::CanSend => self.blocked = false,
                 Happened::Video(r) => self.video_data(r, now),
+                Happened::Input(r) => self.input_data(r),
                 Happened::Time => {}
             }
             self.after(now);
@@ -247,12 +293,23 @@ impl Hub {
                 None => std::future::pending().await,
             }
         };
+        let input = async {
+            match &mut self.input {
+                Some(i) => {
+                    let buf = i.inbox.space();
+                    buf.reserve(1024);
+                    i.from.read_buf(buf).await
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             // Commands first: they are small and include the keyboard.
             biased;
             c = self.commands.recv() => Happened::Command(c),
             _ = self.udp.readable() => Happened::Packets,
             _ = self.udp.writable(), if self.blocked => Happened::CanSend,
+            r = input => Happened::Input(r),
             r = video => Happened::Video(r),
             () = tokio::time::sleep_until(next) => Happened::Time,
         }
@@ -264,9 +321,12 @@ impl Hub {
             if let Some(v) = &p.viewer {
                 next = next.min(v.next_wake());
             }
-            if let Some(t) = p.held {
-                next = next.min(t + HOLD);
-            }
+        }
+        if let Some(t) = self.held.since() {
+            next = next.min(t + HOLD);
+        }
+        if self.input.as_ref().is_some_and(|i| i.owes_release) {
+            next = next.min(Instant::now() + RELEASE);
         }
         if self.wanted != Wanted::No {
             next = next.min(self.next_request().unwrap_or(next));
@@ -290,30 +350,36 @@ impl Hub {
         match c {
             ToHub::Join {
                 page,
+                session,
+                remote,
                 pictures,
                 accepted,
             } => {
                 let ok = self.pages.len() < PAGES_MAX;
                 if ok {
                     let p = Page {
+                        session,
+                        remote,
                         pictures,
                         viewer: None,
                         direct: false,
                         need_complete: true,
                         asked: None,
-                        held: None,
                     };
                     self.pages.insert(page, p);
                 }
                 let _ = accepted.send(ok);
+                if ok && self.controller().is_none() {
+                    self.give_control(Some(page));
+                }
             }
             ToHub::Leave { page } => {
                 if let Some(p) = self.pages.remove(&page) {
                     if let Some(v) = &p.viewer {
                         ended(v);
                     }
-                    if p.held.is_some() {
-                        self.release();
+                    if self.controller() == Some(page) {
+                        self.give_control(None);
                     }
                 }
             }
@@ -346,14 +412,29 @@ impl Hub {
                     p.ask(&mut self.wanted, now);
                 }
             }
-            ToHub::Input { page, event } => {
-                let Some(p) = self.pages.get_mut(&page) else {
+            ToHub::Control { page, again } => {
+                let Some(me) = self.pages.get(&page) else {
                     return;
                 };
-                p.held = event.holds().then_some(now);
-                if self.input.as_ref().is_some_and(|i| !i.send(event)) {
-                    self.input = None;
+                let old = self.controller();
+                let mine = |p: PageId| self.pages.get(&p).is_some_and(|p| p.session == me.session);
+                if old != Some(page) && (!again || old.is_none_or(mine)) {
+                    crate::log(&format!("the page from {} controls now", me.remote));
+                    self.give_control(Some(page));
                 }
+            }
+            // The page may not know yet that it has lost control, so this is no reason to close it.
+            ToHub::Input { page, .. } | ToHub::Press { page, .. }
+                if self.controller() != Some(page) => {}
+            ToHub::Input { event, .. } => {
+                self.held.note(&event, now);
+                self.pass_on(event);
+            }
+            ToHub::Press { page, press } => {
+                if let Some(p) = self.pages.get(&page) {
+                    crate::log(&format!("{} asks for a {press:?} press", p.remote));
+                }
+                self.pass_on(ToInput::Press(press));
             }
             ToHub::VideoRole(s) => {
                 let (from, to) = s.into_split();
@@ -364,14 +445,80 @@ impl Hub {
                     started: false,
                 });
             }
-            ToHub::InputRole(s) => self.input = Some(RoleSender::new(s)),
+            ToHub::InputRole(s) => {
+                let (from, to) = s.into_split();
+                self.input = Some(InputRole {
+                    from,
+                    inbox: Inbox::default(),
+                    to: RoleSender::new(to),
+                    owes_release: false,
+                });
+                // A new role has nothing down. The page repeats what is still held.
+                self.held = Held::default();
+                self.show_desk(|d| (d.ready, d.power) = (false, None));
+            }
         }
     }
 
+    fn controller(&self) -> Option<PageId> {
+        self.desk.borrow().controller
+    }
+
+    /// Whoever had control before leaves nothing down.
+    fn give_control(&mut self, page: Option<PageId>) {
+        self.release();
+        self.show_desk(|d| d.controller = page);
+    }
+
     fn release(&mut self) {
-        if let Some(i) = &self.input {
-            i.send(ToInput::Release);
+        self.held = Held::default();
+        self.pass_on(ToInput::Release);
+    }
+
+    fn pass_on(&mut self, m: ToInput) {
+        let Some(i) = &mut self.input else { return };
+        let first = i.owes_release && m != ToInput::Release;
+        let mut result = Ok(());
+        if first {
+            result = i.to.send(ToInput::Release);
         }
+        match result.and_then(|()| i.to.send(m)) {
+            Ok(()) => i.owes_release = false,
+            Err(TrySendError::Full(_)) => i.owes_release = true,
+            Err(TrySendError::Closed(_)) => self.lose_input(),
+        }
+    }
+
+    fn lose_input(&mut self) {
+        self.input = None;
+        self.show_desk(|d| (d.ready, d.power) = (false, None));
+    }
+
+    fn input_data(&mut self, read: io::Result<usize>) {
+        if matches!(read, Ok(1..)) {
+            loop {
+                let Some(i) = &mut self.input else { return };
+                match i.inbox.next() {
+                    Ok(Some(FromInput::Power(p))) => {
+                        self.show_desk(|d| (d.ready, d.power) = (true, p));
+                    }
+                    Ok(None) => return,
+                    Err(e) => {
+                        crate::log(&format!("the input role sent something wrong: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
+        self.lose_input();
+    }
+
+    fn show_desk(&self, change: impl FnOnce(&mut Desk)) {
+        self.desk.send_if_modified(|desk| {
+            let old = *desk;
+            change(desk);
+            *desk != old
+        });
     }
 
     fn receive(&mut self, now: Instant) {
@@ -468,7 +615,6 @@ impl Hub {
 
     /// What has to be done after anything happened.
     fn after(&mut self, now: Instant) {
-        let mut release = false;
         for p in self.pages.values_mut() {
             if let Some(v) = &mut p.viewer {
                 if now >= v.next_wake() {
@@ -483,12 +629,9 @@ impl Hub {
                     p.ask(&mut self.wanted, now);
                 }
             }
-            if p.held.is_some_and(|t| now >= t + HOLD) {
-                p.held = None;
-                release = true;
-            }
         }
-        if release {
+        let silent = self.held.since().is_some_and(|t| now >= t + HOLD);
+        if silent || self.input.as_ref().is_some_and(|i| i.owes_release) {
             self.release();
         }
         self.control_video(now);
@@ -507,18 +650,19 @@ impl Hub {
         let mut ok = true;
         if watched != v.started {
             v.started = watched;
-            ok = v.to.send(if watched {
+            let m = if watched {
                 ToVideo::Start
             } else {
                 ToVideo::Stop
-            });
+            };
+            ok = v.to.send(m).is_ok();
             self.last_request = Some(now);
             self.last_picture = now;
             self.wanted = Wanted::No;
         } else if !watched {
             self.wanted = Wanted::No;
         } else if self.wanted != Wanted::No && may_request {
-            ok = v.to.send(ToVideo::Keyframe);
+            ok = v.to.send(ToVideo::Keyframe).is_ok();
             self.last_request = Some(now);
             self.wanted = Wanted::No;
         }

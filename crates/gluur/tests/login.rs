@@ -234,8 +234,8 @@ async fn junk_does_not_stop_the_web_role() {
         }
     }
     assert_eq!(
-        server.record(),
-        "",
+        server.typed(),
+        Vec::<String>::new(),
         "nothing may reach the attached computer"
     );
     assert_eq!(c.call("GET", "/api/sessions", None).await.0, StatusCode::OK);

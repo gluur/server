@@ -63,7 +63,7 @@ async fn keys_and_mouse_reach_the_computer_and_are_released() {
     }
     let sent = "keyboard 02 04\nkeyboard 00\nmouse 01 10000 32767 -1\nkeyboard 05 4c\n";
     eventually("all input arrives", || {
-        (server.record() == sent).then_some(())
+        server.record().ends_with(sent).then_some(())
     });
 
     // The network of the browser goes away without a word, with keys still down.
@@ -108,12 +108,14 @@ async fn a_role_that_stops_comes_back() {
 
     kill(server.role("input").unwrap());
     eventually("a new input role", || {
-        server.record().is_empty().then_some(())
+        (server.record() == "release\n").then_some(())
     });
     let end = Instant::now() + Duration::from_secs(10);
-    while server.record().is_empty() {
+    while server.typed().is_empty() {
         assert!(Instant::now() < end, "input does not work again");
-        page.send(Message::binary(vec![3])).await.unwrap();
+        page.send(Message::binary(vec![1, 0, 4, 0, 0, 0, 0, 0]))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

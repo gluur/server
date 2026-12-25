@@ -1,11 +1,12 @@
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
-use gluur_core::board::InputSink;
+use gluur_core::board::{InputSink, PowerButtons};
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
+use gluur_core::power::Button;
 
 /// Records all input and passes it on to the simulated screen.
 pub struct SimInput {
@@ -45,11 +46,81 @@ impl InputSink for SimInput {
                 writeln!(self.record, "mouse {buttons:02x} {x} {y} {wheel}")?;
             }
             ToInput::Release => writeln!(self.record, "release")?,
+            ToInput::Press(_) => return Ok(()),
         }
         let mut bytes = Vec::new();
         event.write(&mut bytes);
         // The screen may not be there; the input does not depend on it.
         let _ = self.socket.send_to(&bytes, &self.screen);
         Ok(())
+    }
+}
+
+/// Records the buttons, and turns the simulated computer on and off.
+pub struct SimPower {
+    record: File,
+    /// `off`, or anything else for on. The simulated screen reads it too.
+    computer: File,
+    on: bool,
+    /// The power button is down, and the computer was on before.
+    down: Option<bool>,
+}
+
+impl SimPower {
+    pub(crate) fn new(record: &Path, computer: &Path) -> io::Result<Self> {
+        let record = OpenOptions::new().append(true).create(true).open(record)?;
+        let mut computer = open_computer(computer)?;
+        let mut state = String::new();
+        computer.read_to_string(&mut state)?;
+        Ok(SimPower {
+            record,
+            computer,
+            on: state != "off",
+            down: None,
+        })
+    }
+
+    fn turn(&mut self, on: bool) -> io::Result<()> {
+        self.on = on;
+        self.computer.rewind()?;
+        // The same length, so that nothing is left of the old word.
+        self.computer.write_all(if on { b"on " } else { b"off" })
+    }
+}
+
+/// Made by whichever role comes first.
+pub(crate) fn open_computer(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+impl PowerButtons for SimPower {
+    fn set(&mut self, button: Button, down: bool) -> io::Result<()> {
+        let name = match button {
+            Button::Power => "power",
+            Button::Reset => "reset",
+        };
+        let way = if down { "down" } else { "up" };
+        // In one piece, and before anything else happens.
+        self.record
+            .write_all(format!("{name} {way}\n").as_bytes())?;
+        if button == Button::Power {
+            if down {
+                self.down = Some(self.on);
+                self.turn(true)?;
+            } else if self.down.take() == Some(true) {
+                // A short press asks the system to shut down, and the simulated one is quick.
+                self.turn(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_on(&mut self) -> Option<bool> {
+        Some(self.on)
     }
 }

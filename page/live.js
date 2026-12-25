@@ -7,16 +7,28 @@ const PATIENCE = 6000;
 
 /** @typedef {"connecting" | "live" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
 
+/** @typedef {"short" | "long" | "reset"} Press */
+/** @typedef {{ on: boolean | null, pressing: Press | null, waiting: boolean }} Power */
+/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null }} Control who controls the computer */
+
+/** @type {Control} */
+const NOBODY = { mine: false, taken: false, ready: false, power: null };
+
 export class Live {
   /**
    * @param {HTMLVideoElement} video
    * @param {HTMLCanvasElement} canvas
    * @param {(state: State) => void} onstate
+   * @param {(control: Control) => void} oncontrol
    */
-  constructor(video, canvas, onstate) {
+  constructor(video, canvas, onstate, oncontrol) {
     this.video = video;
     this.canvas = canvas;
     this.onstate = onstate;
+    this.oncontrol = oncontrol;
+    this.control = NOBODY;
+    /** This page had control when it lost the connection. */
+    this.resume = false;
     /** @type {State} */
     this.state = "connecting";
     /** @type {{ width: number, height: number, fps: number, only: [number, number] | null, missing: boolean }} */
@@ -38,6 +50,7 @@ export class Live {
 
   start() {
     this.stopped = false;
+    this.resume = false;
     this.tries = 0;
     this.open();
   }
@@ -47,11 +60,33 @@ export class Live {
     clearTimeout(this.timer);
     this.socket?.close();
     this.closeVideo();
+    this.setControl(NOBODY);
   }
 
-  /** @param {Uint8Array} data */
+  /** @param {Control} control */
+  setControl(control) {
+    this.control = control;
+    this.oncontrol(control);
+  }
+
+  /** Takes control, also from another page. */
+  takeControl() {
+    this.ask({ type: "control" });
+  }
+
+  /** @param {Press} press */
+  press(press) {
+    this.ask({ type: "press", press });
+  }
+
+  /** @param {object} m */
+  ask(m) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(m));
+  }
+
+  /** Keys and mouse. @param {Uint8Array} data */
   send(data) {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(data);
+    if (this.control.mine && this.socket?.readyState === WebSocket.OPEN) this.socket.send(data);
   }
 
   /** The size of the picture that is shown. */
@@ -73,7 +108,11 @@ export class Live {
     const socket = new WebSocket(`wss://${location.host}/api/live`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
-    socket.onopen = () => this.startVideo();
+    socket.onopen = () => {
+      if (this.resume) this.ask({ type: "resume" });
+      this.resume = false;
+      this.startVideo();
+    };
     socket.onmessage = (e) => {
       if (socket !== this.socket) return;
       if (typeof e.data === "string") this.message(JSON.parse(e.data));
@@ -82,6 +121,8 @@ export class Live {
     socket.onclose = (e) => {
       if (socket !== this.socket || this.stopped) return;
       this.closeVideo();
+      this.resume ||= this.control.mine;
+      this.setControl(NOBODY);
       if (e.code === 4001) return this.set("login");
       if (e.code === 4002) return this.set("full");
       this.tries++;
@@ -95,6 +136,8 @@ export class Live {
     if (m.type === "signal") {
       this.signal = m;
       this.show();
+    } else if (m.type === "control") {
+      this.setControl(m);
     } else if (m.type === "answer") {
       this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect());
     } else if (m.type === "refused") {

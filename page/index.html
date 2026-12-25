@@ -53,6 +53,7 @@
     <div class="tools">
       <button id="keyboard" type="button" class="touch-only">Keyboard</button>
       <button id="keys-open" type="button" popovertarget="keys">Keys</button>
+      <button id="power-open" type="button" popovertarget="power" hidden>Power</button>
       <button id="fullscreen" type="button">Full screen</button>
       <button id="settings-open" type="button">Settings</button>
     </div>
@@ -61,6 +62,7 @@
     <video id="video" muted playsinline autoplay disablepictureinpicture hidden></video>
     <canvas id="canvas" hidden></canvas>
     <div id="notice" class="notice"><p id="notice-text"></p><button id="notice-button" type="button" class="main" hidden>Try again</button></div>
+    <div id="watching" class="watching" role="status" hidden><p id="watching-text"></p><button id="take-control" type="button" class="main">Take control</button></div>
   </div>
   <textarea id="typing" class="typing" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
 </div>
@@ -70,6 +72,21 @@
   <div id="combos" class="grid"></div>
   <h2>Hold for the next key</h2>
   <div id="holds" class="grid four"></div>
+</div>
+
+<div id="power" class="keys" popover>
+  <h2>Power</h2>
+  <p id="power-state" role="status"></p>
+  <div id="power-choices" class="choices">
+    <div><button id="power-short" type="button">Press power button</button><p id="power-short-hint" class="hint"></p></div>
+    <div><button id="power-reset" type="button">Press reset button</button><p class="hint">Restarts at once. Unsaved work is lost.</p></div>
+    <div><button id="power-long" type="button">Hold power button</button><p class="hint">Cuts the power at once. Unsaved work is lost.</p></div>
+  </div>
+  <div id="power-confirm" class="confirm" hidden>
+    <p id="power-question"></p>
+    <button id="power-yes" type="button" class="main"></button>
+    <button id="power-no" type="button">Cancel</button>
+  </div>
 </div>
 
 <dialog id="settings" aria-labelledby="settings-title">

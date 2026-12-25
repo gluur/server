@@ -351,7 +351,15 @@ async fn live_connection(
 ) -> Response {
     ws.max_message_size(live::MESSAGE_MAX)
         .max_frame_size(live::MESSAGE_MAX)
-        .on_upgrade(move |socket| live::run(app, who, ends.local, socket))
+        .on_upgrade(move |socket| {
+            live::run(
+                app,
+                who,
+                ends.remote.ip().to_canonical(),
+                ends.local,
+                socket,
+            )
+        })
 }
 
 /// Bytes of one connection that the kernel takes before the network has room for them.

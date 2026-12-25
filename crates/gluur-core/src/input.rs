@@ -1,6 +1,9 @@
-//! Keyboard and mouse, from the web role to the input role.
+//! Keyboard, mouse and power buttons, from the web role to the input role.
+
+use std::time::Instant;
 
 use crate::link::Message;
+use crate::power::Press;
 use crate::wire::{Bad, Fields};
 
 /// The largest mouse position; the same range as in the USB report.
@@ -22,22 +25,13 @@ pub enum ToInput {
         y: u16,
         wheel: i8,
     },
-    /// Let go of all keys and buttons.
+    /// Let go of all keys and mouse buttons.
     Release,
+    /// Press the power or reset button. The input role decides whether it may, and for how long.
+    Press(Press),
 }
 
 impl ToInput {
-    /// True if some key or button is held after this message.
-    pub fn holds(&self) -> bool {
-        match self {
-            ToInput::Keyboard { modifiers, keys } => {
-                *modifiers != 0 || keys.iter().any(|k| *k != 0)
-            }
-            ToInput::Mouse { buttons, .. } => *buttons != 0,
-            ToInput::Release => false,
-        }
-    }
-
     /// Checks the values. [`Message::read`] does this for everything that is received.
     pub fn check(&self) -> Result<(), Bad> {
         match self {
@@ -64,7 +58,7 @@ impl ToInput {
                     return Err(Bad::Value("wheel"));
                 }
             }
-            ToInput::Release => {}
+            ToInput::Release | ToInput::Press(_) => {}
         }
         Ok(())
     }
@@ -91,6 +85,7 @@ impl Message for ToInput {
                 out.extend_from_slice(&wheel.to_le_bytes());
             }
             ToInput::Release => out.push(3),
+            ToInput::Press(p) => out.extend_from_slice(&[4, p.number()]),
         }
     }
 
@@ -109,6 +104,7 @@ impl Message for ToInput {
                 wheel: f.i8()?,
             },
             3 => ToInput::Release,
+            4 => ToInput::Press(Press::from_number(f.u8()?)?),
             k => return Err(Bad::Kind(k)),
         };
         m.check()?;
@@ -116,9 +112,38 @@ impl Message for ToInput {
     }
 }
 
+/// When the keys and mouse buttons that are down were last confirmed. A page repeats them every second, so silence means that nobody
+/// is left to let go of them.
+#[derive(Debug, Default)]
+pub struct Held {
+    keys: Option<Instant>,
+    buttons: Option<Instant>,
+}
+
+impl Held {
+    pub fn note(&mut self, event: &ToInput, now: Instant) {
+        match event {
+            ToInput::Keyboard { modifiers, keys } => {
+                let any = *modifiers != 0 || keys.iter().any(|k| *k != 0);
+                self.keys = any.then_some(now);
+            }
+            ToInput::Mouse { buttons, .. } => self.buttons = (*buttons != 0).then_some(now),
+            ToInput::Release => *self = Held::default(),
+            ToInput::Press(_) => {}
+        }
+    }
+
+    /// `None` if nothing is down.
+    pub fn since(&self) -> Option<Instant> {
+        [self.keys, self.buttons].into_iter().flatten().min()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::power::{Busy, FromInput, PowerState};
+    use crate::random::Random;
 
     fn read(bytes: &[u8]) -> Result<ToInput, Bad> {
         let mut f = Fields(bytes);
@@ -141,7 +166,87 @@ mod tests {
         assert_eq!(read(&[2, 0, 0, 0, 0, 0, 0x80]), Err(Bad::Value("wheel")));
         assert_eq!(read(&[1, 0]), Err(Bad::Short));
         assert_eq!(read(&[3, 0]), Err(Bad::Long));
+        assert_eq!(read(&[4, 0]), Err(Bad::Value("press")));
+        assert_eq!(read(&[4, 4]), Err(Bad::Value("press")));
+        assert_eq!(read(&[4, 1]), Ok(ToInput::Press(Press::Short)));
         assert_eq!(read(&[9]), Err(Bad::Kind(9)));
         assert_eq!(read(&[]), Err(Bad::Short));
+    }
+
+    fn survives<M: Message + PartialEq + std::fmt::Debug>(kinds: u64) {
+        let mut random = Random::new(kinds);
+        let mut good = 0;
+        for _ in 0..300_000 {
+            let bytes = random.nearly(kinds, M::MAX as u64 + 2);
+            let mut f = Fields(&bytes);
+            let Ok(m) = M::read(&mut f) else { continue };
+            if f.end().is_err() {
+                continue;
+            }
+            // Whatever is accepted means exactly one thing.
+            let mut again = Vec::new();
+            m.write(&mut again);
+            assert_eq!(again, bytes, "{m:?}");
+            assert!(again.len() <= M::MAX);
+            good += 1;
+        }
+        assert!(good > 1000, "only {good} got through, so this shows little");
+    }
+
+    #[test]
+    fn random_bytes_do_no_harm() {
+        survives::<ToInput>(4);
+        survives::<FromInput>(2);
+        let mut random = Random::new(3);
+        for _ in 0..300_000 {
+            let bytes = random.nearly(4, 10);
+            if let Ok(ToInput::Mouse { buttons, x, y, .. }) = read(&bytes) {
+                assert!(buttons <= BUTTONS && x <= MOUSE_MAX && y <= MOUSE_MAX);
+            }
+            if let Ok(ToInput::Keyboard { keys, .. }) = read(&bytes) {
+                assert!(keys.iter().all(|k| *k == 0 || KEYS.contains(k)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_state_of_the_power_survives_the_way() {
+        let mut all = vec![FromInput::Power(None)];
+        for on in [None, Some(false), Some(true)] {
+            let pressing = Press::ALL.map(Busy::Pressing);
+            for busy in pressing.into_iter().chain([Busy::No, Busy::Waiting]) {
+                all.push(FromInput::Power(Some(PowerState { on, busy })));
+            }
+        }
+        for m in all {
+            let mut out = Vec::new();
+            m.write(&mut out);
+            assert_eq!(FromInput::read(&mut Fields(&out)), Ok(m));
+        }
+    }
+
+    #[test]
+    fn moving_the_mouse_does_not_hide_a_held_key() {
+        let t = Instant::now();
+        let later = t + std::time::Duration::from_secs(1);
+        let mouse = |buttons| ToInput::Mouse {
+            buttons,
+            x: 0,
+            y: 0,
+            wheel: 0,
+        };
+        let key = |k| ToInput::Keyboard {
+            modifiers: 0,
+            keys: [k, 0, 0, 0, 0, 0],
+        };
+        let mut h = Held::default();
+        h.note(&key(4), t);
+        h.note(&mouse(0), later);
+        assert_eq!(h.since(), Some(t));
+        h.note(&mouse(1), later);
+        h.note(&key(0), later);
+        assert_eq!(h.since(), Some(later));
+        h.note(&ToInput::Release, later);
+        assert_eq!(h.since(), None);
     }
 }

@@ -54,12 +54,17 @@ export class InputSender {
     }
     setInterval(() => {
       if (this.down.length || this.modifiers) this.report();
-      else if (this.buttons) this.move();
+      if (this.buttons) this.move();
     }, REPEAT);
   }
 
   release() {
     if (this.down.length || this.modifiers || this.buttons) this.send(Uint8Array.of(3));
+    this.forget();
+  }
+
+  /** Another page has control now, and the device let go of everything. */
+  forget() {
     this.down = [];
     this.modifiers = 0;
     this.buttons = 0;

@@ -94,6 +94,7 @@ impl Screen {
                 self.modifiers = 0;
                 self.buttons = 0;
             }
+            ToInput::Press(_) => {}
         }
     }
 

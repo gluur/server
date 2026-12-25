@@ -12,6 +12,7 @@ use gluur_core::link::Message;
 use gluur_core::video::{Picture, Signal};
 use gluur_core::wire::Fields;
 
+use crate::input::open_computer;
 use crate::mit::h264::H264Encoder;
 use crate::screen::{HEIGHT, Screen, WIDTH};
 
@@ -44,10 +45,13 @@ pub struct SimVideo {
     since: u32,
     /// A file that a test can write, see `screen_file`. The role may not open it later.
     kind: File,
+    /// Whether the simulated computer is on.
+    computer: File,
+    on: bool,
 }
 
 impl SimVideo {
-    pub(crate) fn new(socket: &Path, kind: &Path, every: u32) -> io::Result<Self> {
+    pub(crate) fn new(socket: &Path, kind: &Path, computer: &Path, every: u32) -> io::Result<Self> {
         match std::fs::remove_file(socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -70,12 +74,24 @@ impl SimVideo {
             every,
             since: 0,
             kind,
+            computer: open_computer(computer)?,
+            on: true,
         })
     }
 }
 
 impl VideoSource for SimVideo {
     fn signal(&mut self) -> Signal {
+        let mut state = [0; 3];
+        let read = self.computer.read_at(&mut state, 0);
+        let on = !(read.is_ok() && state == *b"off");
+        if on && !self.on {
+            self.screen = Screen::new();
+        }
+        self.on = on;
+        if !on {
+            return Signal::None;
+        }
         Signal::Active {
             width: WIDTH as u16,
             height: HEIGHT as u16,
@@ -99,7 +115,7 @@ impl VideoSource for SimVideo {
         let mut kind = [0; 5];
         let length = self.kind.read_at(&mut kind, 0)?;
         let kind = &kind[..length];
-        if kind == b"stuck" {
+        if kind == b"stuck" || !self.on {
             return Ok(None);
         }
         let mut buf = [0; 32];

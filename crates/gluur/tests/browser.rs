@@ -402,10 +402,76 @@ async fn a_phone_fits_and_touch_works() {
     t.fits(360).await;
     t.picture("phone-keys-dark").await;
     t.js("document.querySelector('#keys').hidePopover()").await;
+    t.click("#power-open").await;
+    t.sees("The computer is on.").await;
+    t.fits(360).await;
+    t.picture("phone-power-dark").await;
+    t.js("document.querySelector('#power').hidePopover()").await;
     t.click("#settings-open").await;
     t.sees("this browser").await;
     t.fits(360).await;
     t.picture("phone-settings-dark").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_uses_the_power_buttons_and_gives_up_control() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.click("#power-open").await;
+    t.sees("The computer is on.").await;
+    t.picture("power").await;
+    t.click("#power-long").await;
+    t.sees("unsaved work is lost. Hold the power button?").await;
+    t.picture("power-confirm").await;
+    t.click("#power-no").await;
+    t.sees("Asks the computer to shut down.").await;
+    t.click("#power-short").await;
+    t.click("#power-yes").await;
+    t.sees("No signal. The computer is off").await;
+    t.sees("The computer is off.").await;
+    t.until("!document.querySelector('#power-short').disabled")
+        .await;
+    // Nothing to confirm this time.
+    t.click("#power-short").await;
+    t.sees("The computer is on.").await;
+    t.sees("1280 \u{d7} 720").await;
+    let short = ["power down", "power up"];
+    assert_eq!(server.power()[2..], [short, short].concat());
+    t.js("document.querySelector('#power').hidePopover()").await;
+
+    // Another browser takes control while a key is down.
+    t.click("#stage").await;
+    t.key("rawKeyDown", "KeyA", "a", 0).await;
+    recorded(&server, "keyboard 00 04");
+    let mut other = server.client();
+    assert_eq!(other.login(PASSWORD).await.0, hyper::StatusCode::OK);
+    let mut page = other.page().await;
+    page.send(Message::text(r#"{"type":"control"}"#))
+        .await
+        .unwrap();
+    t.sees("Another browser controls the computer.").await;
+    t.picture("watching").await;
+    t.until("document.querySelector('#power-open').disabled && document.querySelector('#keys-open').disabled")
+        .await;
+    eventually("the key is released", || {
+        server.record().ends_with("release\n").then_some(())
+    });
+    let typed = server.typed();
+    t.key("keyUp", "KeyA", "a", 0).await;
+    t.key("rawKeyDown", "KeyB", "b", 0).await;
+    t.key("keyUp", "KeyB", "b", 0).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(server.typed(), typed);
+
+    t.click("#take-control").await;
+    t.until("!document.querySelector('#watching').checkVisibility()")
+        .await;
+    t.key("rawKeyDown", "KeyC", "c", 0).await;
+    t.key("keyUp", "KeyC", "c", 0).await;
+    recorded(&server, "keyboard 00 06");
     t.no_errors(&[]);
 }
 

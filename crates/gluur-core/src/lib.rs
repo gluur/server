@@ -7,6 +7,9 @@ pub mod board;
 pub mod handoff;
 pub mod input;
 pub mod link;
+pub mod power;
+#[doc(hidden)]
+pub mod random;
 pub mod steps;
 pub mod video;
 pub mod wire;

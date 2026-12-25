@@ -1,6 +1,6 @@
 //! The connection of an open page: keys and mouse in, screen out.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
+use gluur_core::power::{Busy, Press};
 use gluur_core::video::Signal;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -16,7 +17,7 @@ use tokio::time::{Instant, interval, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::hub::{Direct, PICTURES_WAITING, Screen, ToHub};
+use crate::hub::{Desk, Direct, PICTURES_WAITING, PageId, Screen, ToHub};
 
 /// The largest message from a page. An offer is a few kilobytes.
 pub const MESSAGE_MAX: usize = 32 * 1024;
@@ -37,8 +38,55 @@ const CLOSE_BAD: u16 = 4003;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum FromPage {
-    Offer { sdp: String },
+    Offer {
+        sdp: String,
+    },
     Direct,
+    /// Take control, also from another page.
+    Control,
+    /// Control again after a lost connection, unless somebody else has it.
+    Resume,
+    Press {
+        press: PressName,
+    },
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum PressName {
+    Short,
+    Long,
+    Reset,
+}
+
+impl From<PressName> for Press {
+    fn from(p: PressName) -> Self {
+        match p {
+            PressName::Short => Press::Short,
+            PressName::Long => Press::Long,
+            PressName::Reset => Press::Reset,
+        }
+    }
+}
+
+impl From<Press> for PressName {
+    fn from(p: Press) -> Self {
+        match p {
+            Press::Short => PressName::Short,
+            Press::Long => PressName::Long,
+            Press::Reset => PressName::Reset,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Power {
+    /// Whether the computer is on, if that is known.
+    on: Option<bool>,
+    /// The press that goes on now.
+    pressing: Option<PressName>,
+    /// The next press has to wait.
+    waiting: bool,
 }
 
 #[derive(Serialize)]
@@ -57,6 +105,16 @@ enum ToPage {
         only: Option<(u16, u16)>,
         /// There is a signal, but no picture comes.
         missing: bool,
+    },
+    Control {
+        /// This page has control.
+        mine: bool,
+        /// Another page has it.
+        taken: bool,
+        /// Keyboard and mouse work.
+        ready: bool,
+        /// `None`: no power buttons.
+        power: Option<Power>,
     },
 }
 
@@ -78,13 +136,29 @@ fn screen(s: Screen) -> Message {
     })
 }
 
-/// The same layout as between the roles.
+fn desk(d: Desk, page: PageId) -> Message {
+    text(&ToPage::Control {
+        mine: d.controller == Some(page),
+        taken: d.controller.is_some_and(|c| c != page),
+        ready: d.ready,
+        power: d.power.map(|p| Power {
+            on: p.on,
+            pressing: match p.busy {
+                Busy::Pressing(p) => Some(p.into()),
+                _ => None,
+            },
+            waiting: p.busy == Busy::Waiting,
+        }),
+    })
+}
+
+/// Keys and mouse, in the same layout as between the roles. The power buttons have a message of their own.
 fn event(data: &[u8]) -> Option<ToInput> {
     use gluur_core::link::Message;
     let mut fields = gluur_core::wire::Fields(data);
     let event = ToInput::read(&mut fields).ok()?;
     fields.end().ok()?;
-    Some(event)
+    (!matches!(event, ToInput::Press(_))).then_some(event)
 }
 
 /// Which pictures are too old for a page without WebRTC.
@@ -103,7 +177,13 @@ impl Late {
     }
 }
 
-pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSocket) {
+pub async fn run(
+    app: Arc<App>,
+    who: SignedIn,
+    remote: IpAddr,
+    local: SocketAddr,
+    socket: WebSocket,
+) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let page = NEXT.fetch_add(1, Ordering::Relaxed);
     let (mut out, mut incoming) = socket.split();
@@ -112,6 +192,8 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
     let (accepted_in, accepted) = oneshot::channel();
     let join = ToHub::Join {
         page,
+        session: who.id.clone(),
+        remote,
         pictures: pictures_in,
         accepted: accepted_in,
     };
@@ -123,6 +205,8 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
         let mut alive = who.alive.clone();
         let mut signals = app.screen.clone();
         signals.mark_changed();
+        let mut desks = app.desk.clone();
+        desks.mark_changed();
 
         let send = async {
             let mut ping = interval(PING);
@@ -134,6 +218,10 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
                     Ok(()) = signals.changed() => {
                         let s = *signals.borrow_and_update();
                         screen(s)
+                    }
+                    Ok(()) = desks.changed() => {
+                        let d = *desks.borrow_and_update();
+                        desk(d, page)
                     }
                     _ = ping.tick() => Message::Ping(Bytes::new()),
                     Some(p) = pictures.recv() => {
@@ -177,6 +265,12 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
                     },
                     Message::Text(t) => match serde_json::from_str(&t) {
                         Ok(FromPage::Direct) => ToHub::Direct { page },
+                        Ok(FromPage::Control) => ToHub::Control { page, again: false },
+                        Ok(FromPage::Resume) => ToHub::Control { page, again: true },
+                        Ok(FromPage::Press { press }) => ToHub::Press {
+                            page,
+                            press: press.into(),
+                        },
                         Ok(FromPage::Offer { sdp }) => {
                             let (answer_in, answer) = oneshot::channel();
                             let reached = local.ip().to_canonical();
@@ -209,10 +303,17 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
             }
             CLOSE_BAD
         };
+        let both = async {
+            tokio::select! {
+                () = send => CLOSE_BAD,
+                c = receive => c,
+            }
+        };
         code = tokio::select! {
-            () = send => CLOSE_BAD,
-            c = receive => c,
+            // First, so that nothing from a page counts once its session has ended.
+            biased;
             _ = async { while alive.changed().await.is_ok() {} } => CLOSE_SESSION,
+            c = both => c,
         };
         let _ = app.hub.send(ToHub::Leave { page }).await;
     }
@@ -250,11 +351,20 @@ mod tests {
             r#"{"type":"x"}"#,
             r#"{"type":"offer"}"#,
             r#"{"type":"offer","sdp":"","x":1}"#,
+            r#"{"type":"press"}"#,
+            r#"{"type":"press","press":"forever"}"#,
+            r#"{"type":"press","press":"short","seconds":60}"#,
         ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");
         }
         assert_eq!(event(&[3]), Some(ToInput::Release));
-        for bad in [&[][..], &[3, 3], &[2, 0xff, 0, 0, 0, 0, 0], &[1; 9]] {
+        for bad in [
+            &[][..],
+            &[3, 3],
+            &[2, 0xff, 0, 0, 0, 0, 0],
+            &[1; 9],
+            &[4, 1],
+        ] {
             assert_eq!(event(bad), None);
         }
     }

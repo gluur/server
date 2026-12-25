@@ -4,6 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use crate::input::ToInput;
+use crate::power::Button;
 use crate::video::{Picture, Signal};
 
 /// Captures and encodes the screen of the attached computer.
@@ -66,6 +67,16 @@ pub type OpenPacketCrypto = fn(&PacketKeys) -> Option<Box<dyn PacketCrypto>>;
 
 /// The keyboard and mouse that the attached computer sees.
 pub trait InputSink {
-    /// The values were checked already.
+    /// The values were checked already. This must not wait for the computer, which may be off: the same role times the power buttons.
+    /// Presses of the power buttons do not come here.
     fn send(&mut self, event: &ToInput) -> io::Result<()>;
+}
+
+/// The power and reset buttons of the attached computer.
+pub trait PowerButtons {
+    /// Presses a button or lets go of it. To let go of a button that is not down is fine.
+    fn set(&mut self, button: Button, down: bool) -> io::Result<()>;
+
+    /// Whether the computer is on, if the board can tell.
+    fn is_on(&mut self) -> Option<bool>;
 }

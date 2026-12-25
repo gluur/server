@@ -31,6 +31,7 @@ const noticeButton = get("notice-button", HTMLButtonElement);
 const typing = get("typing", HTMLTextAreaElement);
 const keysPanel = get("keys", HTMLElement);
 const settings = get("settings", HTMLDialogElement);
+const powerPanel = get("power", HTMLElement);
 
 /** @param {string} id */
 const value = (id) => get(id, HTMLInputElement).value;
@@ -46,6 +47,7 @@ function show(screen) {
     live.stop();
     if (settings.open) settings.close();
     keysPanel.hidePopover();
+    powerPanel.hidePopover();
     /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button"))?.focus();
   }
 }
@@ -95,7 +97,7 @@ get("retry", HTMLButtonElement).addEventListener("click", start);
 
 // ---- The screen of the computer ----
 
-const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState);
+const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState, showControl);
 const input = new InputSender(stage, (data) => live.send(data), () => live.size(), () => get("keys-open", HTMLElement).focus());
 
 function openLive() {
@@ -109,9 +111,11 @@ function backToScreen() {
   if (!livePage.hidden && !matchMedia("(pointer: coarse)").matches) stage.focus();
 }
 settings.addEventListener("close", backToScreen);
-keysPanel.addEventListener("toggle", (e) => {
-  if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
-});
+for (const panel of [keysPanel, powerPanel]) {
+  panel.addEventListener("toggle", (e) => {
+    if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
+  });
+}
 
 /** @param {import("./live.js").State} state */
 function showState(state) {
@@ -133,6 +137,7 @@ function showState(state) {
     return;
   }
   notice.hidden = state === "live";
+  showControl(live.control);
   noticeText.textContent = texts[state];
   noticeButton.hidden = state !== "full" && state !== "unsupported";
   const how = live.way === "direct" ? ", without WebRTC" : "";
@@ -182,6 +187,70 @@ function resetTyping() {
   typing.value = " ";
 }
 typing.addEventListener("focus", resetTyping);
+
+// ---- Who controls the computer, and its power ----
+
+/** @param {import("./live.js").Control} control */
+function showControl({ mine, taken, ready, power }) {
+  // While there is no connection the other texts say enough.
+  const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
+  const works = mine && ready;
+  if (!mine) input.forget();
+  get("watching", HTMLElement).hidden = works || !connected;
+  get("watching-text", HTMLElement).textContent = mine
+    ? "Keyboard and mouse do not work at the moment. Gluur is starting them again."
+    : taken ? "Another browser controls the computer." : "Nobody controls the computer.";
+  get("take-control", HTMLButtonElement).hidden = mine;
+  for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
+  get("power-open", HTMLButtonElement).hidden = !power;
+  if (!works) keysPanel.hidePopover();
+  if (!works || !power) return powerPanel.hidePopover();
+
+  const busy = power.pressing || power.waiting;
+  const doing = { short: "Pressing the power button\u2026", long: "Holding the power button\u2026", reset: "Pressing the reset button\u2026" };
+  const is = power.on === null ? "Gluur cannot see whether the computer is on." : `The computer is ${power.on ? "on" : "off"}.`;
+  get("power-state", HTMLElement).textContent = power.pressing ? doing[power.pressing]
+    : power.waiting ? `${is} The next press is possible in a moment.` : is;
+  get("power-short-hint", HTMLElement).textContent = power.on === null ? "Turns the computer on, or asks it to shut down."
+    : power.on ? "Asks the computer to shut down." : "Turns the computer on.";
+  for (const id of ["power-short", "power-reset", "power-long", "power-yes"]) get(id, HTMLButtonElement).disabled = Boolean(busy);
+}
+get("take-control", HTMLButtonElement).addEventListener("click", () => {
+  live.takeControl();
+  backToScreen();
+});
+
+/** @type {import("./live.js").Press | undefined} The press that the person still has to confirm. */
+let asked;
+
+/** @param {import("./live.js").Press | undefined} press */
+function askPress(press) {
+  asked = press;
+  get("power-choices", HTMLElement).hidden = Boolean(press);
+  get("power-confirm", HTMLElement).hidden = !press;
+  if (!press) return;
+  const texts = {
+    short: ["The computer may shut down. Press its power button?", "Press power button"],
+    long: ["This cuts the power, and unsaved work is lost. Hold the power button?", "Hold power button"],
+    reset: ["The computer restarts at once, and unsaved work is lost. Press the reset button?", "Press reset button"],
+  };
+  get("power-question", HTMLElement).textContent = texts[press][0];
+  get("power-yes", HTMLButtonElement).textContent = texts[press][1];
+  get("power-no", HTMLButtonElement).focus();
+}
+get("power-short", HTMLButtonElement).addEventListener("click", () => {
+  // To turn it on does no harm.
+  if (live.control.power?.on === false) live.press("short");
+  else askPress("short");
+});
+get("power-long", HTMLButtonElement).addEventListener("click", () => askPress("long"));
+get("power-reset", HTMLButtonElement).addEventListener("click", () => askPress("reset"));
+get("power-no", HTMLButtonElement).addEventListener("click", () => askPress(undefined));
+get("power-yes", HTMLButtonElement).addEventListener("click", () => {
+  if (asked) live.press(asked);
+  askPress(undefined);
+});
+powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
 
 // ---- Special keys ----
 
