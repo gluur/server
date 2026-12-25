@@ -32,7 +32,39 @@ packets that were lost when they were first sent, and breaks in the video. Losse
     card:  sh card-live.sh 90 30
     PC:    ./gluur-watch <address>:8443 <setup code> 30 10
 
-Both pass with the simulated board on the build machine. Not yet run on a card.
+Result on the PCIe card (2026-12-25), one network hop away, still text screen at about 500 kbit/s: passed.
+
+| | 30/s wanted | 60/s wanted |
+|---|---|---|
+| One viewer | 30.1/s, longest gap 110 ms | 60.2/s, longest gap 111 ms |
+| Without WebRTC | 30.0/s, longest 71 ms | 60.1/s, longest 76 ms |
+| Three viewers, each | 30.3/s, longest 198 to 222 ms | 60.6/s, longest 177 to 201 ms |
+| Lost packets | 0 | 0 |
+| Web role | 1 to 4%, three viewers up to 14% | 3 to 8%, three viewers up to 18% |
+| Video role | 3% | 3 to 4% |
+
+The card uses about 13% without viewers.
+
+The long gaps fit complete pictures, which come every two seconds: about 114 kB, so 100 packets, which take about 0.3 ms each (see
+below). Three viewers are served one after the other, so the last one waits three times as long. `gluur-watch` now writes which picture
+came after the longest gap, to check this.
+
+## Third card test: load, crypto engine, grouped sending
+
+Video packets now stay as they are until just before they are sent. Then up to 16 are protected at once, by the crypto engine
+(`/dev/nk-srtp`) or in software, and packets of the same size go to the kernel with one call (UDP GSO). If the engine is missing or
+fails, software takes over for that viewer. If the kernel cannot group, packets go one by one.
+
+A packet can never leave unprotected: every packet that comes out of the WebRTC library brings either proof of protection or a note
+with what is missing, and a viewer where these do not match is closed. When the engine reports that it did only some packets, the
+others are thrown away and not repaired, because encrypting twice with the same counter gives the plain text back.
+
+`card-live.sh load` starts the server nine times: 5, 10 and 20 Mbit/s, each without both, with the engine, and with the engine and
+groups. Each picture is a complete one, so a still screen needs the whole bit rate. `gluur-watch ... load 9` watches with one viewer and
+then with three.
+
+    card:  sh card-live.sh load
+    PC:    ./gluur-watch <address>:8443 <setup code> 30 8 load 9
 
 ## What each role needs
 

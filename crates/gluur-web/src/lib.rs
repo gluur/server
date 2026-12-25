@@ -9,6 +9,7 @@ mod files;
 mod http;
 mod hub;
 mod live;
+mod send;
 
 use std::io;
 use std::net::SocketAddr;
@@ -17,6 +18,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gluur_core::board::OpenPacketCrypto;
 use gluur_core::handoff::{self, FromWeb, ToRole};
 use gluur_core::video::Signal;
 use tokio::io::Interest;
@@ -34,6 +36,10 @@ pub struct Config {
     pub state: PathBuf,
     /// The link to the process that started us.
     pub control: OwnedFd,
+    /// Protects video packets, if the board has something for that.
+    pub crypto: Option<OpenPacketCrypto>,
+    /// Hand several video packets to the kernel at once, if it can do that.
+    pub groups: bool,
 }
 
 struct App {
@@ -97,7 +103,7 @@ async fn web(config: Config) -> io::Result<()> {
 
     let (to_hub, commands) = mpsc::channel(256);
     let (signal_in, signal) = watch::channel(Signal::None);
-    tokio::spawn(Hub::new(commands, udp, signal_in)?.run());
+    tokio::spawn(Hub::new(commands, udp, signal_in, config.crypto, config.groups)?.run());
     let app = Arc::new(App {
         auth,
         hub: to_hub.clone(),

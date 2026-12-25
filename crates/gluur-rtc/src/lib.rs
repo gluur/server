@@ -6,4 +6,4 @@
 pub mod crypto;
 mod viewer;
 
-pub use viewer::{Error, Viewer};
+pub use viewer::{Error, Protected, Viewer};

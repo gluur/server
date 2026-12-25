@@ -6,7 +6,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::crypto;
+use crate::crypto::{self, Open};
+use gluur_core::board::{OpenPacketCrypto, PACKETS, PacketCrypto, PacketKeys, PlainPacket};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{MediaTime, Mid, Pt};
@@ -39,6 +40,34 @@ struct Packet {
     queued: Instant,
     to: SocketAddr,
     data: Vec<u8>,
+    /// It is not protected yet, and this is needed for that.
+    open: Option<Open>,
+}
+
+impl Packet {
+    fn plain<'a>(data: &'a mut [u8], o: &Open) -> PlainPacket<'a> {
+        PlainPacket {
+            data,
+            header: o.header,
+            rollover: o.rollover,
+            counter: o.counter,
+        }
+    }
+}
+
+/// What protects the packets.
+enum Protection {
+    /// To be tried with the first packet, because only that brings the keys.
+    New(Option<OpenPacketCrypto>),
+    Chip(PacketKeys, Box<dyn PacketCrypto>),
+    Software,
+}
+
+/// How many packets were protected, and by what.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Protected {
+    pub chip: u64,
+    pub software: u64,
 }
 
 /// One WebRTC connection that sends the screen.
@@ -57,11 +86,19 @@ pub struct Viewer {
     queue: VecDeque<Packet>,
     /// Packets that were thrown away because they waited too long.
     dropped: u64,
+    protection: Protection,
+    protected: Protected,
 }
 
 impl Viewer {
     /// Answers the offer of a browser. `local` is the address at which the browser can reach our UDP socket.
-    pub fn new(offer: &str, local: SocketAddr, now: Instant) -> Result<(Viewer, String), Error> {
+    /// `chip` protects the packets if it can be used.
+    pub fn new(
+        offer: &str,
+        local: SocketAddr,
+        chip: Option<OpenPacketCrypto>,
+        now: Instant,
+    ) -> Result<(Viewer, String), Error> {
         let offer = SdpOffer::from_sdp_string(offer).map_err(error)?;
         // "Lite" means that we only answer connection checks. The browser starts them, and we never send packets to
         // addresses that an offer happens to name.
@@ -71,7 +108,7 @@ impl Viewer {
             .enable_h264(true)
             .set_extension(5, Extension::PlayoutDelay)
             .set_stats_interval(None)
-            .set_crypto_provider(Arc::new(crypto::software_provider()))
+            .set_crypto_provider(Arc::new(crypto::deferred_provider()))
             .build(now);
         rtc.add_local_candidate(Candidate::host(local, "udp").map_err(error)?);
         let answer = rtc.sdp_api().accept_offer(offer).map_err(error)?;
@@ -91,6 +128,8 @@ impl Viewer {
             next: now,
             queue: VecDeque::new(),
             dropped: 0,
+            protection: Protection::New(chip),
+            protected: Protected::default(),
         };
         viewer.drain(now);
         Ok((viewer, answer))
@@ -155,14 +194,79 @@ impl Viewer {
         std::mem::take(&mut self.asked)
     }
 
-    /// The packet to send next.
-    pub fn packet(&self) -> Option<(&[u8], SocketAddr)> {
-        self.queue.front().map(|p| (&p.data[..], p.to))
+    /// The next packets, at most `most`. They go to the same address and have the same size, only the last one may be shorter, so that
+    /// the kernel can take them all at once. Empty if there is nothing to send.
+    pub fn packets(&mut self, most: usize) -> (Vec<&[u8]>, SocketAddr) {
+        while self.queue.front().is_some_and(|p| p.open.is_some()) {
+            self.protect();
+        }
+        let Some(first) = self.queue.front() else {
+            return (Vec::new(), self.local);
+        };
+        let (to, size) = (first.to, first.data.len());
+        let mut run: Vec<&[u8]> = Vec::new();
+        for p in self.queue.iter().take(most) {
+            let shorter = run.last().is_some_and(|l| l.len() < size);
+            if p.open.is_some() || p.to != to || p.data.len() > size || shorter {
+                break;
+            }
+            run.push(&p.data);
+        }
+        (run, to)
     }
 
-    /// Call after the packet from [`Viewer::packet`] was sent.
-    pub fn sent(&mut self) {
-        self.queue.pop_front();
+    /// Call after this many packets from [`Viewer::packets`] were sent.
+    pub fn sent(&mut self, count: usize) {
+        self.queue.drain(..count.min(self.queue.len()));
+    }
+
+    pub fn protected(&self) -> Protected {
+        self.protected
+    }
+
+    /// Protects or removes at least the first packet, which must be open.
+    fn protect(&mut self) {
+        let Some(first) = self.queue.front().and_then(|p| p.open.as_ref()) else {
+            return;
+        };
+        if let Protection::New(chip) = self.protection {
+            self.protection = match chip.and_then(|open| open(&first.keys)) {
+                Some(c) => Protection::Chip(first.keys.clone(), c),
+                None => Protection::Software,
+            };
+        }
+        let mut batch = Vec::new();
+        if let Protection::Chip(keys, chip) = &mut self.protection {
+            for p in self.queue.iter_mut().take(PACKETS) {
+                match &p.open {
+                    Some(o) if o.keys == *keys && chip.takes(o.header, o.length) => {
+                        batch.push(Packet::plain(&mut p.data, o));
+                    }
+                    _ => break,
+                }
+            }
+            let count = batch.len();
+            if count > 0 {
+                let done = chip.protect(&mut batch).min(count);
+                for p in self.queue.iter_mut().take(done) {
+                    p.open = None;
+                }
+                self.protected.chip += done as u64;
+                if done < count {
+                    // Nobody knows what is in the others now. To protect them again could even undo the encryption, so they are lost.
+                    // The browser asks for them, and then they are made again.
+                    self.queue.drain(done..count);
+                    self.protection = Protection::Software;
+                }
+                return;
+            }
+        }
+        for p in self.queue.iter_mut().take(PACKETS) {
+            if let Some(o) = p.open.take() {
+                crypto::protect(&o.keys, &mut Packet::plain(&mut p.data, &o));
+                self.protected.software += 1;
+            }
+        }
     }
 
     pub fn is_connected(&self) -> bool {
@@ -192,11 +296,21 @@ impl Viewer {
                     self.next = t;
                     return;
                 }
-                Ok(Output::Transmit(t)) => self.queue.push_back(Packet {
-                    queued: now,
-                    to: t.destination,
-                    data: t.contents.into(),
-                }),
+                Ok(Output::Transmit(t)) => {
+                    let data: Vec<u8> = t.contents.into();
+                    let Ok(open) = crypto::take_open(data.len()) else {
+                        self.gone = true;
+                        self.queue.clear();
+                        self.next = now + QUEUE;
+                        return;
+                    };
+                    self.queue.push_back(Packet {
+                        queued: now,
+                        to: t.destination,
+                        data,
+                        open,
+                    });
+                }
                 Ok(Output::Event(e)) => self.event(&e),
                 Err(_) => {
                     self.gone = true;
@@ -247,6 +361,8 @@ mod tests {
         rtc: Rtc,
         got: Vec<Vec<u8>>,
         out: Vec<Vec<u8>>,
+        /// The most packets that came at once.
+        largest: usize,
     }
 
     impl Browser {
@@ -263,6 +379,10 @@ mod tests {
     }
 
     fn connect(now: &mut Instant) -> (Viewer, Browser) {
+        connect_with(None, now)
+    }
+
+    fn connect_with(chip: Option<OpenPacketCrypto>, now: &mut Instant) -> (Viewer, Browser) {
         let mut rtc = Rtc::builder()
             .set_crypto_provider(Arc::new(crypto::software_provider()))
             .build(*now);
@@ -271,7 +391,7 @@ mod tests {
         change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
         let (offer, pending) = change.apply().unwrap();
         let (viewer, answer) =
-            Viewer::new(&offer.to_sdp_string(), SERVER.parse().unwrap(), *now).unwrap();
+            Viewer::new(&offer.to_sdp_string(), SERVER.parse().unwrap(), chip, *now).unwrap();
         rtc.sdp_api()
             .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
             .unwrap();
@@ -279,6 +399,7 @@ mod tests {
             rtc,
             got: Vec::new(),
             out: Vec::new(),
+            largest: 0,
         };
         browser.drain();
         let mut viewer = viewer;
@@ -293,12 +414,21 @@ mod tests {
 
     fn step(viewer: &mut Viewer, browser: &mut Browser, now: &mut Instant) {
         *now += Duration::from_millis(5);
-        while let Some((data, to)) = viewer.packet() {
+        loop {
+            let (packets, to) = viewer.packets(16);
+            let (count, size) = (packets.len(), packets.first().map_or(0, |p| p.len()));
+            if count == 0 {
+                break;
+            }
             assert_eq!(to, BROWSER.parse().unwrap());
-            let r = Receive::new(Protocol::Udp, SERVER.parse().unwrap(), to, data).unwrap();
-            browser.rtc.handle_input(Input::Receive(*now, r)).unwrap();
-            browser.drain();
-            viewer.sent();
+            for (i, data) in packets.into_iter().enumerate() {
+                assert!(data.len() == size || (i == count - 1 && data.len() < size));
+                let r = Receive::new(Protocol::Udp, SERVER.parse().unwrap(), to, data).unwrap();
+                browser.rtc.handle_input(Input::Receive(*now, r)).unwrap();
+                browser.drain();
+            }
+            browser.largest = browser.largest.max(count);
+            viewer.sent(count);
         }
         browser.rtc.handle_input(Input::Timeout(*now)).unwrap();
         browser.drain();
@@ -316,17 +446,59 @@ mod tests {
         v.into()
     }
 
+    /// A chip made of software. It fails after a number of packets, and spoils the packet at which that happens.
+    struct Chip(PacketKeys, usize);
+
+    impl PacketCrypto for Chip {
+        fn takes(&self, header: usize, length: usize) -> bool {
+            header.is_multiple_of(4) && length <= 1500
+        }
+        fn protect(&mut self, packets: &mut [PlainPacket<'_>]) -> usize {
+            assert!((1..=PACKETS).contains(&packets.len()));
+            for (i, p) in packets.iter_mut().enumerate() {
+                crypto::protect(&self.0, p);
+                if self.1 == 0 {
+                    return i;
+                }
+                self.1 -= 1;
+            }
+            packets.len()
+        }
+    }
+
     #[test]
-    fn pictures_arrive_unchanged() {
+    fn pictures_arrive_unchanged_in_software() {
+        let p = pictures_arrive(None);
+        assert!(p.chip == 0 && p.software > 40, "{p:?}");
+        assert_eq!(
+            pictures_arrive(Some(|_| None)),
+            p,
+            "a chip that is not there"
+        );
+    }
+
+    #[test]
+    fn pictures_arrive_unchanged_with_a_chip() {
+        let p = pictures_arrive(Some(|k| Some(Box::new(Chip(k.clone(), usize::MAX)))));
+        assert!(p.software == 0 && p.chip > 40, "{p:?}");
+    }
+
+    #[test]
+    fn pictures_arrive_unchanged_when_the_chip_fails() {
+        let p = pictures_arrive(Some(|k| Some(Box::new(Chip(k.clone(), 13)))));
+        assert!(p.chip == 13 && p.software > 20, "{p:?}");
+    }
+
+    fn pictures_arrive(chip: Option<OpenPacketCrypto>) -> Protected {
         let mut now = Instant::now();
-        let (mut viewer, mut browser) = connect(&mut now);
+        let (mut viewer, mut browser) = connect_with(chip, &mut now);
         assert!(
             viewer.take_request(),
             "a new viewer needs a complete picture"
         );
         // Incomplete pictures are useless before the first complete one.
         viewer.send(&picture(9, 100), false, 0, now);
-        assert!(viewer.packet().is_none_or(|p| p.0.len() < 100));
+        assert!(viewer.packets(1).0.first().is_none_or(|p| p.len() < 100));
         let sent: Vec<_> = (0..10).map(|n| picture(n, 5000)).collect();
         for (n, p) in sent.iter().enumerate() {
             viewer.send(p, n == 0, n as u64 * 33_333, now);
@@ -341,6 +513,8 @@ mod tests {
         for (a, b) in browser.got.iter().zip(&sent) {
             assert_eq!(a[..], b[..]);
         }
+        assert!(browser.largest >= 4, "packets of a picture go together");
+        viewer.protected()
     }
 
     #[test]
@@ -371,7 +545,7 @@ mod tests {
             "\0\0",
             "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n",
         ] {
-            assert!(Viewer::new(offer, local, now).is_err(), "{offer:?}");
+            assert!(Viewer::new(offer, local, None, now).is_err(), "{offer:?}");
         }
         let mut now = now;
         let (mut viewer, _) = connect(&mut now);

@@ -11,6 +11,7 @@ publish.workspace = true
 aes.workspace = true
 ctr.workspace = true
 dimpl.workspace = true
+gluur-core.workspace = true
 hmac.workspace = true
 rcgen.workspace = true
 sha1.workspace = true

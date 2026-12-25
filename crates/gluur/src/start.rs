@@ -21,12 +21,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 pub fn spawn(name: &str, options: &Options) -> io::Result<(Child, OwnedFd)> {
     let (ours, theirs) = handoff::pair()?;
     let child = Command::new(std::env::current_exe()?)
-        .args(["role", name, "--board", &options.board])
-        .args(["--listen", &options.listen.to_string()])
-        .args(["--fps", &options.fps.to_string()])
-        .args(["--kbps", &options.kbps.to_string()])
-        .arg("--state")
-        .arg(&options.state)
+        .args(["role", name])
+        .args(&options.given)
         .env_clear()
         .stdin(Stdio::from(theirs))
         .spawn()?;

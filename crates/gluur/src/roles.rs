@@ -22,6 +22,9 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             listen: options.listen,
             state: options.state.join("web"),
             control,
+            crypto: (options.engine && options.board != "sim")
+                .then_some(board_sg2002::packet_crypto),
+            groups: options.groups,
         }),
         "video" => video(&control, &mut *video_source(options)?),
         "input" => input(&control, &mut *input_sink(options)?),
@@ -31,14 +34,16 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
 
 fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
     let Some(receiver) = board_sg2002::board(&options.board) else {
-        return Ok(Box::new(board_sim::video(&options.state.join("sim"))?));
+        return Ok(Box::new(board_sim::video(
+            &options.state.join("sim"),
+            options.complete_every,
+        )?));
     };
     Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
         receiver,
         fps: options.fps,
         kbps: options.kbps,
-        // Every two seconds, so that a stream recovers even if nobody asks.
-        group: 2 * options.fps,
+        group: options.complete_every,
     })?))
 }
 

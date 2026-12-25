@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::ToInput;
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
@@ -17,6 +18,8 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
+
+use crate::send;
 
 /// Pages that can be open at the same time.
 const PAGES_MAX: usize = 8;
@@ -120,6 +123,11 @@ pub struct Hub {
     blocked: bool,
     want_complete: bool,
     last_request: Option<Instant>,
+    crypto: Option<OpenPacketCrypto>,
+    /// Packets for one call at most.
+    group: usize,
+    /// Pages that watch.
+    watching: usize,
 }
 
 enum Happened {
@@ -135,6 +143,8 @@ impl Hub {
         commands: mpsc::Receiver<ToHub>,
         udp: UdpSocket,
         signal: watch::Sender<Signal>,
+        crypto: Option<OpenPacketCrypto>,
+        groups: bool,
     ) -> io::Result<Self> {
         let local = udp.local_addr()?;
         Ok(Hub {
@@ -149,6 +159,9 @@ impl Hub {
             blocked: false,
             want_complete: false,
             last_request: None,
+            crypto,
+            group: if groups { PACKETS } else { 1 },
+            watching: 0,
         })
     }
 
@@ -228,8 +241,13 @@ impl Hub {
                 let _ = accepted.send(ok);
             }
             ToHub::Leave { page } => {
-                if self.pages.remove(&page).is_some_and(|p| p.held.is_some()) {
-                    self.release();
+                if let Some(p) = self.pages.remove(&page) {
+                    if let Some(v) = &p.viewer {
+                        ended(v);
+                    }
+                    if p.held.is_some() {
+                        self.release();
+                    }
                 }
             }
             ToHub::Offer {
@@ -240,7 +258,7 @@ impl Hub {
             } => {
                 let result = self.pages.get_mut(&page).and_then(|p| {
                     let local = SocketAddr::new(reached, self.port);
-                    let (viewer, sdp) = Viewer::new(&sdp, local, now).ok()?;
+                    let (viewer, sdp) = Viewer::new(&sdp, local, self.crypto, now).ok()?;
                     p.viewer = Some(viewer);
                     p.direct = false;
                     Some(sdp)
@@ -365,6 +383,7 @@ impl Hub {
                 }
                 self.want_complete |= v.take_request();
                 if v.is_gone() {
+                    ended(v);
                     p.viewer = None;
                 }
             }
@@ -381,7 +400,12 @@ impl Hub {
     }
 
     fn control_video(&mut self, now: Instant) {
-        let watched = self.pages.values().any(Page::watches);
+        let watching = self.pages.values().filter(|p| p.watches()).count();
+        if watching != self.watching {
+            self.watching = watching;
+            crate::log(&format!("{watching} watching"));
+        }
+        let watched = watching > 0;
         let Some(v) = &mut self.video else { return };
         let mut ok = true;
         if watched != v.started {
@@ -410,22 +434,52 @@ impl Hub {
             return;
         }
         for v in self.pages.values_mut().filter_map(|p| p.viewer.as_mut()) {
-            while let Some((data, to)) = v.packet() {
+            loop {
+                let (packets, to) = v.packets(self.group);
+                let count = packets.len();
                 let to = match to.ip() {
                     IpAddr::V4(ip) if self.v6 => {
                         SocketAddr::new(ip.to_ipv6_mapped().into(), to.port())
                     }
                     _ => to,
                 };
-                match self.udp.try_send_to(data, to) {
+                let result = match packets[..] {
+                    [] => break,
+                    [one] => self.udp.try_send_to(one, to).map(|_| ()),
+                    _ => send::group(&self.udp, &packets, to),
+                };
+                match result {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         self.blocked = true;
                         return;
                     }
+                    Err(e) if count > 1 && cannot_group(&e) => {
+                        crate::log(&format!("packets go one by one, the kernel says: {e}"));
+                        self.group = 1;
+                    }
                     // Sent, or it cannot be sent at all.
-                    _ => v.sent(),
+                    _ => v.sent(count),
                 }
             }
         }
     }
+}
+
+/// The kernel or the network card cannot do it, whatever the address is.
+fn cannot_group(e: &io::Error) -> bool {
+    use rustix::io::Errno;
+    let e = Errno::from_io_error(e);
+    [Errno::INVAL, Errno::IO, Errno::OPNOTSUPP, Errno::NOPROTOOPT]
+        .into_iter()
+        .any(|known| e == Some(known))
+}
+
+fn ended(v: &Viewer) {
+    let p = v.protected();
+    crate::log(&format!(
+        "a viewer ended; packets protected by the chip: {}, in software: {}, thrown away: {}",
+        p.chip,
+        p.software,
+        v.dropped()
+    ));
 }

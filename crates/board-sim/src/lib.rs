@@ -23,9 +23,9 @@ pub fn record_file(state: &Path) -> PathBuf {
     state.join("sim-input.log")
 }
 
-/// Opens the simulated video input.
-pub fn video(state: &Path) -> io::Result<SimVideo> {
-    SimVideo::new(&screen_socket(state))
+/// Opens the simulated video input. A complete picture comes at least every `every` pictures.
+pub fn video(state: &Path, every: u32) -> io::Result<SimVideo> {
+    SimVideo::new(&screen_socket(state), every)
 }
 
 /// Opens the simulated keyboard and mouse.

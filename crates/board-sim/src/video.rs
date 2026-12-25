@@ -22,10 +22,13 @@ pub struct SimVideo {
     screen: Screen,
     encoder: H264Encoder,
     input: UnixDatagram,
+    /// Pictures from one complete picture to the next, and since the last one.
+    every: u32,
+    since: u32,
 }
 
 impl SimVideo {
-    pub(crate) fn new(socket: &Path) -> io::Result<Self> {
+    pub(crate) fn new(socket: &Path, every: u32) -> io::Result<Self> {
         match std::fs::remove_file(socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -38,6 +41,8 @@ impl SimVideo {
             screen: Screen::new(),
             encoder: H264Encoder::new(WIDTH, HEIGHT, u32::from(FPS)),
             input,
+            every,
+            since: 0,
         })
     }
 }
@@ -71,7 +76,12 @@ impl VideoSource for SimVideo {
             }
         }
         let time = self.start.elapsed();
+        self.since += 1;
+        let complete = complete || self.since >= self.every;
         let (data, complete) = self.encoder.encode(self.screen.draw(time), complete);
+        if complete {
+            self.since = 0;
+        }
         Ok(Some(Picture {
             complete,
             time: time.as_micros() as u64,

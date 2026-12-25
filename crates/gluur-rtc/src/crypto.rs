@@ -3,9 +3,14 @@
 //! Only one SRTP profile is offered, AES-128 in counter mode with HMAC-SHA1-80. Every WebRTC browser must support it
 //! (RFC 8827), it is the only one the SG2002 crypto engine can do, and it is faster in software than AES-GCM on chips without
 //! instructions for it.
+//!
+//! [`deferred_provider`] leaves outgoing video packets as they are and notes what is needed to protect them. The viewer protects them
+//! just before they are sent, several at a time, so that a crypto engine can do it.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use aes::Aes128;
@@ -13,6 +18,7 @@ use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use ctr::CtrCore;
 use ctr::cipher::{InnerIvInit, StreamCipher, StreamCipherCoreWrapper};
 use ctr::flavors::Ctr128BE;
+use gluur_core::board::{PacketKeys, PlainPacket};
 use hmac::{Hmac, Mac};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -37,6 +43,199 @@ pub fn software_provider() -> CryptoProvider {
         sha1_provider: &Hashes,
         sha256_provider: &Hashes,
         dtls_provider: &Dtls,
+    }
+}
+
+/// Like [`software_provider`], but the caller must take [`take_open`] after every packet that comes out, and protect it.
+pub fn deferred_provider() -> CryptoProvider {
+    CryptoProvider {
+        srtp_provider: &DeferredSrtp,
+        sha1_hmac_provider: &DeferredHashes,
+        ..software_provider()
+    }
+}
+
+/// What is needed to protect a packet.
+pub struct Open {
+    pub keys: PacketKeys,
+    pub header: usize,
+    pub rollover: u32,
+    pub counter: [u8; 16],
+    /// Without the tag.
+    pub length: usize,
+}
+
+/// An encryption that was asked for and whose tag was not asked for yet.
+struct Begun {
+    cipher: [u8; 16],
+    counter: [u8; 16],
+    length: usize,
+    /// It was left out.
+    deferred: bool,
+    /// Belongs to the cipher.
+    video: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Notes {
+    begun: Option<Begun>,
+    open: Vec<Open>,
+    /// Something was left out that we cannot repair.
+    broken: bool,
+}
+
+thread_local! {
+    static NOTES: RefCell<Notes> = RefCell::default();
+}
+
+/// Something was not protected, and it is unknown how to do that. Nothing may be sent.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Broken;
+
+/// What has to be done for the packet that just came out, if it is not protected yet.
+pub fn take_open(length: usize) -> Result<Option<Open>, Broken> {
+    let mut notes = NOTES.take();
+    if notes.broken || notes.begun.is_some_and(|b| b.deferred) || notes.open.len() > 1 {
+        return Err(Broken);
+    }
+    let open = notes.open.pop();
+    if open
+        .as_ref()
+        .is_some_and(|o| o.length + PlainPacket::TAG != length)
+    {
+        return Err(Broken);
+    }
+    Ok(open)
+}
+
+/// Protects a packet in software.
+pub fn protect(keys: &PacketKeys, p: &mut PlainPacket<'_>) {
+    let end = p.data.len() - PlainPacket::TAG;
+    let (data, tag) = p.data.split_at_mut(end);
+    let core =
+        CtrCore::<_, Ctr128BE>::inner_iv_init(Aes128::new(&keys.cipher.into()), &p.counter.into());
+    StreamCipherCoreWrapper::from_core(core).apply_keystream(&mut data[p.header..]);
+    let sum = Hashes.sha1_hmac(&keys.auth, &[data, &p.rollover.to_be_bytes()]);
+    tag.copy_from_slice(&sum[..PlainPacket::TAG]);
+}
+
+#[derive(Debug)]
+struct DeferredSrtp;
+
+impl SrtpProvider for DeferredSrtp {
+    fn aes_128_cm_sha1_80(&self) -> &'static dyn SupportedAes128CmSha1_80 {
+        &DeferredSrtp
+    }
+    fn aead_aes_128_gcm(&self) -> &'static dyn SupportedAeadAes128Gcm {
+        &NoGcm
+    }
+    fn aead_aes_256_gcm(&self) -> &'static dyn SupportedAeadAes256Gcm {
+        &NoGcm
+    }
+    fn srtp_aes_128_ecb_round(&self, key: &[u8], input: &[u8], output: &mut [u8]) {
+        Srtp.srtp_aes_128_ecb_round(key, input, output);
+    }
+    fn srtp_aes_256_ecb_round(&self, key: &[u8], input: &[u8], output: &mut [u8]) {
+        Srtp.srtp_aes_256_ecb_round(key, input, output);
+    }
+}
+
+impl SupportedAes128CmSha1_80 for DeferredSrtp {
+    fn create_cipher(&self, key: [u8; 16], encrypt: bool) -> Box<dyn Aes128CmSha1_80Cipher> {
+        if !encrypt {
+            return Srtp.create_cipher(key, encrypt);
+        }
+        Box::new(DeferredCtr {
+            key,
+            cipher: Ctr(Aes128::new(&key.into())),
+            video: Arc::default(),
+        })
+    }
+}
+
+/// One cipher is for video and one for control messages, and nothing tells it which one it is. So the first packet is always
+/// encrypted here, and its header, which comes with the request for the tag, tells what the cipher is for.
+struct DeferredCtr {
+    key: [u8; 16],
+    cipher: Ctr,
+    video: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for DeferredCtr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeferredCtr")
+    }
+}
+
+impl Aes128CmSha1_80Cipher for DeferredCtr {
+    fn encrypt(
+        &mut self,
+        iv: &[u8; 16],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        let deferred = self.video.load(Ordering::Relaxed);
+        NOTES.with_borrow_mut(|n| {
+            let before = n.begun.replace(Begun {
+                cipher: self.key,
+                counter: *iv,
+                length: input.len(),
+                deferred,
+                video: self.video.clone(),
+            });
+            n.broken |= before.is_some_and(|b| b.deferred);
+        });
+        if deferred {
+            output[..input.len()].copy_from_slice(input);
+            return Ok(());
+        }
+        self.cipher.encrypt(iv, input, output)
+    }
+    fn decrypt(
+        &mut self,
+        iv: &[u8; 16],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        self.cipher.decrypt(iv, input, output)
+    }
+}
+
+#[derive(Debug)]
+struct DeferredHashes;
+
+impl Sha1HmacProvider for DeferredHashes {
+    fn sha1_hmac(&self, key: &[u8], payloads: &[&[u8]]) -> [u8; 20] {
+        let Some(begun) = NOTES.with_borrow_mut(|n| n.begun.take()) else {
+            return Hashes.sha1_hmac(key, payloads);
+        };
+        // For video: the packet, and how often the sequence number started again.
+        let video = match payloads {
+            [packet, rollover] if packet.len() >= 12 + begun.length => {
+                let is_video = packet[0] >> 6 == 2 && !(64..96).contains(&(packet[1] & 0x7f));
+                let rollover = <[u8; 4]>::try_from(*rollover).ok();
+                rollover.filter(|_| is_video).map(|r| (packet.len(), r))
+            }
+            _ => None,
+        };
+        if !begun.deferred {
+            begun.video.store(video.is_some(), Ordering::Relaxed);
+            return Hashes.sha1_hmac(key, payloads);
+        }
+        NOTES.with_borrow_mut(|n| match (video, key.try_into()) {
+            (Some((length, rollover)), Ok(auth)) => n.open.push(Open {
+                keys: PacketKeys {
+                    cipher: begun.cipher,
+                    auth,
+                },
+                header: length - begun.length,
+                rollover: u32::from_be_bytes(rollover),
+                counter: begun.counter,
+                length,
+            }),
+            _ => n.broken = true,
+        });
+        [0; 20]
     }
 }
 

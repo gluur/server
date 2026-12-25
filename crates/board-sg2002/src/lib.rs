@@ -6,11 +6,14 @@ mod counters;
 #[allow(unsafe_code)]
 mod kernel;
 mod layout;
+#[allow(unsafe_code)]
+mod srtp;
 mod video;
 
 use std::io;
 
 pub use layout::Receiver;
+pub use srtp::open as packet_crypto;
 pub use video::Video;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

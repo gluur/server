@@ -2,15 +2,20 @@
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
+use tokio::net::TcpStream;
 use gluur_client::{Client, Pictures, direct, text, watch};
 
 const HELP: &str = "\
 Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
+       gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs>
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
+
+With `load` the server is started <runs> times with different settings. Each time one viewer watches and then three, and nothing is
+wrong as long as pictures arrive.
 ";
 
 struct Report {
@@ -69,6 +74,96 @@ impl Report {
     }
 }
 
+/// Sets up the server, or logs in when an earlier run did that.
+async fn enter(address: SocketAddr, code: &str, password: &str) -> Option<Client> {
+    let mut c = Client {
+        address,
+        cookie: None,
+    };
+    let (mut status, _) = c.setup(code, password).await;
+    if !status.is_success() {
+        (status, _) = c.login(password).await;
+    }
+    status.is_success().then_some(c)
+}
+
+/// Whether the server is there, or not there, before the time is over.
+async fn becomes(address: SocketAddr, there: bool, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        let c = tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(address)).await;
+        if matches!(c, Ok(Ok(_))) == there {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
+async fn viewers(c: &Client, count: usize, time: Duration) -> Vec<Pictures> {
+    join_all((0..count).map(|_| async {
+        let mut page = c.page().await;
+        watch(&mut page, usize::MAX, time).await
+    }))
+    .await
+}
+
+async fn load(address: SocketAddr, code: &str, expected: f64, time: Duration, runs: usize) -> u32 {
+    let mut r = Report {
+        failed: 0,
+        expected,
+    };
+    let password = password();
+    for run in 1..=runs {
+        if !becomes(address, true, Duration::from_secs(60)).await {
+            r.check(false, &format!("run {run}: the server did not start"));
+            break;
+        }
+        // The first connections of a server take longer; that is not what is measured here.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(c) = enter(address, code, &password).await else {
+            r.check(false, &format!("run {run}: no login"));
+            break;
+        };
+        for count in [1, 3] {
+            for p in viewers(&c, count, time).await {
+                let seconds = time.as_secs_f64();
+                let bytes: usize = p.sizes.iter().sum();
+                let gaps = p.gaps();
+                let ms = |part: usize| {
+                    let i = gaps.len().saturating_sub(1) * part / 100;
+                    gaps.get(i).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+                };
+                let text = format!(
+                    "run {run}, {count} at once: {:.1} pictures/s, {:.0} kbit/s, {:.0} packets/s, {} lost, {} breaks, gap 99% {:.0} ms, longest {:.0} ms",
+                    p.rate(),
+                    bytes as f64 / 125.0 / seconds,
+                    p.packets as f64 / seconds,
+                    p.lost,
+                    p.breaks,
+                    ms(99),
+                    ms(100)
+                );
+                r.check(p.at.len() > 1, &text);
+            }
+            // So that the board can tell the two apart.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        if !becomes(address, false, Duration::from_secs(120)).await {
+            r.check(false, &format!("run {run}: the server did not end"));
+            break;
+        }
+    }
+    r.failed
+}
+
+/// Nobody needs it again. The keys of a hash map are random.
+fn password() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let part = || RandomState::new().hash_one(1);
+    format!("pw{:016x}{:016x}", part(), part())
+}
+
 async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> u32 {
     let mut r = Report {
         failed: 0,
@@ -82,14 +177,7 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
         address,
         cookie: None,
     };
-    let mut password = String::from("pw");
-    // Nobody needs it again. The keys of a hash map are random.
-    use std::hash::{BuildHasher, RandomState};
-    password += &format!(
-        "{:016x}{:016x}",
-        RandomState::new().hash_one(1),
-        RandomState::new().hash_one(2)
-    );
+    let password = password();
     let (status, _) = c.setup(code, &password).await;
     r.check(
         status.is_success(),
@@ -114,11 +202,8 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
     r.pictures("direct", &p, 0.9);
     drop(page);
 
-    let all = join_all((0..3).map(|_| async {
-        let mut page = c.page().await;
-        watch(&mut page, usize::MAX, time).await
-    }));
-    for (i, p) in all.await.iter().enumerate() {
+    let all = viewers(&c, 3, time).await;
+    for (i, p) in all.iter().enumerate() {
         // Three may be more than the board can do at a high rate. That is to be seen, not an error.
         r.pictures(&format!("viewer {} of 3", i + 1), p, 0.5);
     }
@@ -129,14 +214,20 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = (|| {
         let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
+        let runs: Option<usize> = match args.get(4).map(String::as_str) {
+            Some("load") => Some(args.get(5)?.parse().ok()?),
+            Some(_) => return None,
+            None => None,
+        };
         Some((
             args.first()?.parse().ok()?,
             args.get(1)?,
             args.get(2)?.parse().ok()?,
             Duration::from_secs(seconds),
+            runs,
         ))
     })();
-    let Some((address, code, expected, time)) = parsed else {
+    let Some((address, code, expected, time, runs)) = parsed else {
         eprint!("{HELP}");
         return ExitCode::from(2);
     };
@@ -148,9 +239,16 @@ fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|p| {
         println!("FAIL  the test stopped: {p}\nresult: FAIL")
     }));
-    let limit = 4 * time + Duration::from_secs(60);
-    let failed = runtime
-        .block_on(async { tokio::time::timeout(limit, run(address, code, expected, time)).await });
+    let one = 4 * time + Duration::from_secs(60);
+    let failed = runtime.block_on(async {
+        match runs {
+            None => tokio::time::timeout(one, run(address, code, expected, time)).await,
+            Some(n) => {
+                let all = load(address, code, expected, time, n);
+                tokio::time::timeout(one * n as u32, all).await
+            }
+        }
+    });
     let failed = failed.expect("it takes too long");
     println!(
         "result: {}",

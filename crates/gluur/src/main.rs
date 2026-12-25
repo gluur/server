@@ -21,6 +21,11 @@ Usage: gluur run --board <name> --state <folder> [options]
   --fps     pictures per second, at most; normally 30
   --kbps    size of the video; normally 3000
 
+  For tests:
+  --complete-every  pictures from one complete picture to the next; normally those of two seconds
+  --engine          `off`: protect video packets in software, also if the board has a crypto engine
+  --groups          `off`: hand each video packet to the kernel on its own
+
 `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
 
@@ -32,12 +37,21 @@ pub struct Options {
     pub listen: SocketAddr,
     pub fps: u32,
     pub kbps: u32,
+    /// Pictures from one complete picture to the next.
+    pub complete_every: u32,
+    /// Use the crypto engine and grouped sending, where they are there.
+    pub engine: bool,
+    pub groups: bool,
+    /// The options as they were given, for the other roles.
+    pub given: Vec<String>,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
-    let (mut fps, mut kbps) = (30, 3000);
+    let given = args.to_vec();
+    let (mut fps, mut kbps, mut every) = (30, 3000, None);
+    let (mut engine, mut groups) = (true, true);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -51,6 +65,9 @@ fn options(args: &[String]) -> Result<Options, String> {
             }
             "--fps" => fps = number(name, value, 1, 60)?,
             "--kbps" => kbps = number(name, value, 100, 50_000)?,
+            "--complete-every" => every = Some(number(name, value, 1, 1000)?),
+            "--engine" => engine = switch(name, value)?,
+            "--groups" => groups = switch(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }
     }
@@ -64,7 +81,20 @@ fn options(args: &[String]) -> Result<Options, String> {
         listen,
         fps,
         kbps,
+        // Every two seconds, so that a stream recovers even if nobody asks.
+        complete_every: every.unwrap_or(2 * fps),
+        engine,
+        groups,
+        given,
     })
+}
+
+fn switch(name: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("{name} must be `on` or `off`")),
+    }
 }
 
 fn number(name: &str, value: &str, least: u32, most: u32) -> Result<u32, String> {
@@ -130,6 +160,7 @@ mod tests {
             "--board sim --state x --listen 1",
             "--board sim --state x --fps 0",
             "--board sim --state x --kbps x",
+            "--board sim --state x --engine 1",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

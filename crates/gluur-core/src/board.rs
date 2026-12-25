@@ -18,6 +18,44 @@ pub trait VideoSource {
     fn pause(&mut self) {}
 }
 
+/// The keys of one viewer for SRTP with AES-128 in counter mode and HMAC-SHA1-80.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PacketKeys {
+    pub cipher: [u8; 16],
+    pub auth: [u8; 20],
+}
+
+/// A video packet that is not protected yet.
+pub struct PlainPacket<'a> {
+    /// The header, the content, and room for the tag.
+    pub data: &'a mut [u8],
+    pub header: usize,
+    /// How often the sequence number started again.
+    pub rollover: u32,
+    /// The first counter block.
+    pub counter: [u8; 16],
+}
+
+impl PlainPacket<'_> {
+    pub const TAG: usize = 10;
+}
+
+/// A chip that protects video packets faster than the processor.
+pub trait PacketCrypto: Send {
+    /// Whether it can do a packet with this header and this length, without the tag.
+    fn takes(&self, header: usize, length: usize) -> bool;
+
+    /// Protects packets in place, in order, and returns how many are done. If that is not all of them, the content of the others is
+    /// unknown, and they must not be sent.
+    fn protect(&mut self, packets: &mut [PlainPacket<'_>]) -> usize;
+}
+
+/// The most packets for one call of [`PacketCrypto::protect`].
+pub const PACKETS: usize = 16;
+
+/// `None` if the chip cannot be used.
+pub type OpenPacketCrypto = fn(&PacketKeys) -> Option<Box<dyn PacketCrypto>>;
+
 /// The keyboard and mouse that the attached computer sees.
 pub trait InputSink {
     /// The values were checked already.
