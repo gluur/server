@@ -1,6 +1,8 @@
 //! The Gluur server. One program that starts itself again in several roles, each with only the rights it needs.
 
+mod probe;
 mod roles;
+#[allow(unsafe_code)]
 mod sandbox;
 mod start;
 mod test_video;
@@ -13,6 +15,7 @@ const HELP: &str = "\
 Gluur: see and control a computer from a browser.
 
 Usage: gluur run --board <name> --state <folder> [options]
+       gluur test-roles --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
@@ -24,9 +27,12 @@ Usage: gluur run --board <name> --state <folder> [options]
   For tests:
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
+  --filter          `off`: no filter for system calls, for a kernel without them
   --groups          `off`: hand each video packet to the kernel on its own
 
-`test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
+As root, each role gets its own user: web 8101, video 8102, input 8103.
+
+`test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
 
 /// What the command line asks for.
@@ -42,6 +48,8 @@ pub struct Options {
     /// Use the crypto engine and grouped sending, where they are there.
     pub engine: bool,
     pub groups: bool,
+    /// Filter the system calls of the roles.
+    pub filter: bool,
     /// The options as they were given, for the other roles.
     pub given: Vec<String>,
 }
@@ -51,7 +59,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (30, 3000, None);
-    let (mut engine, mut groups) = (true, true);
+    let (mut engine, mut groups, mut filter) = (true, true, true);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -67,6 +75,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--kbps" => kbps = number(name, value, 100, 50_000)?,
             "--complete-every" => every = Some(number(name, value, 1, 1000)?),
             "--engine" => engine = switch(name, value)?,
+            "--filter" => filter = switch(name, value)?,
             "--groups" => groups = switch(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }
@@ -85,6 +94,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         complete_every: every.unwrap_or(2 * fps),
         engine,
         groups,
+        filter,
         given,
     })
 }
@@ -108,6 +118,16 @@ fn main() -> ExitCode {
         Some("run") => options(&args[1..]).map(|o| start::run(&o)),
         // Used by `run` for the processes it starts.
         Some("role") if args.len() > 1 => options(&args[2..]).map(|o| roles::run(&args[1], &o)),
+        Some("probe") if args.len() > 3 => {
+            return match options(&args[4..]) {
+                Ok(o) => probe::run(&args[1], &args[2], &args[3], &o),
+                Err(_) => ExitCode::from(2),
+            };
+        }
+        Some("test-roles") => match options(&args[1..]).map(|o| probe::test(&o)) {
+            Ok(Ok(false)) => return ExitCode::FAILURE,
+            r => r.map(|r| r.map(|_| ())),
+        },
         Some("test-video") if args.len() > 1 => {
             let seconds = number("the time", &args[1], 1, 600);
             match seconds.and_then(|s| Ok(test_video::run(&options(&args[2..])?, s.into()))) {

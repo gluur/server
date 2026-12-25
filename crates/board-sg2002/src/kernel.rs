@@ -116,9 +116,8 @@ impl From<Fail> for io::Error {
 
 /// What the video pipeline needs from the kernel. Tests have their own.
 pub trait Kernel {
-    /// Opens a node, or opens it again.
+    /// Opens a node, or opens it again. Only before the role gives up its rights, so the encoder stays open between two uses.
     fn open(&mut self, node: Node) -> Result<(), Fail>;
-    fn close(&mut self, node: Node);
     /// Sends a request. `parts` is empty for a request without an argument.
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Result<(), Fail>;
     /// Appends bytes of an encoded picture. The range must come from the driver.
@@ -170,10 +169,6 @@ impl Kernel for Hardware {
         let file = OpenOptions::new().read(true).write(true).open(node.path());
         *slot = Some(file.map_err(|e| Fail::Io(node.path(), e))?);
         Ok(())
-    }
-
-    fn close(&mut self, node: Node) {
-        self.nodes[node as usize] = None;
     }
 
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Result<(), Fail> {

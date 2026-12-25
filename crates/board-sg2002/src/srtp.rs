@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gluur_core::board::{PACKETS, PacketCrypto, PacketKeys, PlainPacket};
@@ -12,14 +13,35 @@ use gluur_core::board::{PACKETS, PacketCrypto, PacketKeys, PlainPacket};
 const DEVICE: &str = "/dev/nk-srtp";
 const SET_KEYS: u32 = 0x4028_4ec0;
 const PROTECT: u32 = 0x4010_4ec1;
+pub const REQUESTS: [u32; 2] = [SET_KEYS, PROTECT];
 /// The driver ends with "interrupted" and leaves the packets alone when a signal comes while it waits for the engine.
 const TRIES: usize = 4;
 
 /// The engine failed. It works again only after a restart of the device.
 static LOST: AtomicBool = AtomicBool::new(false);
 
-/// One file for each viewer: the driver keeps the keys with it.
-struct Engine(File);
+/// Files that no viewer uses now. The driver keeps the keys of one viewer with each file.
+static FREE: Mutex<Vec<File>> = Mutex::new(Vec::new());
+
+/// Opens the engine for this many viewers at once. The role that uses it cannot open it later.
+pub fn prepare(viewers: usize) -> io::Result<()> {
+    for _ in 0..viewers {
+        let file = OpenOptions::new().read(true).write(true).open(DEVICE)?;
+        FREE.lock().unwrap().push(file);
+    }
+    Ok(())
+}
+
+/// `None` only while it is dropped.
+struct Engine(Option<File>);
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let (Some(file), Ok(mut free)) = (self.0.take(), FREE.lock()) {
+            free.push(file);
+        }
+    }
+}
 
 fn call(file: &File, number: u32, argument: &mut [u8]) -> io::Result<usize> {
     // The second and third byte from the top are the size that the driver reads.
@@ -39,22 +61,20 @@ fn call(file: &File, number: u32, argument: &mut [u8]) -> io::Result<usize> {
     Err(io::ErrorKind::Interrupted.into())
 }
 
-/// Opens the engine for one viewer. `None` if there is none.
+/// Gets the engine for one viewer. `None` if there is none.
 pub fn open(keys: &PacketKeys) -> Option<Box<dyn PacketCrypto>> {
     if LOST.load(Ordering::Relaxed) {
         return None;
     }
-    let file = OpenOptions::new().read(true).write(true).open(DEVICE);
-    let opened = file.and_then(|file| {
-        let mut argument = [0; 40];
-        argument[..16].copy_from_slice(&keys.cipher);
-        argument[16..36].copy_from_slice(&keys.auth);
-        call(&file, SET_KEYS, &mut argument).map(|_| Engine(file))
-    });
-    match opened {
-        Ok(e) => Some(Box::new(e)),
+    let file = FREE.lock().ok()?.pop()?;
+    let mut argument = [0; 40];
+    argument[..16].copy_from_slice(&keys.cipher);
+    argument[16..36].copy_from_slice(&keys.auth);
+    // If this fails, the file is closed and not used again.
+    match call(&file, SET_KEYS, &mut argument) {
+        Ok(_) => Some(Box::new(Engine(Some(file)))),
         Err(e) => {
-            eprintln!("web: no crypto engine, so in software: {DEVICE}: {e}");
+            eprintln!("web: the crypto engine does not take the keys: {e}");
             None
         }
     }
@@ -92,7 +112,8 @@ impl PacketCrypto for Engine {
         let mut argument = [0; 16];
         argument[..8].copy_from_slice(&(list.as_mut_ptr() as u64).to_le_bytes());
         argument[8..12].copy_from_slice(&(count as u32).to_le_bytes());
-        match call(&self.0, PROTECT, &mut argument) {
+        let Some(file) = &self.0 else { return 0 };
+        match call(file, PROTECT, &mut argument) {
             Ok(n) => n.min(count),
             Err(e) => {
                 eprintln!("web: the crypto engine failed: {e}");

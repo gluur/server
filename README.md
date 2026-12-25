@@ -43,6 +43,8 @@ tsc -p page/jsconfig.json
 GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 ```
 
+`tools/test-root.sh` tests the users and rights of the roles in a virtual machine.
+
 `tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
 
 ## Licence

@@ -32,7 +32,7 @@ use hub::{Hub, ToHub};
 pub struct Config {
     /// Where to listen, for HTTPS and with the same port number for WebRTC over UDP.
     pub listen: SocketAddr,
-    /// A folder that only this role can read.
+    /// A folder that only this role can read, by the name it has once the role has given up its rights.
     pub state: PathBuf,
     /// The link to the process that started us.
     pub control: OwnedFd,
@@ -59,14 +59,47 @@ pub(crate) fn log(text: &str) {
     eprintln!("web: {text}");
 }
 
-/// Runs until the starting process closes its link.
-pub fn run(config: Config) -> io::Result<()> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        // Only for password checks, and only one of them runs at a time.
-        .max_blocking_threads(2)
-        .build()?
-        .block_on(web(config))
+/// Viewers that can exist at the same moment, for a short time also more than pages.
+pub const VIEWERS: usize = hub::PAGES_MAX + 2;
+
+/// The web role with everything open that it cannot open once it has given up its rights.
+pub struct Web {
+    config: Config,
+    runtime: tokio::runtime::Runtime,
+    listener: std::net::TcpListener,
+    udp: std::net::UdpSocket,
+}
+
+impl Web {
+    pub fn new(config: Config) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            // Only for password checks, and only one of them runs at a time.
+            .max_blocking_threads(2)
+            .build()?;
+        let listener = {
+            let _inside = runtime.enter();
+            // This also makes the port usable at once after a restart.
+            runtime
+                .block_on(TcpListener::bind(config.listen))?
+                .into_std()?
+        };
+        let udp = std::net::UdpSocket::bind(listener.local_addr()?)?;
+        udp.set_nonblocking(true)?;
+        let _ = rustix::net::sockopt::set_socket_send_buffer_size(&udp, 1 << 20);
+        Ok(Web {
+            config,
+            runtime,
+            listener,
+            udp,
+        })
+    }
+
+    /// Runs until the starting process closes its link.
+    pub fn run(self) -> io::Result<()> {
+        self.runtime
+            .block_on(web(self.config, self.listener, self.udp))
+    }
 }
 
 /// Names for the certificate.
@@ -85,13 +118,16 @@ fn names() -> Vec<String> {
     names
 }
 
-async fn web(config: Config) -> io::Result<()> {
+async fn web(
+    config: Config,
+    listener: std::net::TcpListener,
+    udp: std::net::UdpSocket,
+) -> io::Result<()> {
     let (tls, fingerprint) = cert::load(&config.state, names())?;
     let auth = Auth::load(&config.state, Cost::default())?;
-    let listener = TcpListener::bind(config.listen).await?;
+    let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
-    let udp = UdpSocket::bind(address).await?;
-    let _ = rustix::net::sockopt::set_socket_send_buffer_size(&udp, 1 << 20);
+    let udp = UdpSocket::from_std(udp)?;
 
     // It keeps the borders between messages, unlike a real stream, but waiting for it works the same.
     let control = Arc::new(stream(config.control)?);

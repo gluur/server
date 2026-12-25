@@ -70,6 +70,44 @@ pub const ENC_GET_VUI: Request = encoder(0x5615, 28, "read encoder timing");
 pub const ENC_GET_RATE: Request = encoder(0x561a, 292, "read rate control");
 pub const ENC_SET_RATE: Request = encoder(0x561b, 292, "rate control");
 
+/// Every request that is used. The filter for system calls lets no other pass.
+pub const REQUESTS: [u32; 34] = [
+    POOLS.number,
+    SYS_GET.number,
+    SYS_SET.number,
+    SYS_BIND.number,
+    VI_SET.number,
+    VI_GET.number,
+    GROUP_CREATE.number,
+    GROUP_DESTROY.number,
+    GROUP_START.number,
+    GROUP_STOP.number,
+    GROUP_RESET.number,
+    OUT_SET.number,
+    OUT_ENABLE.number,
+    OUT_DISABLE.number,
+    OUT_ATTACH.number,
+    OUT_DETACH.number,
+    ENC_CREATE.number,
+    ENC_DESTROY.number,
+    ENC_RESET.number,
+    ENC_START.number,
+    ENC_STOP.number,
+    ENC_GET_SETTINGS.number,
+    ENC_GET_PICTURE.number,
+    ENC_RELEASE_PICTURE.number,
+    ENC_COMPLETE.number,
+    ENC_SET_VUI.number,
+    ENC_GET_VUI.number,
+    ENC_GET_RATE.number,
+    ENC_SET_RATE.number,
+    MIPI[0].number,
+    MIPI[1].number,
+    MIPI[2].number,
+    MIPI[3].number,
+    MIPI[4].number,
+];
+
 pub const PICTURE: usize = 384;
 pub const PACK: usize = 144;
 /// The driver never returns more parts for one H.264 picture, and it does not check how much room there is.

@@ -2,7 +2,7 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use gluur_core::handoff::{self, FromWeb, ToRole};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
+use crate::sandbox::{self, Role};
 
 const NAMES: [&str; 3] = ["web", "video", "input"];
 const WEB: usize = 0;
@@ -29,14 +30,14 @@ pub fn spawn(name: &str, options: &Options) -> io::Result<(Child, OwnedFd)> {
     Ok((child, ours))
 }
 
-struct Role {
+struct Running {
     name: &'static str,
     running: Option<(Child, OwnedFd)>,
     /// When to start it.
     start: Instant,
 }
 
-impl Role {
+impl Running {
     fn spawn(&mut self, options: &Options) -> io::Result<()> {
         self.running = Some(spawn(self.name, options)?);
         Ok(())
@@ -69,7 +70,39 @@ fn folder(path: &Path) -> io::Result<()> {
         .create(path)
 }
 
-fn connect(web: &Role, other: &Role) -> io::Result<()> {
+/// Makes the folders of the roles. As root, the web role's folder and what is in it become its own.
+pub fn folders(options: &Options) -> io::Result<()> {
+    let state = &options.state;
+    let web = state.join("web");
+    let sim = options.board == "sim";
+    folder(&web)?;
+    folder(&state.join(sandbox::NOTHING))?;
+    if sim {
+        folder(&state.join("sim"))?;
+    }
+    if !rustix::process::geteuid().is_root() {
+        eprintln!("start: not root, so all roles are the same user and see all files");
+        return Ok(());
+    }
+    let id = Role::Web.id();
+    if std::fs::metadata(&web)?.uid() != id {
+        // Only while the folder is not its own yet: what is in there is not from the web role, so it cannot trick us.
+        for entry in std::fs::read_dir(&web)? {
+            std::os::unix::fs::lchown(entry?.path(), Some(id), Some(id))?;
+        }
+        std::fs::set_permissions(&web, std::fs::Permissions::from_mode(0o700))?;
+        std::os::unix::fs::lchown(&web, Some(id), Some(id))?;
+    }
+    if sim {
+        // The simulated input finds the simulated screen by name.
+        for f in [state, &state.join("sim")] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o711))?;
+        }
+    }
+    Ok(())
+}
+
+fn connect(web: &Running, other: &Running) -> io::Result<()> {
     let message = |fd| {
         if other.name == "video" {
             ToRole::Video(fd)
@@ -84,10 +117,9 @@ fn connect(web: &Role, other: &Role) -> io::Result<()> {
 }
 
 pub fn run(options: &Options) -> io::Result<()> {
-    folder(&options.state.join("web"))?;
-    folder(&options.state.join("sim"))?;
+    folders(options)?;
     let now = Instant::now();
-    let mut roles = NAMES.map(|name| Role {
+    let mut roles = NAMES.map(|name| Running {
         name,
         running: None,
         start: now,

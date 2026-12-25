@@ -38,3 +38,22 @@ fn a_board_that_is_not_there_is_an_error() {
         "{text}"
     );
 }
+
+#[test]
+fn roles_cannot_do_what_they_should_not() {
+    let dir = common::Dir::new();
+    let out = Command::new(common::PROGRAM)
+        .args(["test-roles", "--board", "sim", "--state"])
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.ends_with("result: PASS\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("video cannot open /dev/mem: by the filter"),
+        "{text}"
+    );
+}

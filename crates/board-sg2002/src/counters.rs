@@ -1,5 +1,8 @@
 //! What the kernel tells about the video input and its users.
 
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -7,8 +10,12 @@ use std::time::Duration;
 const FILE: &str = "/proc/cvitek/vi_dbg";
 
 /// Pictures per second that arrive, measured by the kernel. Reading that takes about a second, so a thread does it.
-#[derive(Clone, Default)]
-pub struct Counters(Arc<Shared>);
+#[derive(Default)]
+pub struct Counters {
+    shared: Arc<Shared>,
+    /// Until the thread has it.
+    file: Option<File>,
+}
 
 #[derive(Default)]
 struct Shared {
@@ -17,14 +24,20 @@ struct Shared {
 }
 
 impl Counters {
-    pub fn start() -> Self {
-        let c = Counters::default();
-        let shared = c.0.clone();
+    pub fn open() -> io::Result<Self> {
+        Ok(Counters {
+            file: Some(File::open(FILE)?),
+            ..Self::default()
+        })
+    }
+
+    pub fn start(&mut self) {
+        let Some(file) = self.file.take() else { return };
+        let shared = self.shared.clone();
         std::thread::spawn(move || {
             let mut last = 0;
             while !shared.stop.load(Ordering::Relaxed) {
-                let text = std::fs::read_to_string(FILE).unwrap_or_default();
-                let now = rate(delivered(&text).unwrap_or(0));
+                let now = rate(delivered(&again(&file)).unwrap_or(0));
                 // One odd second does not count.
                 if now == last {
                     shared.fps.store(now, Ordering::Relaxed);
@@ -33,22 +46,39 @@ impl Counters {
                 std::thread::sleep(Duration::from_millis(300));
             }
         });
-        c
     }
 
     /// 0 without a signal.
     pub fn fps(&self) -> u32 {
-        self.0.fps.load(Ordering::Relaxed)
+        self.shared.fps.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {
-        self.0.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn copy(&self) -> Self {
+        Counters {
+            shared: self.shared.clone(),
+            file: None,
+        }
     }
 
     #[cfg(test)]
     pub fn set(&self, fps: u32) {
-        self.0.fps.store(fps, Ordering::Relaxed);
+        self.shared.fps.store(fps, Ordering::Relaxed);
     }
+}
+
+/// Reads a file of the kernel from the start. It is made anew each time.
+fn again(file: &File) -> String {
+    let mut text = Vec::new();
+    let mut part = [0; 4096];
+    while let Ok(n @ 1..) = file.read_at(&mut part, text.len() as u64) {
+        text.extend_from_slice(&part[..n]);
+    }
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// The number behind `VIFPS`.
@@ -114,6 +144,14 @@ pub fn other_user() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_read_again_from_the_start() {
+        let file = File::open("/proc/self/status").unwrap();
+        for _ in 0..2 {
+            assert!(again(&file).starts_with("Name:"));
+        }
+    }
 
     #[test]
     fn reads_the_rate() {

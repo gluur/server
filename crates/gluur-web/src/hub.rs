@@ -22,7 +22,7 @@ use tokio::time::Instant as TokioInstant;
 use crate::send;
 
 /// Pages that can be open at the same time.
-const PAGES_MAX: usize = 8;
+pub const PAGES_MAX: usize = 8;
 /// Pictures that may wait for a page without WebRTC: about half a second.
 pub const PICTURES_WAITING: usize = 15;
 /// A page repeats held keys every second. When that stops, for example because its network is gone, let go of them:

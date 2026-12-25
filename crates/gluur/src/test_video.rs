@@ -161,7 +161,7 @@ fn units(data: &[u8]) -> (Vec<u8>, Option<[u8; 3]>) {
 
 /// Returns whether everything was right.
 pub fn run(options: &Options, seconds: u64) -> io::Result<bool> {
-    std::fs::create_dir_all(&options.state)?;
+    start::folders(options)?;
     let mut r = Report::default();
     let result = test(options, seconds, &mut r);
     if let Err(e) = &result {

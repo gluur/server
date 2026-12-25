@@ -12,8 +12,11 @@ mod video;
 
 use std::io;
 
+pub use layout::REQUESTS as VIDEO_REQUESTS;
 pub use layout::Receiver;
-pub use srtp::open as packet_crypto;
+pub use srtp::{
+    REQUESTS as PACKET_REQUESTS, open as packet_crypto, prepare as prepare_packet_crypto,
+};
 pub use video::Video;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +62,6 @@ pub fn video(settings: Settings) -> io::Result<Video> {
     Ok(Video::new(
         Box::new(kernel),
         settings,
-        counters::Counters::start(),
+        counters::Counters::open()?,
     )?)
 }

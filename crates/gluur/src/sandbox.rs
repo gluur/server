@@ -1,23 +1,345 @@
-//! Rights that every role gives up before it does anything else.
+//! Rights that every role gives up before it listens to anybody.
 //!
-//! On the device each role will also get its own user, its own view of the files and a filter for system calls (milestone 2,
-//! together with our system image).
+//! Three layers, each of which holds if another one fails: a user of its own, a folder of its own as the whole file system, and a
+//! filter for system calls. A role opens its devices and sockets before that and cannot open others afterwards.
 
+use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 
-use rustix::process::{DumpableBehavior, Resource, Rlimit};
+use rustix::process::{DumpableBehavior, Gid, Resource, Rlimit, Uid};
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule,
+};
 
-pub fn enter() -> io::Result<()> {
+use crate::Options;
+
+/// The name of an empty folder, for roles that need no files.
+pub const NOTHING: &str = "nothing";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Web,
+    Video,
+    Input,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Web, Role::Video, Role::Input];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Web => "web",
+            Role::Video => "video",
+            Role::Input => "input",
+        }
+    }
+
+    /// Its user and group. The system image knows them by name.
+    pub fn id(self) -> u32 {
+        match self {
+            Role::Web => 8101,
+            Role::Video => 8102,
+            Role::Input => 8103,
+        }
+    }
+}
+
+/// Where a role lives.
+pub struct Place {
+    role: Role,
+    /// The folder that becomes its whole file system.
+    root: Option<PathBuf>,
+    /// The name of its own folder from the inside.
+    pub inside: PathBuf,
+}
+
+impl Place {
+    pub fn new(role: Role, options: &Options) -> Self {
+        let folder = match role {
+            Role::Web => options.state.join("web"),
+            _ => options.state.join(NOTHING),
+        };
+        // The simulated input finds the simulated screen by name, so these two must see it.
+        let sees_all = options.board == "sim" && role != Role::Web;
+        if sees_all || !is_root() {
+            return Place {
+                role,
+                root: None,
+                inside: folder,
+            };
+        }
+        Place {
+            role,
+            root: Some(folder),
+            inside: "/".into(),
+        }
+    }
+}
+
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+/// What every role does first.
+pub fn begin() -> io::Result<()> {
     // Programs started from here can never get more rights than we have.
     rustix::thread::set_no_new_privs(true)?;
     // No memory dumps with keys in them, and other processes of the same user cannot look into this one.
     rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    limit(Resource::Core, 0)
+}
+
+fn limit(what: Resource, most: u64) -> io::Result<()> {
+    let most = Some(most);
     rustix::process::setrlimit(
-        Resource::Core,
+        what,
         Rlimit {
-            current: Some(0),
-            maximum: Some(0),
+            current: most,
+            maximum: most,
         },
     )?;
     Ok(())
+}
+
+/// Gives up everything that the role does not need. There is no way back.
+pub fn enter(place: &Place, filter: bool) -> io::Result<()> {
+    if is_root() {
+        if let Some(root) = &place.root {
+            rustix::process::chroot(root)?;
+            rustix::process::chdir("/")?;
+        }
+        become_user(place.role)?;
+    }
+    limit(Resource::Nofile, 256)?;
+    if filter {
+        install(place.role)?;
+    } else {
+        eprintln!("{}: NO filter for system calls", place.role.name());
+    }
+    Ok(())
+}
+
+/// Changes the user for good.
+pub fn become_user(role: Role) -> io::Result<()> {
+    // These change one thread only, so there must not be others that keep the old rights.
+    let threads = rustix::thread::gettid() == rustix::process::getpid();
+    if !threads {
+        return Err(io::Error::other("only the first thread can do this"));
+    }
+    let (user, group) = (Uid::from_raw(role.id()), Gid::from_raw(role.id()));
+    rustix::thread::set_thread_groups(&[])?;
+    rustix::thread::set_thread_res_gid(group, group, group)?;
+    rustix::thread::set_thread_res_uid(user, user, user)?;
+    // The change of the user can reset this.
+    rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    let root = Uid::ROOT;
+    if rustix::thread::set_thread_res_uid(root, root, root).is_ok() {
+        return Err(io::Error::other("root rights are still there"));
+    }
+    Ok(())
+}
+
+/// Always allowed.
+type Calls = &'static [libc::c_long];
+
+/// Memory, threads, time and what is open already.
+const COMMON: Calls = &[
+    libc::SYS_brk,
+    libc::SYS_clock_gettime,
+    libc::SYS_clock_nanosleep,
+    libc::SYS_close,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+    libc::SYS_fcntl,
+    libc::SYS_futex,
+    libc::SYS_getpid,
+    libc::SYS_getrandom,
+    libc::SYS_gettid,
+    libc::SYS_lseek,
+    libc::SYS_madvise,
+    libc::SYS_membarrier,
+    libc::SYS_mremap,
+    libc::SYS_munmap,
+    libc::SYS_nanosleep,
+    libc::SYS_ppoll,
+    libc::SYS_pread64,
+    libc::SYS_read,
+    libc::SYS_readv,
+    libc::SYS_recvfrom,
+    libc::SYS_recvmsg,
+    libc::SYS_restart_syscall,
+    libc::SYS_rseq,
+    libc::SYS_rt_sigaction,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_sched_getaffinity,
+    libc::SYS_sched_yield,
+    libc::SYS_sendmsg,
+    libc::SYS_sendto,
+    libc::SYS_set_robust_list,
+    libc::SYS_set_tid_address,
+    libc::SYS_sigaltstack,
+    libc::SYS_write,
+    libc::SYS_writev,
+    // It answers "unknown", see `install`.
+    libc::SYS_clone3,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_poll,
+];
+
+/// Connections that come in, and files in its own folder.
+const WEB: Calls = &[
+    libc::SYS_accept4,
+    libc::SYS_epoll_create1,
+    libc::SYS_epoll_ctl,
+    libc::SYS_epoll_pwait,
+    libc::SYS_eventfd2,
+    libc::SYS_fstat,
+    libc::SYS_fsync,
+    libc::SYS_getpeername,
+    libc::SYS_getsockname,
+    libc::SYS_getsockopt,
+    libc::SYS_newfstatat,
+    libc::SYS_openat,
+    libc::SYS_renameat2,
+    libc::SYS_setsockopt,
+    libc::SYS_shutdown,
+    libc::SYS_statx,
+    libc::SYS_uname,
+    libc::SYS_unlinkat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_epoll_wait,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_rename,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_unlink,
+];
+
+const NON_BLOCKING: u32 = 0x5421;
+
+fn install(role: Role) -> io::Result<()> {
+    let mut calls: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    let own: Calls = if role == Role::Web { WEB } else { &[] };
+    for c in COMMON.iter().chain(own) {
+        calls.insert(*c, Vec::new());
+    }
+    // New threads, but no new processes.
+    let thread = libc::CLONE_THREAD as u64;
+    calls.insert(libc::SYS_clone, vec![has(0, thread, thread)?]);
+    // No memory that can be run as a program.
+    let run = libc::PROT_EXEC as u64;
+    calls.insert(libc::SYS_mmap, vec![has(2, run, 0)?]);
+    calls.insert(libc::SYS_mprotect, vec![has(2, run, 0)?]);
+    // The name of a thread.
+    calls.insert(libc::SYS_prctl, vec![is(0, libc::PR_SET_NAME as u32)?]);
+    // Signals only to itself, for the end after a panic.
+    let me = std::process::id();
+    calls.insert(libc::SYS_tgkill, vec![is(0, me)?]);
+    calls.insert(libc::SYS_tkill, vec![is(0, me)?]);
+    let requests: &[u32] = match role {
+        Role::Web => &board_sg2002::PACKET_REQUESTS,
+        Role::Video => &board_sg2002::VIDEO_REQUESTS,
+        Role::Input => &[],
+    };
+    let requests = requests.iter().chain([&NON_BLOCKING]);
+    calls.insert(
+        libc::SYS_ioctl,
+        requests.map(|r| is(1, *r)).collect::<io::Result<_>>()?,
+    );
+
+    report_refused_calls()?;
+    // Programs are told that this newer call does not exist, because its arguments cannot be checked. Then they use the older one.
+    let missing = SeccompAction::Errno(libc::ENOSYS as u32);
+    let hide = BTreeMap::from([(libc::SYS_clone3, Vec::new())]);
+    apply(hide, SeccompAction::Allow, missing)?;
+    apply(calls, SeccompAction::Trap, SeccompAction::Allow)
+}
+
+fn is(argument: u8, value: u32) -> io::Result<SeccompRule> {
+    rule(
+        argument,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::Eq,
+        value.into(),
+    )
+}
+
+/// These bits of the argument must have this value.
+fn has(argument: u8, bits: u64, value: u64) -> io::Result<SeccompRule> {
+    rule(
+        argument,
+        SeccompCmpArgLen::Qword,
+        SeccompCmpOp::MaskedEq(bits),
+        value,
+    )
+}
+
+fn rule(
+    argument: u8,
+    length: SeccompCmpArgLen,
+    how: SeccompCmpOp,
+    value: u64,
+) -> io::Result<SeccompRule> {
+    let c = SeccompCondition::new(argument, length, how, value).map_err(io::Error::other)?;
+    SeccompRule::new(vec![c]).map_err(io::Error::other)
+}
+
+fn apply(
+    calls: BTreeMap<i64, Vec<SeccompRule>>,
+    others: SeccompAction,
+    these: SeccompAction,
+) -> io::Result<()> {
+    let chip = std::env::consts::ARCH
+        .try_into()
+        .map_err(io::Error::other)?;
+    let filter = SeccompFilter::new(calls, others, these, chip).map_err(io::Error::other)?;
+    let program: BpfProgram = filter.try_into().map_err(io::Error::other)?;
+    seccompiler::apply_filter(&program)
+        .map_err(|e| io::Error::other(format!("the filter for system calls does not work: {e}")))
+}
+
+/// The result of a program that did something that the filter refuses.
+pub const REFUSED: i32 = 99;
+
+/// Writes the number of a refused system call and ends the program.
+extern "C" fn refused(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    let mut text = *b"refused system call 0000\n";
+    // SAFETY: the kernel gives a valid `siginfo_t`. For this signal it has the number of the call as an `int` at offset 24 on all
+    // 64-bit Linux systems (after three `int`s, padding and the address of the call).
+    let mut number = unsafe { info.cast::<u8>().add(24).cast::<i32>().read() }.unsigned_abs();
+    for digit in text[20..24].iter_mut().rev() {
+        *digit = b'0' + (number % 10) as u8;
+        number /= 10;
+    }
+    // SAFETY: both are allowed in a signal handler, and the text is valid for its length.
+    unsafe {
+        libc::write(2, text.as_ptr().cast(), text.len());
+        libc::_exit(REFUSED);
+    }
+}
+
+fn report_refused_calls() -> io::Result<()> {
+    // SAFETY: all zero is a valid `sigaction`, and `refused` has the form that SA_SIGINFO asks for.
+    let result = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = refused as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut())
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A system call that only the tests make, to see that it is refused. The arguments must be plain numbers and no addresses.
+pub fn attempt(call: libc::c_long, arguments: [usize; 4]) -> io::Result<()> {
+    let [a, b, c, d] = arguments;
+    // SAFETY: the callers in `probe` pass numbers only, and zero for addresses, which the kernel refuses by itself.
+    match unsafe { libc::syscall(call, a, b, c, d) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -35,6 +36,8 @@ impl SimVideo {
         }
         let input = UnixDatagram::bind(socket)?;
         input.set_nonblocking(true)?;
+        // The input role may be another user.
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
         Ok(SimVideo {
             start: Instant::now(),
             tick: 0,

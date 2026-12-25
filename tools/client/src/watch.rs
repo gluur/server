@@ -50,6 +50,8 @@ pub struct Pictures {
     /// The time since the request, for each picture.
     pub at: Vec<Duration>,
     pub sizes: Vec<usize>,
+    /// When the board got each picture from its encoder, in seconds since some moment.
+    pub made: Vec<f64>,
     pub complete: usize,
     /// The parts of the first picture.
     pub first: Vec<u8>,
@@ -61,7 +63,8 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    fn add(&mut self, at: Duration, data: &[u8]) {
+    fn add(&mut self, at: Duration, made: f64, data: &[u8]) {
+        self.made.push(made);
         let parts = parts(data);
         self.complete += usize::from(parts.contains(&5));
         if self.at.is_empty() {
@@ -76,6 +79,20 @@ impl Pictures {
         let mut gaps: Vec<Duration> = self.at.windows(2).map(|w| w[1] - w[0]).collect();
         gaps.sort();
         gaps
+    }
+
+    /// How much longer each picture was on its way than the fastest one, the shortest first. The clocks of the board and of this
+    /// computer have nothing in common, so the time of the fastest one is unknown.
+    pub fn delays(&self) -> Vec<Duration> {
+        let way = |(at, made): (&Duration, &f64)| at.as_secs_f64() - made;
+        let ways: Vec<f64> = self.at.iter().zip(&self.made).map(way).collect();
+        let fastest = ways.iter().copied().fold(f64::INFINITY, f64::min);
+        let mut delays: Vec<Duration> = ways
+            .iter()
+            .map(|w| Duration::from_secs_f64((w - fastest).max(0.0)))
+            .collect();
+        delays.sort();
+        delays
     }
 
     /// Pictures per second, between the first and the last.
@@ -151,7 +168,7 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
                 }
                 Output::Event(Event::MediaData(d)) => {
                     got.breaks += usize::from(!d.contiguous);
-                    got.add(start.elapsed(), &d.data);
+                    got.add(start.elapsed(), d.time.as_seconds(), &d.data);
                 }
                 Output::Event(_) => {}
             }
@@ -205,7 +222,7 @@ pub async fn direct(page: &mut Page, enough: usize, limit: Duration) -> Pictures
             let time = u64::from_le_bytes(b[1..9].try_into().unwrap());
             assert!(time > last, "time must move on");
             last = time;
-            got.add(start.elapsed(), &b[9..]);
+            got.add(start.elapsed(), time as f64 / 1e6, &b[9..]);
         }
     }
     got

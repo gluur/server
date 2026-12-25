@@ -3,14 +3,18 @@
 #
 #   sh card-live.sh [seconds] [pictures/s] [kbit/s] [on|off]     one server; the last one is the crypto engine
 #   sh card-live.sh load                                         one server after another, each with more to send
+#   sh card-live.sh load60                                       the same at 60 pictures/s, for one viewer
+#   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC, with the code that this prints:
 #   ./gluur-watch <address>:8443 <setup code> <pictures/s> 10
 #   ./gluur-watch <address>:8443 <setup code> 30 8 load 9
+#   ./gluur-watch <address>:8443 <setup code> 60 8 load 2 1      for load60
 #
-# Set BOARD for another board than nanokvm-pcie. Works in its own folder only, next to the program `gluur`, and ends by itself.
+# Set FILTER=off if the kernel cannot filter system calls. Set BOARD for another board than nanokvm-pcie. Works in its own folder only, next to the program `gluur`, and ends by itself.
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
 board=${BOARD:-nanokvm-pcie}
+filter=${FILTER:-on}
 cd "$here" || exit 1
 state="$here/live-state"
 log="$here/live-server.log"
@@ -49,6 +53,27 @@ compare() {
             print line
         }'
 }
+# Whether the roles that run now have the rights they should have. In ( ), so that its variables stay its own.
+rights() (
+    count=0
+    for pid in $(roles); do
+        count=$((count + 1))
+        role=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | sed "s|^$here/gluur role ||; s/ .*//")
+        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/nothing ;; *) id=8103; root=$state/nothing ;; esac
+        case "$board $role" in "sim video" | "sim input") root=/ ;; esac
+        [ "$filter" = on ] && mode=2 || mode=0
+        is=$(awk '
+            $1 == "Uid:" || $1 == "Gid:" { printf "%s %s %s %s %s ", $1, $2, $3, $4, $5 }
+            $1 == "Groups:" { printf "groups %d ", NF - 1 }
+            $1 == "CapPrm:" || $1 == "CapEff:" { printf "%s %s ", $1, $2 }
+            $1 == "NoNewPrivs:" || $1 == "Seccomp:" { printf "%s %s ", $1, $2 }' "/proc/$pid/status")
+        no=0000000000000000
+        want="Uid: $id $id $id $id Gid: $id $id $id $id groups 0 CapPrm: $no CapEff: $no NoNewPrivs: 1 Seccomp: $mode "
+        if [ "$is" = "$want" ]; then echo "ok    $role runs as $id, without other rights, filter $filter"; else echo "FAIL  $role: $is, and not $want"; fi
+        if [ "$(readlink "/proc/$pid/root")" = "$root" ]; then echo "ok    $role sees only $root"; else echo "FAIL  $role sees $(readlink "/proc/$pid/root")"; fi
+    done
+    [ $count = 3 ] || echo "FAIL  $count roles run, and not 3"
+)
 watching() { sed -n 's/^web: \([0-9]*\) watching$/\1/p' "$log"; }
 
 # serve <name> <seconds at most> <options of the server>. With the name "live" it does not end before the time is over.
@@ -57,12 +82,13 @@ serve() {
     left=$2
     shift 2
     echo "info  $name: $*"
-    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 "$@" >"$log" 2>&1 &
+    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 --filter "$filter" "$@" >"$log" 2>&1 &
     pid=$!
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
     grep '^Setup code' "$log"
     if [ $tries -lt 20 ]; then echo "ok    $name: the server runs after $tries s"; else echo "FAIL  $name: the server does not run"; left=0; fi
+    [ $tries -lt 20 ] && sleep 2 && rights
     phases=""
     before=$(usage)
     while [ "$left" -gt 0 ] && kill -0 $pid 2>/dev/null; do
@@ -71,15 +97,15 @@ serve() {
         now=$(watching | tr '\n' ' ')
         if [ "$now" != "$phases" ]; then
             after=$(usage)
-            count=${phases% }
+            count=${phases:-0}; count=${count% }
             compare "$before" "$after" "$name, ${count##* } watching"
             before=$after
             phases=$now
             # The three of a load test were there, and are gone.
-            case "$name: $now" in live*) ;; *": "*"3 "*"0 ") left=0 ;; esac
+            case "$name: $now" in live*) ;; *": "*"$last "*"0 ") left=0 ;; esac
         fi
     done
-    count=${phases% }
+    count=${phases:-0}; count=${count% }
     compare "$before" "$(usage)" "$name, ${count##* } watching"
     if kill -0 $pid 2>/dev/null; then echo "ok    $name: the server still runs"; else echo "FAIL  $name: the server ended early"; fi
     kill $pid 2>/dev/null
@@ -93,6 +119,7 @@ serve() {
 }
 trap 'kill $pid 2>/dev/null; exit 1' INT TERM HUP
 
+last=3
 test_live() {
     serve live "$1" --fps "$2" --kbps "$3" --engine "$4"
 }
@@ -108,12 +135,29 @@ test_load() {
         done
     done
 }
+test_load60() {
+    last=1
+    run=0
+    # A quarter of the pictures is complete: with all of them the lowest rate that the encoder can reach is too high.
+    for kbps in 5000 10000; do
+        run=$((run + 1))
+        serve "run $run" 90 --fps 60 --kbps $kbps --complete-every 4
+        sleep 4
+    done
+}
+test_roles() {
+    ./gluur test-roles --board "$board" --state "$state" --filter "$filter"
+    rm -rf "$state"
+    ./gluur test-video 10 --board "$board" --state "$state" --filter "$filter"
+}
 echo "info  $(./gluur --version), board $board" >live-version.txt
-if [ "$1" = load ]; then
-    { cat live-version.txt; test_load; } 2>&1 | tee live-load.txt
-else
+case "$1" in load | load60 | roles)
+    { cat live-version.txt; "test_$1"; } 2>&1 | tee "live-$1.txt"
+    ;;
+*)
     fps=${2:-30}
     engine=${4:-on}
     { cat live-version.txt; test_live "${1:-90}" "$fps" "${3:-3000}" "$engine"; } 2>&1 | tee "live-$fps-$engine.txt"
-fi
+    ;;
+esac
 rm -rf "$state" live-version.txt

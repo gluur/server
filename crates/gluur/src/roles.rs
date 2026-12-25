@@ -12,22 +12,41 @@ use gluur_core::link::{self, Inbox, Message};
 use gluur_core::video::{FromVideo, ToVideo};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::{Options, sandbox};
+use crate::Options;
+use crate::sandbox::{self, Place, Role};
 
 pub fn run(role: &str, options: &Options) -> io::Result<()> {
-    sandbox::enter()?;
+    sandbox::begin()?;
     let control = io::stdin().as_fd().try_clone_to_owned()?;
+    // Each role first opens what it needs, then gives up its rights, and only then listens to anybody.
     match role {
-        "web" => gluur_web::run(gluur_web::Config {
-            listen: options.listen,
-            state: options.state.join("web"),
-            control,
-            crypto: (options.engine && options.board != "sim")
-                .then_some(board_sg2002::packet_crypto),
-            groups: options.groups,
-        }),
-        "video" => video(&control, &mut *video_source(options)?),
-        "input" => input(&control, &mut *input_sink(options)?),
+        "web" => {
+            let place = Place::new(Role::Web, options);
+            let engine = options.engine && options.board != "sim";
+            if engine && let Err(e) = board_sg2002::prepare_packet_crypto(gluur_web::VIEWERS) {
+                eprintln!("web: no crypto engine, so in software: {e}");
+            }
+            let web = gluur_web::Web::new(gluur_web::Config {
+                listen: options.listen,
+                state: place.inside.clone(),
+                control,
+                crypto: engine.then_some(board_sg2002::packet_crypto),
+                groups: options.groups,
+            })?;
+            sandbox::enter(&place, options.filter)?;
+            web.run()
+        }
+        "video" => {
+            let mut source = video_source(options)?;
+            sandbox::enter(&Place::new(Role::Video, options), options.filter)?;
+            source.confined();
+            video(&control, &mut *source)
+        }
+        "input" => {
+            let mut sink = input_sink(options)?;
+            sandbox::enter(&Place::new(Role::Input, options), options.filter)?;
+            input(&control, &mut *sink)
+        }
         _ => Err(io::Error::other("unknown role")),
     }
 }

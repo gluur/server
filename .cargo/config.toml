@@ -1,4 +1,6 @@
 [target.riscv64gc-unknown-linux-musl]
 # Rust's own linker and the musl files that come with the toolchain: fully static, no C toolchain needed to link.
 linker = "rust-lld"
-rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static"]
+rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static",
+    # Random numbers only from the system call, never from /dev/urandom: the roles cannot see that file.
+    "--cfg", 'getrandom_backend="linux_getrandom"']

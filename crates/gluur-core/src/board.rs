@@ -8,6 +8,9 @@ use crate::video::{Picture, Signal};
 
 /// Captures and encodes the screen of the attached computer.
 pub trait VideoSource {
+    /// The role has given up its rights. Everything was opened before; from now on nothing can be opened, but threads can start.
+    fn confined(&mut self) {}
+
     fn signal(&mut self) -> Signal;
 
     /// The next picture. Waits at most about `timeout` and returns `None` if there was no new one.

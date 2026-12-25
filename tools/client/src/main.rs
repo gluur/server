@@ -5,18 +5,24 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
-use tokio::net::TcpStream;
 use gluur_client::{Client, Pictures, direct, text, watch};
+use tokio::net::TcpStream;
 
 const HELP: &str = "\
 Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
-       gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs>
+       gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 
-With `load` the server is started <runs> times with different settings. Each time one viewer watches and then three, and nothing is
-wrong as long as pictures arrive.
+With `load` the server is started <runs> times with different settings. Each time one viewer watches and then three, or
+only as many as [viewers] says, and nothing is wrong as long as pictures arrive.
 ";
+
+/// The time in milliseconds that this part of all, in percent, does not exceed.
+fn part(sorted: &[Duration], percent: usize) -> f64 {
+    let i = sorted.len().saturating_sub(1) * percent / 100;
+    sorted.get(i).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
 
 struct Report {
     failed: u32,
@@ -40,17 +46,22 @@ impl Report {
         let text = format!("{who}: {rate:.1} pictures/s, {} expected", self.expected);
         self.check(rate >= self.expected * least, &text);
         let gaps = p.gaps();
-        let ms = |i: usize| gaps.get(i).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        let end = gaps.len().saturating_sub(1);
         let late = gaps
             .iter()
             .filter(|g| g.as_secs_f64() > 2.5 / self.expected)
             .count();
         println!(
             "info  {who}: gap middle {:.1} ms, 99% {:.1} ms, longest {:.1} ms, {late} longer than 2.5 pictures",
-            ms(end / 2),
-            ms(end * 99 / 100),
-            ms(end)
+            part(&gaps, 50),
+            part(&gaps, 99),
+            part(&gaps, 100)
+        );
+        let delays = p.delays();
+        println!(
+            "info  {who}: extra delay middle {:.1} ms, 99% {:.1} ms, longest {:.1} ms",
+            part(&delays, 50),
+            part(&delays, 99),
+            part(&delays, 100)
         );
         let bytes: usize = p.sizes.iter().sum();
         let time =
@@ -108,7 +119,14 @@ async fn viewers(c: &Client, count: usize, time: Duration) -> Vec<Pictures> {
     .await
 }
 
-async fn load(address: SocketAddr, code: &str, expected: f64, time: Duration, runs: usize) -> u32 {
+async fn load(
+    address: SocketAddr,
+    code: &str,
+    expected: f64,
+    time: Duration,
+    runs: usize,
+    counts: &[usize],
+) -> u32 {
     let mut r = Report {
         failed: 0,
         expected,
@@ -125,24 +143,23 @@ async fn load(address: SocketAddr, code: &str, expected: f64, time: Duration, ru
             r.check(false, &format!("run {run}: no login"));
             break;
         };
-        for count in [1, 3] {
+        for &count in counts {
             for p in viewers(&c, count, time).await {
                 let seconds = time.as_secs_f64();
                 let bytes: usize = p.sizes.iter().sum();
-                let gaps = p.gaps();
-                let ms = |part: usize| {
-                    let i = gaps.len().saturating_sub(1) * part / 100;
-                    gaps.get(i).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-                };
+                let (gaps, delays) = (p.gaps(), p.delays());
                 let text = format!(
-                    "run {run}, {count} at once: {:.1} pictures/s, {:.0} kbit/s, {:.0} packets/s, {} lost, {} breaks, gap 99% {:.0} ms, longest {:.0} ms",
+                    "run {run}, {count} at once: {:.1} pictures/s, {:.0} kbit/s, {:.0} packets/s, {} lost, {} breaks, gap 99% {:.0} ms, longest {:.0} ms, extra delay middle {:.0} ms, 99% {:.0} ms, longest {:.0} ms",
                     p.rate(),
                     bytes as f64 / 125.0 / seconds,
                     p.packets as f64 / seconds,
                     p.lost,
                     p.breaks,
-                    ms(99),
-                    ms(100)
+                    part(&gaps, 99),
+                    part(&gaps, 100),
+                    part(&delays, 50),
+                    part(&delays, 99),
+                    part(&delays, 100)
                 );
                 r.check(p.at.len() > 1, &text);
             }
@@ -214,8 +231,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = (|| {
         let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
-        let runs: Option<usize> = match args.get(4).map(String::as_str) {
-            Some("load") => Some(args.get(5)?.parse().ok()?),
+        let runs: Option<(usize, Vec<usize>)> = match args.get(4).map(String::as_str) {
+            Some("load") => {
+                let counts = match args.get(6) {
+                    Some(n) => vec![n.parse().ok()?],
+                    None => vec![1, 3],
+                };
+                Some((args.get(5)?.parse().ok()?, counts))
+            }
             Some(_) => return None,
             None => None,
         };
@@ -243,8 +266,8 @@ fn main() -> ExitCode {
     let failed = runtime.block_on(async {
         match runs {
             None => tokio::time::timeout(one, run(address, code, expected, time)).await,
-            Some(n) => {
-                let all = load(address, code, expected, time, n);
+            Some((n, counts)) => {
+                let all = load(address, code, expected, time, n, &counts);
                 tokio::time::timeout(one * n as u32, all).await
             }
         }

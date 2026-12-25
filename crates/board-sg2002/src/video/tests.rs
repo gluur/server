@@ -16,6 +16,8 @@ struct State {
     running: bool,
     held: bool,
     pins: bool,
+    /// The role has given up its rights.
+    confined: bool,
     /// Pictures that wait: kind of the unit and its size.
     pictures: Vec<(u32, usize)>,
     /// Fail this request.
@@ -29,9 +31,9 @@ const MEMORY: u64 = 0x8c00_0000;
 
 impl Kernel for Fake {
     fn open(&mut self, _: Node) -> Done {
+        assert!(!self.0.borrow().confined, "nothing can be opened any more");
         Ok(())
     }
-    fn close(&mut self, _: Node) {}
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Done {
         let mut s = self.0.borrow_mut();
         assert_eq!(
@@ -113,6 +115,7 @@ impl Kernel for Fake {
         Ok(())
     }
     fn fill(&mut self, address: u64, length: usize, byte: u8) -> Done {
+        assert!(!self.0.borrow().confined, "nothing can be opened any more");
         let at = address - MEMORY;
         assert!(
             [3_110_400, 3_133_440 + 3_110_400].contains(&at) && length == 23_040 && byte == 0x80
@@ -120,6 +123,7 @@ impl Kernel for Fake {
         Ok(())
     }
     fn set_pins(&mut self) -> Done {
+        assert!(!self.0.borrow().confined, "nothing can be opened any more");
         assert!(
             self.0.borrow().calls.iter().any(|c| c == MIPI[4].name),
             "receiver first"
@@ -128,6 +132,7 @@ impl Kernel for Fake {
         Ok(())
     }
     fn has_pools(&self) -> Option<bool> {
+        assert!(!self.0.borrow().confined, "nothing can be opened any more");
         Some(self.0.borrow().pools > 0)
     }
 }
@@ -143,7 +148,7 @@ fn start(fake: &Fake) -> (Result<Video, Fail>, Counters) {
         group: 60,
     };
     (
-        Video::new(Box::new(fake.clone()), settings, counters.clone()),
+        Video::new(Box::new(fake.clone()), settings, counters.copy()),
         counters,
     )
 }
@@ -158,6 +163,7 @@ fn pictures_come_and_everything_is_taken_down() {
     let fake = Fake::default();
     let (v, counters) = start(&fake);
     let mut v = v.unwrap();
+    fake.0.borrow_mut().confined = true;
     assert_eq!(v.signal(), Signal::None);
     counters.set(60);
     assert_eq!(

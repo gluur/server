@@ -66,19 +66,75 @@ then with three.
     card:  sh card-live.sh load
     PC:    ./gluur-watch <address>:8443 <setup code> 30 8 load 9
 
+Result on the PCIe card (2026-12-25): passed, all nine runs. Pictures per second, kbit/s; the part of the processor for the web role and
+for everything; with three viewers the longest gap. No packet was lost or thrown away, and the engine did every packet when it was on.
+
+| Asked | How | One viewer | Web / all | Three viewers, each | Longest gap |
+|---|---|---|---|---|---|
+| 5 Mbit/s | software | 30.1, 8323 | 29.8% / 53.1% | 22.8, 6151 | 233 ms |
+| | engine | 30.0, 8323 | 22.0% / 43.0% | 29.1, 7867 | 153 ms |
+| | engine and groups | 30.0, 8323 | 19.5% / 40.8% | 29.7, 8042 | 139 ms |
+| 10 Mbit/s | software | 30.0, 9983 | 37.2% / 65.1% | 19.4, 6298 | 210 ms |
+| | engine | 30.1, 9983 | 24.5% / 47.2% | 27.9, 9018 | 190 ms |
+| | engine and groups | 30.0, 9983 | 20.8% / 46.9% | 29.1, 9434 | 176 ms |
+| 20 Mbit/s | software | 27.3, 17668 | 65.8% / 93.7% | 10.5, 6493 | 436 ms |
+| | engine | 29.4, 19086 | 49.4% / 79.4% | 15.5, 9700 | 291 ms |
+| | engine and groups | 30.2, 19503 | 38.2% / 69.7% | 18.7, 11746 | 258 ms |
+
+At 5 Mbit/s the encoder made 8.3: with only complete pictures and its lowest quality limit it cannot go lower.
+
+The engine and groups are on by default; `--engine off` and `--groups off` switch them off.
+
+### When the web role cannot keep up
+
+Today the web role then reads slower from the video role, whose write waits, so the encoder makes fewer pictures for everybody. The
+delay is limited by what fits in the socket between them. A viewer whose packets wait for more than 500 ms loses them and gets a new
+complete picture. Planned: lower the bit rate of the encoder first, for all viewers.
+
+`gluur-watch` writes the "extra delay": how much longer a picture was on its way than the fastest picture of the same test. The real
+delay cannot be measured that way, because the clocks of the card and the PC have nothing in common.
+
+## Fourth card test: users and filters
+
+Each role opens what it needs as root and then gives up its rights, before it listens to anybody (`crates/gluur/src/sandbox.rs`):
+
+1. An own user and group, no other groups, no capabilities, and no way to get them back.
+2. An own folder as the whole file system: `web` for the web role, the empty folder `nothing` for the others.
+3. A filter for system calls. A call that is not on the list ends the role, and it writes `refused system call <number>`.
+
+After that no role can open a socket, start a program, make a process, send signals to others or make memory that can run. Only the web
+role can open files, and it sees only its own folder. The video role may send only the 34 requests to the drivers that we use, the web
+role the two of the crypto engine.
+
+    card:  sh card-live.sh roles
+
+This runs `gluur test-roles`, where a process for each role and each forbidden thing gives up its rights in the same way and then tries
+it, and then `test-video`. `card-live.sh` also checks the running roles from the outside, in every mode. `tools/test-root.sh` runs all
+this in a virtual machine with root rights, also with the riscv64 program on an emulated riscv64 machine.
+
+Consequences:
+
+- The video role keeps the encoder device open from start to end. Before, it closed it with each encoder.
+- The web role opens the crypto engine for ten viewers before it gives up its rights, and gives a used one new keys for the next viewer.
+- Without a filter in the kernel the server does not start, unless `--filter off` says so.
+
+What is left: the video role keeps `/dev/mem` open for reading, because the encoder's pictures are at physical addresses. Somebody who
+takes over that role can read all memory, also that of the web role, but cannot write it and has no network. The filter could limit this to
+the memory of the video drivers.
+
 ## What each role needs
 
-| Role | User now | User planned | Needs |
-|---|---|---|---|
-| start | root | root | starts the others; later the small screen |
-| web | root | `gluur-web` | port 443 (TCP and UDP) opened by `start`; its state folder; `/dev/nk-srtp` |
-| video | root | `gluur-video` | `/dev/cvi-base`, `cvi-sys`, `cvi-vi`, `cvi-vpss`, `cvi-mipi-rx`, `cvi_vc_enc0` (read and write); `/proc/cvitek/vi_dbg`, `/proc/cvitek/vb`; `/dev/mem` |
-| input | root | `gluur-input` | the USB keyboard and mouse devices, in a later milestone |
+| Role | User and group | Needs |
+|---|---|---|
+| start | root | starts the others; later the small screen |
+| web | `gluur-web`, 8101 | its state folder; opened as root: port 443 (TCP and UDP), `/dev/nk-srtp` |
+| video | `gluur-video`, 8102 | opened as root: `/dev/cvi-base`, `cvi-sys`, `cvi-vi`, `cvi-vpss`, `cvi-mipi-rx`, `cvi_vc_enc0`, `/proc/cvitek/vi_dbg`, `/dev/mem` (for writing only while it starts); `/proc/cvitek/vb` |
+| input | `gluur-input`, 8103 | the USB keyboard and mouse devices, in a later milestone |
 
-For the image: users and groups with these three names, the six `cvi` nodes with group `gluur-video` and mode 0660, `/dev/nk-srtp` with
-group `gluur-web` and mode 0660. `/dev/mem` stays root only. The video role needs it for writing only while it starts (pins, memory
-behind the picture), and for reading encoded pictures all the time. The plan is to open it as root and then change to `gluur-video`.
-A seccomp filter can limit where in memory it may be mapped. The encoder driver reads `/usr/share/fw_vcodec/coda980.bin` itself.
+For the image: the three users and groups with these numbers, without a shell, a password or other members. The numbers are in the
+program, so the names are only for people. Because the devices are opened as root, all of them can stay `root:root` with mode 0600. The kernel needs
+`CONFIG_SECCOMP_FILTER`. The state folder belongs to root; the server makes the folders in it. The encoder driver reads
+`/usr/share/fw_vcodec/coda980.bin` itself.
 
 ## Measured on the card with `gluur-bench`
 

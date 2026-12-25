@@ -168,7 +168,6 @@ impl Video {
             Err(f) if matches!(f.number(), Some(NO_OBJECT | EMPTY_SLOT)) => {}
             Err(f) => return Err(f),
         }
-        self.k.0.close(Node::Encoder);
         match self.k.0.has_pools() {
             Some(false) => return Ok(()),
             Some(true) => {}
@@ -297,7 +296,6 @@ impl Video {
             failures: 0,
         });
         k.scaler(OUT_ENABLE, 0)?;
-        k.0.open(Node::Encoder)?;
         k.one(
             ENC_CREATE,
             &mut encoder_settings(SIZE, encoder_buffer(SIZE), group, to, kbps),
@@ -319,7 +317,6 @@ impl Video {
         let _ = self.k.plain(ENC_STOP);
         let _ = self.k.plain(ENC_RESET);
         let _ = self.k.plain(ENC_DESTROY);
-        self.k.0.close(Node::Encoder);
     }
 
     /// Undoes `start_encoder`, also when that stopped half-way.
@@ -467,6 +464,10 @@ impl Video {
 }
 
 impl VideoSource for Video {
+    fn confined(&mut self) {
+        self.counters.start();
+    }
+
     fn signal(&mut self) -> Signal {
         match self.counters.fps() {
             0 => Signal::None,
