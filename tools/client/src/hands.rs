@@ -1,6 +1,5 @@
 //! Checks the hands of the server from the other side: this computer is the one that they control.
 
-use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -13,13 +12,9 @@ use gluur_client::{Client, Page};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::attached::{ABSOLUTE, Computer, Event, Fault, INPUTS, KEY, RELATIVE, RESTORE, all_held};
 use crate::{Report, enter, password};
 
-/// `input_event` of a 64-bit Linux: time, type, code, value.
-type Event = (u16, u16, i32);
-const KEY: u16 = 1;
-const RELATIVE: u16 = 2;
-const ABSOLUTE: u16 = 3;
 const LEFT: u16 = 272;
 /// Enough for a slow emulated computer.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -29,73 +24,45 @@ struct Hands {
     page: Page,
     events: mpsc::Receiver<Event>,
     lines: PathBuf,
+    computer: Option<Computer>,
+    /// Nothing is typed unless this computer has taken all input devices of the server.
+    guarded: bool,
     /// What the server said last.
     last: Value,
 }
 
-/// Follows all input devices that come from the server.
-fn follow_input() -> (usize, mpsc::Receiver<Event>) {
-    let (send, events) = mpsc::channel();
-    let mut count = 0;
-    for i in 0..32 {
-        let name = std::fs::read_to_string(format!("/sys/class/input/event{i}/device/name"));
-        if !name.is_ok_and(|n| n.contains("Gluur")) {
-            continue;
-        }
-        let mut f = std::fs::File::open(format!("/dev/input/event{i}")).unwrap();
-        count += 1;
-        let send = send.clone();
-        std::thread::spawn(move || {
-            let mut b = [0; 24];
-            while f.read_exact(&mut b).is_ok() {
-                let short = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-                let value = i32::from_le_bytes([b[20], b[21], b[22], b[23]]);
-                // 2 is a key that repeats by itself.
-                if short(16) != 0 && short(16) != 4 && !(short(16) == KEY && value == 2) {
-                    let _ = send.send((short(16), short(18), value));
-                }
-            }
-        });
-    }
-    (count, events)
-}
-
-/// Our disk or CD drive, and never one of the computer itself.
-fn block_device(cd: bool) -> Option<String> {
-    let mut all = std::fs::read_dir("/sys/block").ok()?.flatten();
-    all.find_map(|e| {
-        let name = e.file_name().into_string().ok()?;
-        let vendor = std::fs::read_to_string(e.path().join("device/vendor")).ok()?;
-        let kind = if cd { "sr" } else { "sd" };
-        (name.starts_with(kind) && vendor.trim() == "Gluur").then_some(name)
-    })
-}
-
-/// Our device as the computer sees it.
-fn usb_folder() -> Option<PathBuf> {
-    let all = std::fs::read_dir("/sys/bus/usb/devices").ok()?.flatten();
-    let maker = |p: &PathBuf| std::fs::read_to_string(p.join("manufacturer"));
-    all.map(|e| e.path())
-        .find(|p| maker(p).is_ok_and(|m| m.trim() == "Gluur"))
-}
-
-/// It gets another number each time that it is connected.
-fn usb_number() -> Option<String> {
-    std::fs::read_to_string(usb_folder()?.join("devnum")).ok()
-}
-
 /// As the button of the drive does. The program of the same name is not everywhere.
 #[allow(unsafe_code)]
-fn eject(node: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = rustix::fs::OFlags::NONBLOCK.bits() as i32;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(node)?;
+fn eject(computer: &Computer) -> std::io::Result<()> {
+    let f = computer.open_drive(true, true)?;
     // SAFETY: CDROMEJECT from linux/cdrom.h has no argument, so the kernel touches none of our memory.
     unsafe { rustix::ioctl::ioctl(&f, rustix::ioctl::NoArg::<0x5309>::new())? };
     Ok(())
+}
+
+/// Takes the keyboard and the mice of the server as soon as they are there. Without them nothing may be typed.
+async fn take(r: &mut Report, computer: &Computer) -> Option<mpsc::Receiver<Event>> {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        let e = match computer.take() {
+            Ok(t) => {
+                let names = t.names.join(", ");
+                let events = t.follow();
+                r.check(
+                    true,
+                    &format!("{names} are ours, and only this test hears them"),
+                );
+                return Some(events);
+            }
+            Err(Fault::NotYet(_)) if Instant::now() < end => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            Err(Fault::NotYet(e) | Fault::Refused(e)) => e,
+        };
+        r.check(false, &format!("{e}. Nothing was typed"));
+        return None;
+    }
 }
 
 /// Waits for something that is not told.
@@ -126,6 +93,10 @@ fn role(name: &str) -> Option<String> {
 
 impl Hands {
     async fn send(&mut self, data: &[u8]) {
+        assert!(
+            !self.guarded || all_held(),
+            "the input devices are gone, so nothing more is typed"
+        );
         self.page
             .send(Message::binary(data.to_vec()))
             .await
@@ -142,6 +113,16 @@ impl Hands {
 
     /// Waits until the server says something like this.
     async fn hears(&mut self, what: &str, is: impl Fn(&Value) -> bool) {
+        let ok = self.wait_for(PATIENCE, is).await;
+        let more = if ok {
+            String::new()
+        } else {
+            format!(": {}", self.last)
+        };
+        self.r.check(ok, &format!("{what}{more}"));
+    }
+
+    async fn wait_for(&mut self, limit: Duration, is: impl Fn(&Value) -> bool) -> bool {
         let wait = async {
             loop {
                 let m = self.page.next().await.expect("the connection").unwrap();
@@ -155,13 +136,7 @@ impl Hands {
                 }
             }
         };
-        let ok = tokio::time::timeout(PATIENCE, wait).await.is_ok();
-        let more = if ok {
-            String::new()
-        } else {
-            format!(": {}", self.last)
-        };
-        self.r.check(ok, &format!("{what}{more}"));
+        tokio::time::timeout(limit, wait).await.is_ok()
     }
 
     /// The same, and it may have said that already.
@@ -186,7 +161,11 @@ impl Hands {
     }
 
     async fn sees(&mut self, what: &str, wanted: &[Event]) {
-        let got = self.events(wanted.len(), PATIENCE).await;
+        self.sees_in(what, wanted, PATIENCE).await;
+    }
+
+    async fn sees_in(&mut self, what: &str, wanted: &[Event], limit: Duration) {
+        let got = self.events(wanted.len(), limit).await;
         let ok = got == wanted;
         let more = if ok {
             String::new()
@@ -215,7 +194,13 @@ impl Hands {
         self.r.check(ok, &format!("{what}, after {took} ms"));
     }
 
+    fn computer(&self) -> &Computer {
+        self.computer.as_ref().expect("the numbers")
+    }
+
     async fn keyboard_and_mice(&mut self) {
+        // The input role puts the pointer into the middle.
+        self.events(9, Duration::from_millis(300)).await;
         self.key(4).await;
         self.key(0).await;
         self.sees("a key", &[(KEY, 30, 1), (KEY, 30, 0)]).await;
@@ -267,26 +252,62 @@ impl Hands {
         .await;
     }
 
+    /// Known lines, and every key must arrive. There is no Enter in them.
+    async fn all_letters(&mut self) {
+        self.events(9, Duration::from_millis(300)).await;
+        let start = Instant::now();
+        let keys = lines(SPACE);
+        let mut wanted = Vec::new();
+        for k in keys {
+            self.key(k).await;
+            self.key(0).await;
+            let code = CODES[usize::from(k) - 4];
+            wanted.extend([(KEY, code, 1), (KEY, code, 0)]);
+        }
+        let what = format!("{} letters, complete and in order", wanted.len() / 2);
+        self.sees_in(&what, &wanted, Duration::from_secs(120)).await;
+        println!("info  it took {} ms", start.elapsed().as_millis());
+    }
+
+    /// The computer may look at a new disk by itself, and then it is locked for a moment.
+    async fn takes_out(&mut self, what: &str) {
+        let mut ok = false;
+        for _ in 0..7 {
+            self.ask(json!({ "type": "eject" })).await;
+            let out =
+                |v: &Value| v["drive"]["inserted"].is_null() && v["drive"]["problem"].is_null();
+            ok = self.wait_for(Duration::from_secs(3), out).await;
+            if ok {
+                break;
+            }
+        }
+        self.r.check(ok, what);
+    }
+
     async fn the_cable(&mut self) {
         // The new input role put the pointer into the middle.
         self.events(9, Duration::from_millis(300)).await;
         self.key(6).await;
         self.sees("a key goes down", &[(KEY, 46, 1)]).await;
         // Not a cable, but the computer lets go of the device in the same way.
-        let number = usb_folder().unwrap();
-        let connect = |how| shell(&format!("echo {how} >{}/authorized", number.display()));
-        connect(0);
+        let usb = self.computer().usb().expect("our device");
+        let switch = usb.join("authorized");
+        *RESTORE.lock().unwrap() = Some(switch.clone());
+        std::fs::write(&switch, "0").unwrap();
         self.hears("the cable is out", |v| v["usb"] == "unplugged")
             .await;
+        // The computer has no device that could hear this one, and the server must throw it away.
+        self.guarded = false;
         self.key(7).await;
-        connect(1);
-        self.hears("the cable is in", |v| v["usb"] == "ready").await;
-        let mut count = 0;
-        let found = becomes(|| {
-            (count, self.events) = follow_input();
-            count >= 3
-        });
-        found.await;
+        self.guarded = true;
+        // Before the server hears that the cable is in.
+        self.events(9, Duration::from_millis(500)).await;
+        std::fs::write(&switch, "1").unwrap();
+        *RESTORE.lock().unwrap() = None;
+        let events = take(&mut self.r, self.computer.as_ref().expect("the numbers")).await;
+        self.events = events.expect("the input devices");
+        self.hears_now("the cable is in", |v| v["usb"] == "ready")
+            .await;
         self.key(0).await;
         self.key(8).await;
         self.key(0).await;
@@ -294,22 +315,35 @@ impl Hands {
             .await;
     }
 
-    async fn drive(&mut self, c: &mut Client) {
+    fn usb_number(&self) -> Option<String> {
+        // It gets another number each time that it is connected.
+        std::fs::read_to_string(self.computer().usb().ok()?.join("devnum")).ok()
+    }
+
+    /// `here`: the server runs on this computer too.
+    async fn drive(&mut self, c: &mut Client, here: bool) {
         const SIZE: usize = 3 << 20;
-        let data: Vec<u8> = (0..SIZE / 4)
-            .flat_map(|i| (i as u32 * 7).to_le_bytes())
-            .collect();
+        // Different, so that nothing old passes for the new image.
+        let data = |name: &str| -> Vec<u8> {
+            let step = if name == "b.img" { 11 } else { 7 };
+            let numbers = 0..SIZE as u32 / 4;
+            numbers.flat_map(|i| (i * step + 1).to_le_bytes()).collect()
+        };
         for (name, size) in [("a.iso", SIZE), ("b.img", SIZE), ("small.iso", 4096)] {
             let about = json!({ "name": name, "size": size, "stamp": 1 });
             c.call("POST", "/api/images", Some(about)).await;
             let (_, a) = c
-                .part(&format!("/api/images/{name}"), 0, data[..size].to_vec())
+                .part(
+                    &format!("/api/images/{name}"),
+                    0,
+                    data(name)[..size].to_vec(),
+                )
                 .await;
             self.r
                 .check(a["done"] == true, &format!("{name} is on the device"));
         }
         // From one kind to the other and back, always over the same connection.
-        let number = usb_number();
+        let number = self.usb_number();
         for (name, cd) in [
             ("b.img", false),
             ("a.iso", true),
@@ -323,24 +357,20 @@ impl Hands {
                 d["inserted"] == name && d["cd"] == cd && d["problem"].is_null()
             })
             .await;
-            let mut read = vec![0; SIZE];
+            let (mut read, data) = (vec![0; SIZE], data(name));
             let same = becomes(|| {
-                let Some(d) = block_device(cd) else {
-                    return false;
-                };
-                let f = std::fs::File::open(format!("/dev/{d}"));
+                let f = self.computer().open_drive(cd, false);
                 f.is_ok_and(|f| f.read_exact_at(&mut read, 0).is_ok()) && read == data
             })
             .await;
             self.r.check(same, "the computer reads the same bytes");
             if !cd {
-                let d = block_device(false).unwrap_or_default();
+                let d = self.computer().drive(false).unwrap_or_default();
                 let ro = std::fs::read_to_string(format!("/sys/block/{d}/ro"));
                 self.r
                     .check(ro.is_ok_and(|r| r.trim() == "1"), "it cannot write");
             }
-            let node = format!("/dev/{}", block_device(cd).unwrap_or_default());
-            let open = std::fs::File::open(&node);
+            let open = self.computer().open_drive(cd, false);
             self.r.check(open.is_ok(), "the computer uses the drive");
             self.ask(json!({ "type": "eject" })).await;
             self.hears("the drive is locked and keeps the image", |v| {
@@ -349,7 +379,13 @@ impl Hands {
             .await;
             drop(open);
             if cd {
-                let done = eject(&node);
+                // Others on this computer may look at the CD for a moment.
+                let mut done = Ok(());
+                becomes(|| {
+                    done = eject(self.computer());
+                    done.is_ok()
+                })
+                .await;
                 self.r
                     .check(done.is_ok(), &format!("the eject button: {done:?}"));
                 self.hears("the computer ejects the CD", |v| {
@@ -359,13 +395,9 @@ impl Hands {
                 continue;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
-            self.ask(json!({ "type": "eject" })).await;
-            self.hears("we eject the disk", |v| {
-                v["drive"]["inserted"].is_null() && v["drive"]["problem"].is_null()
-            })
-            .await;
+            self.takes_out("we eject the disk").await;
         }
-        let same = usb_number() == number && number.is_some();
+        let same = self.usb_number() == number && number.is_some();
         self.r.check(same, "all that over one connection");
         self.ask(json!({ "type": "insert", "name": "small.iso", "cd": true }))
             .await;
@@ -374,7 +406,7 @@ impl Hands {
         // The kernel opens an image with the rights of the drive role, and they are not enough here.
         use std::os::unix::fs::PermissionsExt;
         let file = Path::new("state/web/images/a.iso");
-        if file.exists() {
+        if here && file.exists() {
             std::fs::set_permissions(file, PermissionsExt::from_mode(0o600)).unwrap();
             self.ask(json!({ "type": "insert", "name": "a.iso", "cd": false }))
                 .await;
@@ -453,23 +485,119 @@ impl Hands {
     }
 }
 
+/// The codes in linux/input-event-codes.h of the usages 4 to 44 of a keyboard: letters, digits, Enter to Space.
+const CODES: [u16; 41] = [
+    30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45,
+    21, 44, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 28, 1, 14, 15, 57,
+];
+const ENTER: u8 = 40;
+const SPACE: u8 = 44;
+
 /// 2000 letters in 40 lines, each with its number, so that a missing letter is easy to find.
-async fn letters(h: &mut Hands) {
+fn lines(end: u8) -> Vec<u8> {
+    let mut keys = Vec::new();
     for line in 0..40u8 {
         // 1 to 9 are the codes 30 to 38, and 0 is 39.
         let digit = |d: u8| if d == 0 { 39 } else { 29 + d };
-        let mut keys = vec![digit(line / 10), digit(line % 10)];
+        keys.extend([digit(line / 10), digit(line % 10)]);
         keys.extend((0..47).map(|i| 4 + (i + line) % 26));
-        keys.push(40);
-        for k in keys {
-            h.key(k).await;
-            h.key(0).await;
-        }
+        keys.push(end);
+    }
+    keys
+}
+
+async fn letters(h: &mut Hands) {
+    for k in lines(ENTER) {
+        h.key(k).await;
+        h.key(0).await;
     }
 }
 
-/// `part` is what to do: `all` in tools/test-hands.sh, and the others in tools/card-hands.sh.
-pub async fn run(address: SocketAddr, code: &str, lines: &Path, part: &str) -> u32 {
+/// Shows what `attached` would use. It opens nothing.
+pub fn look(id: &str) -> u32 {
+    let mut r = Report {
+        failed: 0,
+        expected: 0.0,
+    };
+    let Some(c) = Computer::new(id) else {
+        r.check(false, "the numbers must look like 1234:abcd");
+        return r.failed;
+    };
+    let usb = c.usb();
+    r.check(usb.is_ok(), &format!("the USB device: {usb:?}"));
+    let inputs = c.inputs();
+    r.check(
+        inputs.len() == INPUTS,
+        &format!("input devices: {inputs:?}"),
+    );
+    let drives = [c.drive(true), c.drive(false)];
+    let both = drives.iter().all(Option::is_some);
+    r.check(both, &format!("drives: {drives:?}"));
+    r.failed
+}
+
+/// The tests on a computer that may be in use for something else: it starts no program, writes no file, and opens only what belongs to the
+/// USB device with these numbers.
+pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) -> u32 {
+    let mut r = Report {
+        failed: 0,
+        expected: 0.0,
+    };
+    let parts: Vec<&str> = parts.split(',').collect();
+    let known = ["keys", "drive", "letters", "cable"];
+    let computer = Computer::new(id).filter(|_| parts.iter().all(|p| known.contains(p)));
+    let Some(computer) = computer else {
+        r.check(false, "the numbers must look like 1234:abcd, and the parts are keys, drive, letters and cable");
+        return r.failed;
+    };
+    // Before the server hears of us at all.
+    let Some(events) = take(&mut r, &computer).await else {
+        return r.failed;
+    };
+    let Some(mut c) = enter(address, code, &password()).await else {
+        r.check(false, "no login");
+        return r.failed;
+    };
+    let mut h = Hands {
+        r,
+        page: c.page().await,
+        events,
+        lines: PathBuf::new(),
+        computer: Some(computer),
+        guarded: true,
+        last: Value::Null,
+    };
+    h.hears("the page has control, and USB and drive are there", |v| {
+        v["mine"] == true && v["ready"] == true && v["usb"] == "ready" && v["drive"].is_object()
+    })
+    .await;
+    for p in parts {
+        println!("info  {p}");
+        match p {
+            "keys" => h.keyboard_and_mice().await,
+            "letters" => h.all_letters().await,
+            "cable" => h.the_cable().await,
+            _ => {
+                h.drive(&mut c, false).await;
+                h.takes_out("the drive is empty at the end").await;
+            }
+        }
+    }
+    let failed = h.r.failed;
+    // The server throws away what waits when the page is gone.
+    drop(h);
+    failed
+}
+
+/// On the device itself, where commands of the shell may be used. `part` is what to do: `all` in tools/test-hands.sh, where the device is
+/// its own computer, and the others in tools/card-hands.sh.
+pub async fn run(
+    address: SocketAddr,
+    code: &str,
+    lines: &Path,
+    part: &str,
+    id: Option<&str>,
+) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
@@ -479,15 +607,14 @@ pub async fn run(address: SocketAddr, code: &str, lines: &Path, part: &str) -> u
         return r.failed;
     };
     let mut events = mpsc::channel().1;
-    let (all, attached) = (part == "all", part == "all" || part == "attached");
-    if attached {
-        let mut count = 0;
-        becomes(|| {
-            (count, events) = follow_input();
-            count >= 3
-        })
-        .await;
-        r.check(count >= 3, &format!("{count} input devices"));
+    let all = part == "all";
+    let computer = id.and_then(Computer::new);
+    if all {
+        let computer = computer.as_ref().expect("the numbers");
+        let Some(e) = take(&mut r, computer).await else {
+            return r.failed;
+        };
+        events = e;
     }
     let page = c.page().await;
     let mut h = Hands {
@@ -495,26 +622,25 @@ pub async fn run(address: SocketAddr, code: &str, lines: &Path, part: &str) -> u
         page,
         events,
         lines: lines.into(),
+        computer,
+        guarded: false,
         last: Value::Null,
     };
     h.hears("the page has control", |v| {
         v["mine"] == true && v["ready"] == true
     })
     .await;
-    if attached {
+    if all {
         h.hears_now("USB and drive are there", |v| {
             v["usb"] == "ready" && v["drive"].is_object()
         })
         .await;
         h.keyboard_and_mice().await;
-    }
-    if all {
         h.a_role_dies_with_a_key_down().await;
         h.the_cable().await;
+        h.guarded = false;
         h.light().await;
-    }
-    if attached {
-        h.drive(&mut c).await;
+        h.drive(&mut c, true).await;
     }
     if part == "letters" {
         letters(&mut h).await;

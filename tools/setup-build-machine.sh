@@ -9,12 +9,12 @@ rust() {
     [ -x "$CARGO_HOME/bin/cargo-deny" ] || cargo install cargo-deny --locked 2>&1 | tail -1
 }
 cross() {
-    local D=$NK/cross-riscv64
+    local D=$NK/cross-$1
     [ -e "$D/done" ] && return
     mkdir -p "$D/debs" "$D/root"
     cd "$D/debs"
     apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances \
-        gcc-riscv64-linux-gnu libc6-dev-riscv64-cross | grep '^[a-z]' | sort -u |
+        gcc-$2-linux-gnu libc6-dev-$3-cross | grep '^[a-z]' | sort -u |
         while read -r p; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done > ../need.txt
     # apt checks the signatures and hashes.
     xargs apt-get download < ../need.txt
@@ -56,7 +56,7 @@ machine() {
 rust & r=$!
 (machine) & m=$!
 (qemu) & q=$!
-(cross) & c=$!
+(cross riscv64 riscv64 riscv64; cross aarch64 aarch64 arm64) & c=$!
 wait $r; wait $c; wait $q; wait $m
 rustc -V
 "$CC_riscv64gc_unknown_linux_musl" --version | head -1

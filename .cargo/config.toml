@@ -4,3 +4,8 @@ linker = "rust-lld"
 rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static",
     # Random numbers only from the system call, never from /dev/urandom: the roles cannot see that file.
     "--cfg", 'getrandom_backend="linux_getrandom"']
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static",
+    "--cfg", 'getrandom_backend="linux_getrandom"']

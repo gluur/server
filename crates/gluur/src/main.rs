@@ -54,6 +54,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
+  --video           `off`: leave the video hardware alone, for a test of the other parts
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
   --filter          `off`: no filter for system calls, for a kernel without them
   --steps <file>    write each step of a test to this file before it is done
@@ -77,6 +78,7 @@ pub struct Options {
     pub kbps: u32,
     /// Pictures from one complete picture to the next.
     pub complete_every: u32,
+    pub video: bool,
     /// Use the crypto engine and grouped sending, where they are there.
     pub engine: bool,
     pub groups: bool,
@@ -109,7 +111,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (30, 3000, None);
-    let (mut engine, mut groups, mut filter) = (true, true, true);
+    let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 10, false, None);
@@ -129,6 +131,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--fps" => fps = number(name, value, 1, 60)?,
             "--kbps" => kbps = number(name, value, 100, 50_000)?,
             "--complete-every" => every = Some(number(name, value, 1, 1000)?),
+            "--video" => video = switch(name, value)?,
             "--engine" => engine = switch(name, value)?,
             "--filter" => filter = switch(name, value)?,
             "--usb-id" => {
@@ -173,6 +176,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         // Every two seconds, so that a stream recovers even if nobody asks.
         complete_every: every.unwrap_or(2 * fps),
         engine,
+        video,
         groups,
         usb,
         images,

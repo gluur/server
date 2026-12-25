@@ -18,7 +18,9 @@
 #   end            takes the USB device away
 #
 # USB_ID must be set for the steps with USB, for example USB_ID=1234:abcd. There is no default. Steps that press buttons need BUTTONS=free.
-# BOARD is nanokvm-pcie if not set.
+# Without that the server gets no lines, so that nothing touches them.
+# On a PCIe card the steps with USB also need USB_ON_CARD=free: the computer in which the card sits must not get any input.
+# `letters` types Enter too, and needs TEXT_FIELD=open. BOARD is nanokvm-pcie if not set. The video hardware is left alone unless VIDEO=on.
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
 cd "$here" || exit 1
 board=${BOARD:-nanokvm-pcie}
@@ -51,12 +53,16 @@ need_buttons() {
 }
 need_usb() {
     [ -n "$USB_ID" ] || { say "FAIL  set USB_ID"; exit 1; }
+    kind=$(cat "${KIND_AT:-/etc/kvm/hw}" 2>/dev/null)
+    case "$kind $USB_ON_CARD" in "beta "* | "pcie free") ;; *) say "FAIL  no USB device on a device of the type \"$kind\""; exit 1 ;; esac
 }
 # Starts a server that is not set up yet, and waits for its code.
 server() {
     rm -rf "$state"
     mkdir -p "$state" || exit 1
-    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 ${USB_ID:+--usb-id "$USB_ID"} ${LINES_AT:+--buttons-at "$LINES_AT"} --key-pace "${pace:-10}" >"$log" 2>&1 &
+    # A folder that is not there: then the server says that there are no buttons.
+    [ "$BUTTONS" = free ] && at=${LINES_AT:-} || at=$here/no-lines
+    ./gluur run --board "$board" --video "${VIDEO:-off}" --state "$state" --listen 0.0.0.0:8443 ${USB_ID:+--usb-id "$USB_ID"} ${at:+--buttons-at "$at"} --key-pace "${pace:-${PACE:-10}}" >"$log" 2>&1 &
     pid=$!
     echo $pid >server.pid
     tries=0
@@ -64,6 +70,9 @@ server() {
     code=$(sed -n 's/^Setup code: //p' "$log")
     [ -n "$code" ] || { say "FAIL  the server does not start"; cat "$log"; finish; exit 1; }
     sleep 3
+    if [ -n "$USB_ID" ] && [ -z "$(cat "$G/gluur/UDC" 2>/dev/null)" ]; then
+        say "FAIL  the server made no USB device: $(grep -i 'usb' "$log" | tail -n 2)"; finish; exit 1
+    fi
 }
 watch() { ./gluur-watch 127.0.0.1:8443 "$code" "$@" 2>&1 | tee -a "$here/hands-steps.txt"; }
 stop() {
@@ -83,6 +92,13 @@ look)
     say "info  controller: $c, $(cat "/sys/class/udc/$c/state" 2>&1), $(cat "/sys/class/udc/$c/current_speed" 2>&1), suspended $(cat "/sys/class/udc/$c/device/gadget/suspended" 2>&1)"
     say "info  role: $(cat /proc/cviusb/otg_role 2>&1)"
     for g in "$G"/*/; do [ -d "$g" ] && say "info  USB device $g: \"$(cat "$g/UDC")\", $(ls "$g/functions" | tr '\n' ' ')"; done
+    for p in /proc/[0-9]*; do
+        for f in "$p"/fd/*; do
+            case "$(readlink "$f" 2>/dev/null)" in
+            /dev/hidg* | /dev/cvi-* | /dev/cvi_* | /dev/watchdog*) say "info  process ${p#/proc/} ($(cat "$p/comm")) has $(readlink "$f")" ;;
+            esac
+        done
+    done
     ;;
 buttons)
     need_buttons
@@ -140,6 +156,7 @@ serve)
     ;;
 letters)
     need_usb
+    [ "$TEXT_FIELD" = open ] || { say "FAIL  this types lines with Enter into the computer. Set TEXT_FIELD=open when an empty text field is open there"; exit 1; }
     case $2 in '' | *[!0-9]*) say "FAIL  say how many ms"; exit 1 ;; esac
     pace=$2
     server

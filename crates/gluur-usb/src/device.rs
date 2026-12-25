@@ -167,6 +167,19 @@ fn controller(folder: &Path) -> io::Result<String> {
     }
 }
 
+/// The kernel makes no more HID functions than this, connected or not; s8, 4.
+const HID_MAX: usize = 4;
+
+/// How many of them are not ours.
+fn other_hid(gadgets: &Path) -> io::Result<usize> {
+    let mut count = 0;
+    for other in names(gadgets)?.iter().filter(|n| *n != NAME) {
+        let functions = names(&gadgets.join(other).join("functions")).unwrap_or_default();
+        count += functions.iter().filter(|f| f.starts_with("hid.")).count();
+    }
+    Ok(count)
+}
+
 fn is_defined(root: &Path, device: &Device, controller: &str) -> bool {
     let same = |s: &Setting| {
         let path = root.join(&s.path);
@@ -267,6 +280,13 @@ pub fn define(device: &Device) -> io::Result<()> {
     } else {
         if root.exists() {
             remove(&root)?;
+        }
+        // Otherwise the kernel says only "no such device".
+        let used = other_hid(gadgets)?;
+        if used + 3 > HID_MAX {
+            return Err(io::Error::other(format!(
+                "other USB devices keep {used} of the {HID_MAX} keyboards and mice that the kernel allows, also when they are not connected, and we need 3"
+            )));
         }
         if let Err(e) = create(&root, device, &controller) {
             let _ = remove(&root);

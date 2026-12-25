@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build the release programs for this PC and for the SG2002, on the build machine:
+# Build the release programs for this PC and for the SG2002, and gluur-watch for a Raspberry Pi with 64 bits, on the build machine:
 #   tools/build.sh [cargo arguments]
-# Results: out/x86_64/ and out/riscv64/.
+# Results: out/x86_64/, out/riscv64/ and out/aarch64/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
@@ -15,7 +15,10 @@ wait $card; wait $pc
 # For any Linux PC: nothing from this machine is needed to run it.
 PC=x86_64-unknown-linux-gnu
 CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static --cfg getrandom_backend="linux_getrandom"' cargo build -q --release --locked --target $PC -p gluur-client -p gluur
-mkdir -p out/riscv64 out/x86_64
+PI=aarch64-unknown-linux-musl
+CARGO_TARGET_DIR=$T/watch cargo build -q --release --locked --target $PI -p gluur-client
+mkdir -p out/riscv64 out/x86_64 out/aarch64
+cp "$T/watch/$PI/release/gluur-watch" out/aarch64/
 [ -f "$T/card/$RV/release/gluur-watch" ] && cp "$T/card/$RV/release/gluur-watch" out/riscv64/
 for b in gluur gluur-bench; do
     [ -f "$T/card/$RV/release/$b" ] && cp "$T/card/$RV/release/$b" out/riscv64/
@@ -23,7 +26,7 @@ for b in gluur gluur-bench; do
 done
 cp "$T/watch/$PC/release/gluur-watch" "$T/watch/$PC/release/gluur" out/x86_64/
 cp "$T/release/gluur-sign" out/x86_64/
-for f in out/riscv64/*; do
+for f in out/riscv64/* out/aarch64/*; do
     file "$f" 2>/dev/null || true
     if "$X/bin/riscv64-linux-gnu-readelf" -l "$f" | grep -q INTERP; then echo "$f is not static" >&2; exit 1; fi
 done

@@ -68,13 +68,20 @@ mkdir -p $G/configs/c.1 $G/functions/mass_storage.0; ln -s $G/functions/mass_sto
 server --usb-id 1d6b:0104; ready 'web: listening'; sleep 2
 says 'another program uses the USB port'
 is "only the other device" "$(gadget)" other
-stop; echo >$G/UDC; rm $G/configs/c.1/mass_storage.0; rmdir $G/configs/c.1 $G/functions/mass_storage.0 $G
+stop; echo >$G/UDC
+echo "== it is not connected any more, but keeps its keyboard and mice"
+for i in 0 1 2; do mkdir $G/functions/hid.$i; done
+server --usb-id 1d6b:0104; ready 'web: listening'; sleep 2
+says 'keep 3 of the 4 keyboards and mice'
+is "nothing of ours is left" "$(gadget)" other
+if mkdir $G/functions/hid.3 && ! mkdir $G/functions/hid.4 2>/dev/null; then echo "ok    the kernel allows 4"; else echo "FAIL  the kernel does not allow 4"; fi
+stop; rmdir $G/functions/hid.*; rm $G/configs/c.1/mass_storage.0; rmdir $G/configs/c.1 $G/functions/mass_storage.0 $G
 
 echo "== everything"
 # These numbers are for this machine only.
 down; rm -rf state; server --usb-id 1d6b:0104; ready '^Setup code'; sleep 3
 is "both buttons are up after the start" "$(levels)" "0 0 "
-./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' server.txt)" hands /lines all || cat server.txt
+./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' server.txt)" hands /lines all 1d6b:0104 || cat server.txt
 grep -v 'video\|encoder' server.txt | tail -n 40
 ls -ln state state/web/images
 echo "== the server starts again while an image is in the drive"
@@ -96,13 +103,39 @@ echo "== writes without the server, with the cable out and in"
 stop
 (sleep 2; echo 0 >/sys/bus/usb/devices/1-1/authorized; sleep 2; echo 1 >/sys/bus/usb/devices/1-1/authorized) &
 ./gluur-watch writes 8
+echo "== a computer that is in use"
+rm -rf state; server --usb-id 1209:0001 --key-pace 2 --video off; ready '^Setup code'; sleep 3
+code=$(sed -n 's/^Setup code: //p' server.txt)
+is "no video role" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'role [v]ideo')" 0
+is "nor was there one" "$(grep -c 'video role\|^video:' server.txt)" 0
+is "the others are there" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -o 'role [wid][a-z]*' | sort -u | wc -l)" 3
+./gluur-watch look 1209:0001
+./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0002 >a.txt; is "other numbers are refused" "$(grep -c 'Nothing was typed' a.txt)" 1
+./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0001 keys,letters,drive,cable >a.txt 2>&1 & p=$!
+n=0; until grep -q 'are ours' a.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+for e in $(sed -n 's/^ok *\(event.*\) are ours.*/\1/p' a.txt | head -n 1 | tr -d ,); do cat /dev/input/$e >heard.$e 2>/dev/null & done
+sleep 1; is "another program listens to three" "$(ls heard.* | wc -l)" 3
+./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0001 >b.txt; is "when another program has them, nothing is typed" "$(grep -c 'cannot be taken.*Nothing was typed' b.txt)" 1
+wait $p; cat a.txt; is "it says so" "$(grep -c '^result: PASS' a.txt)" 1
+is "the other program heard nothing" "$(cat heard.* | wc -c)" 0
+stop
 echo "== the steps for the card"
 export USB_ID=1d6b:0104 LINES_AT=/lines KIND_AT=/lines/hw
 sh card-hands.sh buttons >/dev/null
 is "without the owner's yes no button was touched" "$(grep -c BUTTONS=free hands-steps.txt)" 1
-export BUTTONS=free SECONDS_LONG=5
+unset BUTTONS
+sh card-hands.sh image >/dev/null; is "a card in a computer gets no USB device" "$(grep -c 'no USB device on' hands-steps.txt)" 1
+export USB_ON_CARD=free
+down; sh card-hands.sh image; is "without the owner's yes the lines stay as they are" "$(levels)" "1 1 "
+sh card-hands.sh letters 2 >/dev/null; is "no Enter without a text field" "$(grep -c 'TEXT_FIELD=open' hands-steps.txt)" 1
+export BUTTONS=free SECONDS_LONG=5 TEXT_FIELD=open
+# It shows that a program hears the keys when nobody has taken them.
+# Again and again, because each step makes a new device.
+for e in 0 1 2; do while [ ! -e enough ]; do cat /dev/input/event$e >>heard.all 2>/dev/null; sleep 0.2; done & done
 for s in look buttons killed image writes serve 'letters 2' end; do sh card-hands.sh $s 2>&1 | sed 's/^== /-- /' ; done
 is "nothing is left" "$(gadget)" ""
+touch enough
+if [ "$(cat heard.all | wc -c)" -gt 1000 ]; then echo "ok    a program hears what nobody has taken"; else echo "FAIL  nothing heard"; fi
 is "both buttons are up" "$(levels)" "0 0 "
 echo "== end"
 reboot -f
@@ -110,7 +143,7 @@ INIT
 chmod 755 "$W/disk/init"
 (cd "$W/disk" && find . | cpio -o -H newc --quiet | gzip -1) >"$W/disk.gz"
 export LD_LIBRARY_PATH=$M/usr/lib/x86_64-linux-gnu
-timeout "${LIMIT:-560}" "$M/usr/bin/qemu-system-riscv64" -machine sifive_u -bios "$M/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin" \
+timeout "${LIMIT:-590}" "$M/usr/bin/qemu-system-riscv64" -machine sifive_u -bios "$M/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin" \
     -m 1024 -smp 2 -nographic -no-reboot -kernel "$(ls "$B"/boot/vmlinu[xz]-* | tail -1)" -initrd "$W/disk.gz" \
     -append "console=ttySIF0 quiet panic=-1" </dev/null | tr -d '\r' | sed '/^== end/q' | tee out/hands.txt
 grep -q '^== end' out/hands.txt && ! grep -q '^FAIL' out/hands.txt

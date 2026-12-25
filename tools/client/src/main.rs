@@ -1,5 +1,6 @@
 //! `gluur-watch`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
+mod attached;
 mod hands;
 mod update;
 mod writes;
@@ -22,6 +23,8 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
        gluur-watch <address:port> <setup code or -> update <file>
        gluur-watch <address:port> <setup code or -> visit <version expected>
+       gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters,cable]
+       gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
@@ -36,6 +39,9 @@ others are steps of tools/card-hands.sh.
 
 With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
 setup, which is in the file gluur-watch.password.
+
+With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
+one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
 
 With `writes` it uses no server and writes to the USB device on this board.
 ";
@@ -333,12 +339,31 @@ fn main() -> ExitCode {
             }
         }));
     }
-    if args.len() == 5 && args[2] == "hands" {
+    if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
+        return end(hands::look(&args[1]));
+    }
+    if let [address, code, "attached", id, parts @ ..] =
+        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && parts.len() <= 1
+        && let Ok(address) = address.parse()
+    {
+        let parts = parts.first().unwrap_or(&"keys,drive");
+        let failed = runtime().block_on(hands::attached(address, code, id, parts));
+        attached::leave();
+        return end(failed);
+    }
+    if matches!(args.len(), 5 | 6) && args[2] == "hands" {
         let Ok(address) = args[0].parse() else {
             eprint!("{HELP}");
             return ExitCode::from(2);
         };
-        return end(runtime().block_on(hands::run(address, &args[1], args[3].as_ref(), &args[4])));
+        return end(runtime().block_on(hands::run(
+            address,
+            &args[1],
+            args[3].as_ref(),
+            &args[4],
+            args.get(5).map(String::as_str),
+        )));
     }
     let parsed = (|| {
         let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
@@ -391,7 +416,8 @@ fn main() -> ExitCode {
 fn runtime() -> tokio::runtime::Runtime {
     // The release build ends at a panic, so say what that means first.
     std::panic::set_hook(Box::new(|p| {
-        println!("FAIL  the test stopped: {p}\nresult: FAIL")
+        println!("FAIL  the test stopped: {p}\nresult: FAIL");
+        attached::leave();
     }));
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

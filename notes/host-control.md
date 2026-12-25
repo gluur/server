@@ -10,6 +10,7 @@ what was not is at the end.
 | `--usb-id 1234:abcd` | no USB device: no keyboard, mouse and drive, and the log says so. Everything else works. There is no default, because the owner has not decided on numbers |
 | `--images <folder>` | images are in `<state>/web/images`. The folder must be empty or ours, and its file system must know users, so not exFAT |
 | `--key-pace <ms>` | 10 ms from one keyboard report to the next |
+| `--video off` | the video hardware is used. With `off` it is left alone, for tests of the other parts |
 | `--large-cd on` | images from 2,359,296,000 bytes on cannot be a CD, as the stock kernel needs it. With our kernel this can be `on` |
 
 ## Buttons and light
@@ -73,3 +74,6 @@ and after a role that hangs in less than 8 s, `alpha`, a missing line, no number
 the levels of the real lines, and images above the CD limit.
 
 `tools/card-hands.sh` has the steps for section 8 of the spec. All of them except `light` and `restart` ran in the virtual machine.
+
+Later: with a Raspberry Pi as the computer, see [card-hands-2.md](card-hands-2.md). The kernel allows 4 HID functions in total, so another USB device with more than one
+keeps ours away even when it is not connected; the server says so.

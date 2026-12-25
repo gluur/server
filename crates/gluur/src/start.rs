@@ -94,7 +94,7 @@ pub fn folders(options: &Options) -> io::Result<()> {
         state.join(sandbox::DRIVE),
         std::fs::Permissions::from_mode(0o755),
     )?;
-    if !sim {
+    if !sim && options.video {
         encoder_firmware(&state.join("video"))?;
     }
     let id = Role::Web.id();
@@ -402,7 +402,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             if ran && role.running.is_none() && role.name == "input" {
                 watch.release();
             }
-            if role.running.is_none() && Instant::now() >= role.start {
+            let wanted = options.video || role.name != "video";
+            if wanted && role.running.is_none() && Instant::now() >= role.start {
                 role.spawn(options)?;
                 *new = true;
             }
