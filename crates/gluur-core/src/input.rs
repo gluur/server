@@ -25,6 +25,13 @@ pub enum ToInput {
         y: u16,
         wheel: i8,
     },
+    /// The same for a mouse that says how far it moved. Some start menus understand only that.
+    Move {
+        buttons: u8,
+        dx: i8,
+        dy: i8,
+        wheel: i8,
+    },
     /// Let go of all keys and mouse buttons.
     Release,
     /// Press the power or reset button. The input role decides whether it may, and for how long.
@@ -58,6 +65,19 @@ impl ToInput {
                     return Err(Bad::Value("wheel"));
                 }
             }
+            ToInput::Move {
+                buttons,
+                dx,
+                dy,
+                wheel,
+            } => {
+                if buttons & !BUTTONS != 0 {
+                    return Err(Bad::Value("button"));
+                }
+                if [dx, dy, wheel].contains(&&i8::MIN) {
+                    return Err(Bad::Value("move"));
+                }
+            }
             ToInput::Release | ToInput::Press(_) => {}
         }
         Ok(())
@@ -84,6 +104,15 @@ impl Message for ToInput {
                 out.extend_from_slice(&y.to_le_bytes());
                 out.extend_from_slice(&wheel.to_le_bytes());
             }
+            ToInput::Move {
+                buttons,
+                dx,
+                dy,
+                wheel,
+            } => {
+                let [dx, dy, wheel] = [dx, dy, wheel].map(|v| v.to_le_bytes()[0]);
+                out.extend_from_slice(&[5, *buttons, dx, dy, wheel]);
+            }
             ToInput::Release => out.push(3),
             ToInput::Press(p) => out.extend_from_slice(&[4, p.number()]),
         }
@@ -105,6 +134,12 @@ impl Message for ToInput {
             },
             3 => ToInput::Release,
             4 => ToInput::Press(Press::from_number(f.u8()?)?),
+            5 => ToInput::Move {
+                buttons: f.u8()?,
+                dx: f.i8()?,
+                dy: f.i8()?,
+                wheel: f.i8()?,
+            },
             k => return Err(Bad::Kind(k)),
         };
         m.check()?;
@@ -127,7 +162,9 @@ impl Held {
                 let any = *modifiers != 0 || keys.iter().any(|k| *k != 0);
                 self.keys = any.then_some(now);
             }
-            ToInput::Mouse { buttons, .. } => self.buttons = (*buttons != 0).then_some(now),
+            ToInput::Mouse { buttons, .. } | ToInput::Move { buttons, .. } => {
+                self.buttons = (*buttons != 0).then_some(now)
+            }
             ToInput::Release => *self = Held::default(),
             ToInput::Press(_) => {}
         }
@@ -142,8 +179,7 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{DriveState, Image};
-    use crate::power::{Busy, FromInput, PowerState};
+    use crate::power::{Busy, Computer, FromInput, PowerState, Usb};
     use crate::random::Random;
 
     fn read(bytes: &[u8]) -> Result<ToInput, Bad> {
@@ -197,10 +233,10 @@ mod tests {
     #[test]
     fn random_bytes_do_no_harm() {
         survives::<ToInput>(4);
-        survives::<FromInput>(4);
+        survives::<FromInput>(3);
         let mut random = Random::new(3);
         for _ in 0..300_000 {
-            let bytes = random.nearly(4, 10);
+            let bytes = random.nearly(5, 10);
             if let Ok(ToInput::Mouse { buttons, x, y, .. }) = read(&bytes) {
                 assert!(buttons <= BUTTONS && x <= MOUSE_MAX && y <= MOUSE_MAX);
             }
@@ -211,18 +247,20 @@ mod tests {
     }
 
     #[test]
-    fn the_state_of_power_and_drive_survives_the_way() {
-        let mut all = vec![FromInput::Power(None), FromInput::Drive(None)];
-        for inserted in [None, Image::new("a.iso")] {
-            for problem in [false, true] {
-                let inserted = inserted.clone();
-                all.push(FromInput::Drive(Some(DriveState { inserted, problem })));
-            }
+    fn the_state_of_power_and_usb_survives_the_way() {
+        let mut all = vec![FromInput::Power(None), FromInput::Usb(None)];
+        for usb in [Usb::Unplugged, Usb::Asleep, Usb::Ready] {
+            all.push(FromInput::Usb(Some(usb)));
         }
-        for on in [None, Some(false), Some(true)] {
+        for computer in [
+            Computer::Unknown,
+            Computer::On,
+            Computer::Off,
+            Computer::Blinking,
+        ] {
             let pressing = Press::ALL.map(Busy::Pressing);
             for busy in pressing.into_iter().chain([Busy::No, Busy::Waiting]) {
-                all.push(FromInput::Power(Some(PowerState { on, busy })));
+                all.push(FromInput::Power(Some(PowerState { computer, busy })));
             }
         }
         for m in all {

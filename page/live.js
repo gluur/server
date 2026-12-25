@@ -8,11 +8,11 @@ const PATIENCE = 6000;
 /** @typedef {"connecting" | "live" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
 
 /** @typedef {"short" | "long" | "reset"} Press */
-/** @typedef {{ on: boolean | null, pressing: Press | null, waiting: boolean }} Power */
-/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, drive: import("./drive.js").Drive | null }} Control who controls the computer */
+/** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean }} Power */
+/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, ready: false, power: null, drive: null };
+const NOBODY = { mine: false, taken: false, ready: false, power: null, usb: null, drive: null };
 
 export class Live {
   /**
@@ -74,9 +74,9 @@ export class Live {
     this.ask({ type: "control" });
   }
 
-  /** @param {string} name an image on the device */
-  insert(name) {
-    this.ask({ type: "insert", name });
+  /** @param {string} name an image on the device @param {boolean} cd */
+  insert(name, cd) {
+    this.ask({ type: "insert", name, cd });
   }
 
   eject() {

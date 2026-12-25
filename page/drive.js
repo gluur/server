@@ -4,7 +4,8 @@
 import { call, problem, sendPart } from "./api.js";
 import { get } from "./dom.js";
 
-/** @typedef {{ inserted: string | null, problem: boolean }} Drive */
+/** @typedef {"image" | "cdSize" | "locked"} Problem */
+/** @typedef {{ inserted: string | null, cd: boolean, problem: Problem | null, cdLimit: number }} Drive */
 /** @typedef {{ name: string, size: number, received: number }} Image */
 
 /** Bytes in one request. The device takes up to twice as many. */
@@ -37,7 +38,7 @@ export function bytes(n) {
 
 export class DrivePanel {
   /**
-   * @param {{ insert: (name: string) => void, eject: () => void, login: () => void }} actions
+   * @param {{ insert: (name: string, cd: boolean) => void, eject: () => void, login: () => void }} actions
    */
   constructor(actions) {
     this.actions = actions;
@@ -65,8 +66,13 @@ export class DrivePanel {
     const old = JSON.stringify(this.drive);
     this.drive = drive;
     if (JSON.stringify(drive) === old) return;
-    stateLine.textContent = drive?.inserted ? `The computer sees ${drive.inserted}.${drive.problem ? " The other image could not be inserted." : ""}`
-      : drive?.problem ? "This image could not be inserted. The drive is empty." : "The drive is empty.";
+    const is = drive?.inserted ? `The computer sees ${drive.inserted} as a ${drive.cd ? "CD" : "USB disk"}.` : "The drive is empty.";
+    const texts = {
+      image: " The image could not be inserted.",
+      cdSize: " The image is too small or too large for a CD.",
+      locked: " The computer has locked the drive. Eject it on the computer first.",
+    };
+    stateLine.textContent = is + (drive?.problem ? texts[drive.problem] : "");
     ejectButton.hidden = !drive?.inserted;
     this.draw();
   }
@@ -98,13 +104,23 @@ export class DrivePanel {
     about.append(image.name, more);
     li.append(about);
     if (image.name === this.drive?.inserted) return li;
-    if (whole) {
+    /** @param {string} name @param {boolean} cd */
+    const insert = (name, cd) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = "Insert";
-      b.setAttribute("aria-label", `Insert ${image.name}`);
-      b.addEventListener("click", () => this.actions.insert(image.name));
+      b.textContent = name;
+      b.setAttribute("aria-label", `${name} ${image.name}`);
+      b.addEventListener("click", () => this.actions.insert(image.name, cd));
       li.append(b);
+    };
+    if (whole && image.name.toLowerCase().endsWith(".iso")) {
+      // Many images of installers work both ways, and some only in one.
+      const fits = image.size < (this.drive?.cdLimit ?? 0);
+      if (fits) insert("As CD", true);
+      else more.textContent += ". Too large for a CD.";
+      insert("As disk", false);
+    } else if (whole) {
+      insert("Insert", false);
     }
     const b = document.createElement("button");
     b.type = "button";

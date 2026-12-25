@@ -433,7 +433,7 @@ async fn delete_image(
 ) -> Result<Response, Refusal> {
     let drive = app.desk.borrow().drive.clone();
     let inserted = drive.and_then(|d| d.inserted);
-    if inserted.is_some_and(|i| i.name() == name) {
+    if inserted.is_some_and(|(i, _)| i.name() == name) {
         return Err(Problem::Inserted.into());
     }
     crate::log(&format!("deletes the image {name:?}"));

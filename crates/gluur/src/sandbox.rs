@@ -23,21 +23,28 @@ pub const FIRMWARE: &str = "/usr/share/fw_vcodec/coda980.bin";
 /// The name of an empty folder, for roles that need no files.
 pub const NOTHING: &str = "nothing";
 
+/// The folder of the drive role: its own processes in `proc`, and the settings of the [`DRIVES`].
+pub const DRIVE: &str = "drive";
+pub const DRIVES: [&str; 2] = ["cd", "disk"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Web,
     Video,
     Input,
+    /// Changes the image in the virtual drive. That can wait for the computer, so the input role cannot do it.
+    Drive,
 }
 
 impl Role {
-    pub const ALL: [Role; 3] = [Role::Web, Role::Video, Role::Input];
+    pub const ALL: [Role; 4] = [Role::Web, Role::Video, Role::Input, Role::Drive];
 
     pub fn name(self) -> &'static str {
         match self {
             Role::Web => "web",
             Role::Video => "video",
             Role::Input => "input",
+            Role::Drive => "drive",
         }
     }
 
@@ -47,6 +54,7 @@ impl Role {
             Role::Web => 8101,
             Role::Video => 8102,
             Role::Input => 8103,
+            Role::Drive => 8104,
         }
     }
 }
@@ -66,6 +74,7 @@ impl Place {
             Role::Web => options.state.join("web"),
             Role::Video => options.state.join("video"),
             Role::Input => options.state.join(NOTHING),
+            Role::Drive => options.state.join(DRIVE),
         };
         // The simulated input finds the simulated screen by name, so these two must see it.
         let sees_all = options.board == "sim" && role != Role::Web;
@@ -84,7 +93,35 @@ impl Place {
     }
 }
 
-fn is_root() -> bool {
+/// From here on the process and its children have their own view of the file system: what we mount, no other program sees, and it goes
+/// away with us.
+pub fn own_mounts() -> io::Result<()> {
+    use rustix::mount::{MountPropagationFlags as Flags, mount_change};
+    // SAFETY: this changes only the mounts, no memory and no open files that others rely on.
+    unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNS)? };
+    mount_change("/", Flags::PRIVATE | Flags::REC)?;
+    Ok(())
+}
+
+/// Fills the folder of the drive role. The kernel opens an image by the name that the open file has in `proc`; s8-host-control.md, 7.
+pub fn drive_folder(options: &Options, settings: Option<&[PathBuf; 2]>) -> io::Result<()> {
+    use rustix::mount::{MountFlags as Flags, mount, mount_bind};
+    let root = options.state.join(DRIVE);
+    // Only processes, and of those only its own.
+    mount(
+        "proc",
+        root.join("proc"),
+        "proc",
+        Flags::NOSUID | Flags::NODEV | Flags::NOEXEC,
+        Some(c"hidepid=2,subset=pid"),
+    )?;
+    for (from, to) in settings.into_iter().flatten().zip(DRIVES) {
+        mount_bind(from, root.join(to))?;
+    }
+    Ok(())
+}
+
+pub fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
@@ -180,7 +217,7 @@ pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
         steps::note("install the filter");
         install(place.role)?;
     } else {
-        eprintln!("{}: NO filter for system calls", place.role.name());
+        gluur_core::log!("{}: NO filter for system calls", place.role.name());
     }
     steps::mark(format!("{layers:?} done"));
     Ok(())
@@ -290,8 +327,13 @@ const WEB: Calls = &[
     libc::SYS_unlink,
 ];
 
-/// To check the images that it gets as open files.
-const INPUT: Calls = &[libc::SYS_fstat];
+/// To check the images that it gets as open files, and to change the settings of the drive.
+const DRIVE_CALLS: Calls = &[
+    libc::SYS_fstat,
+    libc::SYS_newfstatat,
+    libc::SYS_openat,
+    libc::SYS_statx,
+];
 
 const NON_BLOCKING: u32 = 0x5421;
 
@@ -299,8 +341,8 @@ fn install(role: Role) -> io::Result<()> {
     let mut calls: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     let own: Calls = match role {
         Role::Web => WEB,
-        Role::Input => INPUT,
-        Role::Video => &[],
+        Role::Drive => DRIVE_CALLS,
+        Role::Video | Role::Input => &[],
     };
     for c in COMMON.iter().chain(own) {
         calls.insert(*c, Vec::new());
@@ -321,7 +363,7 @@ fn install(role: Role) -> io::Result<()> {
     let requests: &[u32] = match role {
         Role::Web => &board_sg2002::PACKET_REQUESTS,
         Role::Video => &board_sg2002::VIDEO_REQUESTS,
-        Role::Input => &[],
+        Role::Input | Role::Drive => &[],
     };
     let requests = requests.iter().chain([&NON_BLOCKING]);
     calls.insert(

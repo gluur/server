@@ -7,7 +7,7 @@ mod common;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Dir, Output, PASSWORD, Server, eventually};
+use common::{Dir, Output, PASSWORD, Server, eventually, lines};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -490,6 +490,48 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_captured_mouse_tells_how_far_it_moved() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.click("#keys-open").await;
+    t.sees("Capture mouse").await;
+    t.picture("keys").await;
+    t.click("#capture").await;
+    t.until("document.pointerLockElement === document.querySelector('#stage')")
+        .await;
+    for (x, buttons) in [(600, 0), (640, 0), (640, 1), (640, 0)] {
+        t.mouse("mouseMoved", &json!([x, 400]), buttons).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // This browser without a screen reports one large movement, to the place of the press. It does not fit into one step of the mouse.
+    let steps = [
+        (127, 127),
+        (127, 127),
+        (127, 127),
+        (127, 19),
+        (127, 0),
+        (5, 0),
+    ];
+    let wanted = steps.map(|(x, y)| format!("move 01 {x} {y} 0"));
+    eventually("the mouse moves", || {
+        let got = lines(&server.dir.0.join("sim/sim-input.log"));
+        got.windows(6).any(|w| w == wanted).then_some(())
+    });
+    t.js("document.exitPointerLock()").await;
+    t.until("document.pointerLockElement === null").await;
+    t.click("#stage").await;
+    eventually("it shows places again", || {
+        let last = server.record();
+        last.lines().last()?.starts_with("mouse").then_some(())
+    });
+    t.js("{ const e = document.querySelector('#usb'); e.textContent = 'The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.'; e.hidden = false; }").await;
+    t.picture("usb").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_missing_picture_is_explained() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
@@ -519,9 +561,41 @@ async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {
     t.until("document.querySelector('#upload').hidden && !document.querySelector('#image-choose').disabled")
         .await;
     t.click("#images button").await;
-    t.sees("The computer sees my disk.img.").await;
+    t.sees("The computer sees my disk.img as a USB disk.").await;
     t.picture("drive").await;
     assert_eq!(server.drive(), ["insert disk 9000000 my disk.img"]);
+
+    // An .iso can be both.
+    let iso = files.0.join("install.iso");
+    let mut data = vec![7; 700_000];
+    data[16 * 2048 + 1..][..5].copy_from_slice(b"CD001");
+    data[16 * 2048 + 40..][..32].copy_from_slice(format!("{:32}", "INSTALL").as_bytes());
+    std::fs::write(&iso, data).unwrap();
+    t.choose("#image-file", &iso).await;
+    t.sees("As CD").await;
+    t.picture("drive-iso").await;
+    t.click("button[aria-label='As CD install.iso']").await;
+    t.sees("The computer sees install.iso as a CD.").await;
+    t.click("#images button").await;
+    t.sees("The computer sees my disk.img as a USB disk.").await;
+    t.click("button[aria-label='As disk install.iso']").await;
+    t.sees("The computer sees install.iso as a USB disk.").await;
+    t.click("#images button").await;
+    t.sees("The computer sees my disk.img as a USB disk.").await;
+    let last = [
+        "insert cd 700000 INSTALL",
+        "eject",
+        "insert disk 9000000 my disk.img",
+        "eject",
+        "insert disk 700000 install.iso",
+    ];
+    assert_eq!(server.drive()[2..7], last);
+    t.click("button[aria-label='Delete install.iso']").await;
+    t.sees("Really delete").await;
+    t.click("button[aria-label='Really delete install.iso']")
+        .await;
+    t.until("document.querySelector('#images').children.length === 1")
+        .await;
 
     let bad = files.0.join("notes.txt");
     std::fs::write(&bad, "x").unwrap();

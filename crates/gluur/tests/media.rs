@@ -98,7 +98,11 @@ async fn an_image_is_uploaded_inserted_and_ejected() {
 
     let mut page = c.page().await;
     has_control(&mut page).await;
-    ask(&mut page, json!({ "type": "insert", "name": "a disk.iso" })).await;
+    ask(
+        &mut page,
+        json!({ "type": "insert", "name": "a disk.iso", "cd": true }),
+    )
+    .await;
     hears(&mut page, "inserted", |v| {
         v["drive"]["inserted"] == "a disk.iso"
     })
@@ -144,21 +148,28 @@ async fn an_image_is_uploaded_inserted_and_ejected() {
 }
 
 #[tokio::test]
-async fn a_new_input_role_has_an_empty_drive() {
+async fn the_disk_stays_when_the_drive_role_starts_again() {
     let server = Server::start();
     let mut c = server.owner().await;
     upload(&mut c, "a.img", b"some disk").await;
     let mut page = c.page().await;
     has_control(&mut page).await;
-    let insert = json!({ "type": "insert", "name": "a.img" });
+    let insert = json!({ "type": "insert", "name": "a.img", "cd": false });
     ask(&mut page, insert.clone()).await;
     hears(&mut page, "inserted", |v| v["drive"]["inserted"] == "a.img").await;
-    signal(&server, "input", Signal::KILL);
-    hears(&mut page, "empty", |v| {
-        v["ready"] == true && v["drive"].is_object() && v["drive"]["inserted"].is_null()
+    signal(&server, "drive", Signal::KILL);
+    hears(&mut page, "the role is gone", |v| v["drive"].is_null()).await;
+    hears(&mut page, "still inserted", |v| {
+        v["drive"]["inserted"] == "a.img" && v["drive"]["cd"] == false
     })
     .await;
-    // It works with the new one too.
+    assert_eq!(server.drive().len(), 1);
+    // The new one works too.
+    ask(&mut page, json!({ "type": "eject" })).await;
+    hears(&mut page, "empty", |v| {
+        v["drive"].is_object() && v["drive"]["inserted"].is_null()
+    })
+    .await;
     ask(&mut page, insert).await;
     hears(&mut page, "inserted", |v| v["drive"]["inserted"] == "a.img").await;
     assert_eq!(server.drive().last().unwrap(), "insert disk 9 a.img");
@@ -303,7 +314,10 @@ async fn only_the_page_with_control_uses_the_drive() {
     upload(&mut c, "bad.iso", b"not a cd").await;
     let mut a = c.page().await;
     has_control(&mut a).await;
-    let insert = |name: &str| json!({ "type": "insert", "name": name });
+    let insert = |name: &str| {
+        let cd = name.ends_with(".iso");
+        json!({ "type": "insert", "name": name, "cd": cd })
+    };
     let mut b = other(&server).await.page().await;
     hears(&mut b, "somebody else", |v| {
         v["taken"] == true && v["mine"] == false
@@ -325,10 +339,10 @@ async fn only_the_page_with_control_uses_the_drive() {
     // An image that is none, and one that is not there. Neither harms anything.
     for name in ["bad.iso", "none.iso"] {
         ask(&mut a, insert(name)).await;
-        hears(&mut a, name, |v| v["drive"]["problem"] == true).await;
+        hears(&mut a, name, |v| v["drive"]["problem"].is_string()).await;
         ask(&mut a, insert("a.img")).await;
         hears(&mut a, "inserted", |v| {
-            v["drive"]["inserted"] == "a.img" && v["drive"]["problem"] == false
+            v["drive"]["inserted"] == "a.img" && v["drive"]["problem"].is_null()
         })
         .await;
     }

@@ -92,6 +92,20 @@ impl Screen {
                     |v: u16, size: usize| usize::from(v) * (size - 1) / usize::from(MOUSE_MAX);
                 self.pointer = (scale(*x, WIDTH), scale(*y, HEIGHT));
             }
+            ToInput::Move {
+                buttons,
+                dx,
+                dy,
+                wheel,
+            } => {
+                self.buttons = *buttons;
+                self.wheel += i32::from(*wheel);
+                let go = |at: usize, d: i8, size: usize| {
+                    at.saturating_add_signed(isize::from(d)).min(size - 1)
+                };
+                let (x, y) = self.pointer;
+                self.pointer = (go(x, *dx, WIDTH), go(y, *dy, HEIGHT));
+            }
             ToInput::Release => {
                 self.keys = [0; 6];
                 self.modifiers = 0;

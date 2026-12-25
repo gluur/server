@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,11 +12,11 @@ use axum::body::Bytes;
 use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
-use gluur_core::media::{self, DriveState, Image, ToDrive};
-use gluur_core::power::{FromInput, PowerState, Press};
+use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
+use gluur_core::power::{FromInput, PowerState, Press, Usb};
 use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
 use gluur_rtc::Viewer;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UdpSocket;
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
@@ -66,6 +66,8 @@ pub struct Desk {
     pub ready: bool,
     /// `None`: there are no power buttons.
     pub power: Option<PowerState>,
+    /// `None`: the computer sees no keyboard and mouse.
+    pub usb: Option<Usb>,
     /// `None`: there is no virtual drive.
     pub drive: Option<DriveState>,
 }
@@ -125,6 +127,7 @@ pub enum ToHub {
     Insert {
         page: PageId,
         image: Image,
+        cd: bool,
         file: Option<File>,
     },
     Eject {
@@ -132,7 +135,7 @@ pub enum ToHub {
     },
     VideoRole(UnixStream),
     InputRole(UnixStream),
-    Drive(OwnedFd),
+    DriveRole(UnixStream),
 }
 
 struct Page {
@@ -171,12 +174,16 @@ enum Wanted {
     Soon,
 }
 
+/// Room for a pasted text of some thousand letters, which comes all at once.
+const TEXT: usize = 16 * 1024;
+
 /// Sends messages to a role from a task of its own, so that a slow role does not hold up the hub.
 struct RoleSender<M>(mpsc::Sender<M>);
 
 impl<M: Message + Send + Sync + 'static> RoleSender<M> {
-    fn new(mut to: impl tokio::io::AsyncWrite + Unpin + Send + 'static) -> Self {
-        let (tx, mut rx) = mpsc::channel::<M>(256);
+    /// `room` is for messages that wait.
+    fn new(mut to: impl tokio::io::AsyncWrite + Unpin + Send + 'static, room: usize) -> Self {
+        let (tx, mut rx) = mpsc::channel::<M>(room);
         tokio::spawn(async move {
             let mut out = Vec::new();
             while let Some(m) = rx.recv().await {
@@ -222,8 +229,8 @@ pub struct Hub {
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
     input: Option<InputRole>,
-    /// To the input role, for the virtual drive.
-    drive: Option<OwnedFd>,
+    /// It keeps the borders between messages, unlike a real stream.
+    drive: Option<UnixStream>,
     /// What the page with control holds down.
     held: Held,
     /// The socket is full; wait until it takes packets again.
@@ -246,6 +253,7 @@ enum Happened {
     CanSend,
     Video(io::Result<usize>),
     Input(io::Result<usize>),
+    Drive,
     Time,
 }
 
@@ -293,6 +301,7 @@ impl Hub {
                 Happened::CanSend => self.blocked = false,
                 Happened::Video(r) => self.video_data(r, now),
                 Happened::Input(r) => self.input_data(r),
+                Happened::Drive => self.drive_data(),
                 Happened::Time => {}
             }
             self.after(now);
@@ -321,6 +330,13 @@ impl Hub {
                 None => std::future::pending().await,
             }
         };
+        let drive = async {
+            match &self.drive {
+                // An error shows again when it is read.
+                Some(d) => drop(d.readable().await),
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             // Commands first: they are small and include the keyboard.
             biased;
@@ -328,6 +344,7 @@ impl Hub {
             _ = self.udp.readable() => Happened::Packets,
             _ = self.udp.writable(), if self.blocked => Happened::CanSend,
             r = input => Happened::Input(r),
+            () = drive => Happened::Drive,
             r = video => Happened::Video(r),
             () = tokio::time::sleep_until(next) => Happened::Time,
         }
@@ -457,23 +474,31 @@ impl Hub {
                 }
                 self.pass_on(ToInput::Press(press));
             }
-            ToHub::Insert { page, image, file } => {
+            ToHub::Insert {
+                page,
+                image,
+                cd,
+                file,
+            } => {
                 if let Some(p) = self.pages.get(&page) {
                     crate::log(&format!("{} inserts {}", p.remote, image.name()));
                 }
                 let Some(file) = file else {
                     return self.drive_problem();
                 };
-                self.tell_drive(&ToDrive::Insert(image), Some(&file));
+                self.tell_drive(&ToDrive::Insert { image, cd }, Some(&file));
             }
             ToHub::Eject { .. } => self.tell_drive(&ToDrive::Eject, None),
-            ToHub::Drive(fd) => self.drive = Some(fd),
+            ToHub::DriveRole(s) => {
+                self.drive = Some(s);
+                self.show_desk(|d| d.drive = None);
+            }
             ToHub::VideoRole(s) => {
                 let (from, to) = s.into_split();
                 self.video = Some(VideoRole {
                     from,
                     inbox: Inbox::default(),
-                    to: RoleSender::new(to),
+                    to: RoleSender::new(to, 256),
                     started: false,
                 });
             }
@@ -482,7 +507,7 @@ impl Hub {
                 self.input = Some(InputRole {
                     from,
                     inbox: Inbox::default(),
-                    to: RoleSender::new(to),
+                    to: RoleSender::new(to, TEXT),
                     owes_release: false,
                 });
                 // A new role has nothing down. The page repeats what is still held.
@@ -527,7 +552,7 @@ impl Hub {
     }
 
     fn no_input(&self) {
-        self.show_desk(|d| (d.ready, d.power, d.drive) = (false, None, None));
+        self.show_desk(|d| (d.ready, d.power, d.usb) = (false, None, None));
     }
 
     fn tell_drive(&mut self, m: &ToDrive, file: Option<&File>) {
@@ -541,9 +566,26 @@ impl Hub {
     fn drive_problem(&self) {
         self.show_desk(|d| {
             if let Some(d) = &mut d.drive {
-                d.problem = true;
+                d.problem = Some(Problem::Image);
             }
         });
+    }
+
+    fn drive_data(&mut self) {
+        let Some(d) = &self.drive else { return };
+        let state = match d.try_io(Interest::READABLE, || media::receive_state(d)) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+            Ok(Some(s)) => Some(s),
+            Ok(None) => None,
+            Err(e) => {
+                crate::log(&format!("the drive role sent something wrong: {e}"));
+                None
+            }
+        };
+        if state.is_none() {
+            self.drive = None;
+        }
+        self.show_desk(|d| d.drive = state);
     }
 
     fn input_data(&mut self, read: io::Result<usize>) {
@@ -554,7 +596,7 @@ impl Hub {
                     Ok(Some(FromInput::Power(p))) => {
                         self.show_desk(|d| (d.ready, d.power) = (true, p));
                     }
-                    Ok(Some(FromInput::Drive(s))) => self.show_desk(|d| d.drive = s),
+                    Ok(Some(FromInput::Usb(u))) => self.show_desk(|d| d.usb = u),
                     Ok(None) => return,
                     Err(e) => {
                         crate::log(&format!("the input role sent something wrong: {e}"));

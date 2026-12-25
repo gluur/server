@@ -1,7 +1,7 @@
 //! Virtual media: an image that the attached computer sees as a CD or a USB disk.
 //!
-//! The web role keeps the images. It hands the input role an open file and never a path, so the input role, or a driver that works for
-//! it, cannot be made to read another file of the device.
+//! The web role keeps the images. It hands the drive role an open file and never a path, so that one, or a driver that works for it,
+//! cannot be made to read another file of the device.
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
@@ -26,11 +26,6 @@ pub fn is_name(name: &str) -> bool {
         && (lower.ends_with(".iso") || lower.ends_with(".img"))
 }
 
-/// The computer sees an `.iso` as a CD and anything else as a USB disk.
-pub fn is_cd(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".iso")
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     name: String,
@@ -45,29 +40,98 @@ impl Image {
         &self.name
     }
 
-    pub fn is_cd(&self) -> bool {
-        is_cd(&self.name)
-    }
-
-    pub(crate) fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
         let name = std::str::from_utf8(f.rest()).map_err(|_| Bad::Value("name"))?;
         Image::new(name).ok_or(Bad::Value("name"))
     }
 }
 
-/// What the input role tells about the drive.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DriveState {
-    pub inserted: Option<Image>,
-    /// The last image could not be inserted.
-    pub problem: bool,
+/// The kernel of the stock system cuts off a CD from this size on. s8-host-control.md, 7.
+pub const CD_LIMIT: u64 = 1_152_000 * 2048;
+/// A smaller CD is refused by the kernel.
+pub const CD_LEAST: u64 = 300 * 2048;
+
+/// Why the last image is not in the drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// It cannot be used.
+    Image,
+    /// It is too small or too large for a CD.
+    CdSize,
+    /// The computer has locked the drive, so the old one is still in it.
+    Locked,
 }
 
-/// From the web role to the input role, one packet for each.
+impl Problem {
+    const ALL: [Problem; 3] = [Problem::Image, Problem::CdSize, Problem::Locked];
+}
+
+/// What the drive role tells the web role.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DriveState {
+    /// The image, and whether it is a CD.
+    pub inserted: Option<(Image, bool)>,
+    pub problem: Option<Problem>,
+    /// Images that are not smaller cannot be a CD.
+    pub cd_limit: u64,
+}
+
+pub fn send_state(to: impl AsFd, s: &DriveState) -> io::Result<()> {
+    let mut data = vec![s.problem.map_or(0, |p| p as u8 + 1)];
+    data.extend_from_slice(&s.cd_limit.to_le_bytes());
+    if let Some((image, cd)) = &s.inserted {
+        data.push((*cd).into());
+        data.extend_from_slice(image.name.as_bytes());
+    }
+    let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
+    rustix::net::send(to, &data, flags)?;
+    Ok(())
+}
+
+/// The next message of the drive role. `None` means that it is gone.
+pub fn receive_state(from: impl AsFd) -> io::Result<Option<DriveState>> {
+    let mut data = [0; NAME_MAX + 10];
+    let (_, n) = rustix::net::recv(from, &mut data, RecvFlags::TRUNC)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let read = || {
+        let mut f = Fields(data.get(..n).ok_or(Bad::TooBig)?);
+        let problem = match f.u8()? {
+            0 => None,
+            n => Some(
+                *Problem::ALL
+                    .get(n as usize - 1)
+                    .ok_or(Bad::Value("problem"))?,
+            ),
+        };
+        let cd_limit = f.u64()?;
+        let inserted = match f.end() {
+            Ok(()) => None,
+            Err(_) => {
+                let cd = f.flag()?;
+                Some((Image::read(&mut f)?, cd))
+            }
+        };
+        Ok(DriveState {
+            inserted,
+            problem,
+            cd_limit,
+        })
+    };
+    read()
+        .map(Some)
+        .map_err(|e: Bad| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// From the web role to the drive role, one packet for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToDrive {
     /// Comes with the open file.
-    Insert(Image),
+    Insert {
+        image: Image,
+        cd: bool,
+    },
     Eject,
 }
 
@@ -75,8 +139,8 @@ pub enum ToDrive {
 pub fn send(to: impl AsFd, message: &ToDrive, file: Option<BorrowedFd<'_>>) -> io::Result<()> {
     let mut data = Vec::new();
     match message {
-        ToDrive::Insert(image) => {
-            data.push(1);
+        ToDrive::Insert { image, cd } => {
+            data.extend_from_slice(&[1, (*cd).into()]);
             data.extend_from_slice(image.name.as_bytes());
         }
         ToDrive::Eject => data.push(2),
@@ -94,7 +158,7 @@ pub fn send(to: impl AsFd, message: &ToDrive, file: Option<BorrowedFd<'_>>) -> i
 
 /// The next message. `None` means that the web role is gone.
 pub fn receive(from: impl AsFd) -> io::Result<Option<(ToDrive, Option<OwnedFd>)>> {
-    let mut data = [0; NAME_MAX + 2];
+    let mut data = [0; NAME_MAX + 3];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut extra = RecvAncillaryBuffer::new(&mut space);
     let got = rustix::net::recvmsg(
@@ -119,7 +183,7 @@ pub fn receive(from: impl AsFd) -> io::Result<Option<(ToDrive, Option<OwnedFd>)>
     }
     let mut f = Fields(&data[..got.bytes]);
     let message = parse(&mut f).map_err(|e| bad(e.to_string()))?;
-    if matches!(message, ToDrive::Insert(_)) != file.is_some() {
+    if matches!(message, ToDrive::Insert { .. }) != file.is_some() {
         return Err(bad("a file is missing or too many".into()));
     }
     Ok(Some((message, file)))
@@ -127,7 +191,11 @@ pub fn receive(from: impl AsFd) -> io::Result<Option<(ToDrive, Option<OwnedFd>)>
 
 fn parse(f: &mut Fields<'_>) -> Result<ToDrive, Bad> {
     let message = match f.u8()? {
-        1 => ToDrive::Insert(Image::read(f)?),
+        1 => {
+            let cd = f.flag()?;
+            let image = Image::read(f)?;
+            ToDrive::Insert { image, cd }
+        }
         2 => ToDrive::Eject,
         k => return Err(Bad::Kind(k)),
     };
@@ -189,7 +257,10 @@ mod tests {
     fn an_open_file_arrives_and_junk_does_not() {
         let (web, input) = handoff::pair().unwrap();
         let file = File::open("/proc/self/exe").unwrap();
-        let image = ToDrive::Insert(Image::new("a.iso").unwrap());
+        let image = ToDrive::Insert {
+            image: Image::new("a.iso").unwrap(),
+            cd: true,
+        };
         send(&web, &image, Some(file.as_fd())).unwrap();
         let (m, got) = receive(&input).unwrap().unwrap();
         assert_eq!(m, image);
@@ -212,6 +283,30 @@ mod tests {
         }
         drop(web);
         assert!(receive(&input).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_state_of_the_drive_survives_the_way() {
+        let (web, drive) = handoff::pair().unwrap();
+        for inserted in [None, Some(true), Some(false)] {
+            for problem in [None, Some(Problem::Image), Some(Problem::Locked)] {
+                let state = DriveState {
+                    inserted: inserted.map(|cd| (Image::new("a.iso").unwrap(), cd)),
+                    problem,
+                    cd_limit: CD_LIMIT,
+                };
+                send_state(&drive, &state).unwrap();
+                assert_eq!(receive_state(&web).unwrap(), Some(state));
+            }
+        }
+        let mut random = Random::new(6);
+        for _ in 0..20_000 {
+            let bytes = random.nearly(4, NAME_MAX as u64 + 20);
+            if !bytes.is_empty() {
+                rustix::net::send(&drive, &bytes, SendFlags::empty()).unwrap();
+                let _ = receive_state(&web);
+            }
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub enum ToRole {
     Video(OwnedFd),
     /// The other end is the input role, or for the input role the web role.
     Input(OwnedFd),
-    /// The same two roles, for the messages in [`crate::media`].
+    /// The other end is the drive role, or for the drive role the web role, for the messages in [`crate::media`].
     Drive(OwnedFd),
 }
 

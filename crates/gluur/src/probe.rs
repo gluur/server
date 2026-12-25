@@ -259,6 +259,10 @@ pub fn test(options: &Options) -> io::Result<bool> {
     }
     let wanted = |g: &str| options.only.as_ref().is_none_or(|o| o == g);
     start::folders(options)?;
+    if options.board != "sim" && rustix::process::geteuid().is_root() {
+        sandbox::own_mounts()?;
+        sandbox::drive_folder(options, None)?;
+    }
     let password = options.state.join("web/auth.toml");
     let made = !password.exists();
     if made {
@@ -282,7 +286,14 @@ pub fn test(options: &Options) -> io::Result<bool> {
             .chain(devices.iter().map(String::as_str));
         for what in forbidden.filter(|w| wanted(group(w))) {
             // Without root there is no filter that knows files, only one that forbids to open any, which the web role may.
-            if !root && (!options.filter || (role == Role::Web && is_about_files(what))) {
+            if !root
+                && (!options.filter
+                    || (matches!(role, Role::Web | Role::Drive) && is_about_files(what)))
+            {
+                continue;
+            }
+            // The simulated drive has no folder of its own, and everybody may read this file.
+            if role == Role::Drive && options.board == "sim" && what == "read /etc/passwd" {
                 continue;
             }
             match ask(role, "all", what, options)? {

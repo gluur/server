@@ -9,8 +9,8 @@ use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
-use gluur_core::media::Image;
-use gluur_core::power::{Busy, Press};
+use gluur_core::media::{Image, Problem};
+use gluur_core::power::{Busy, Computer, Press, Usb};
 use gluur_core::video::Signal;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -52,6 +52,8 @@ enum FromPage {
     },
     Insert {
         name: String,
+        /// As a CD or as a USB disk.
+        cd: bool,
     },
     Eject,
 }
@@ -88,13 +90,16 @@ impl From<Press> for PressName {
 struct Drive {
     /// The name of the image.
     inserted: Option<String>,
-    problem: bool,
+    cd: bool,
+    problem: Option<&'static str>,
+    /// Images that are not smaller cannot be a CD.
+    #[serde(rename = "cdLimit")]
+    cd_limit: u64,
 }
 
 #[derive(Serialize)]
 struct Power {
-    /// Whether the computer is on, if that is known.
-    on: Option<bool>,
+    computer: &'static str,
     /// The press that goes on now.
     pressing: Option<PressName>,
     /// The next press has to wait.
@@ -127,6 +132,8 @@ enum ToPage {
         ready: bool,
         /// `None`: no power buttons.
         power: Option<Power>,
+        /// `null`: the computer sees no keyboard and mouse.
+        usb: Option<&'static str>,
         /// `None`: no virtual drive.
         drive: Option<Drive>,
     },
@@ -156,16 +163,32 @@ fn desk(d: &Desk, page: PageId) -> Message {
         taken: d.controller.is_some_and(|c| c != page),
         ready: d.ready,
         power: d.power.map(|p| Power {
-            on: p.on,
+            computer: match p.computer {
+                Computer::Unknown => "unknown",
+                Computer::On => "on",
+                Computer::Off => "off",
+                Computer::Blinking => "blinking",
+            },
             pressing: match p.busy {
                 Busy::Pressing(p) => Some(p.into()),
                 _ => None,
             },
             waiting: p.busy == Busy::Waiting,
         }),
+        usb: d.usb.map(|u| match u {
+            Usb::Unplugged => "unplugged",
+            Usb::Asleep => "asleep",
+            Usb::Ready => "ready",
+        }),
         drive: d.drive.as_ref().map(|d| Drive {
-            inserted: d.inserted.as_ref().map(|i| i.name().to_owned()),
-            problem: d.problem,
+            inserted: d.inserted.as_ref().map(|(i, _)| i.name().to_owned()),
+            cd: d.inserted.as_ref().is_some_and(|(_, cd)| *cd),
+            problem: d.problem.map(|p| match p {
+                Problem::Image => "image",
+                Problem::CdSize => "cdSize",
+                Problem::Locked => "locked",
+            }),
+            cd_limit: d.cd_limit,
         }),
     })
 }
@@ -286,12 +309,17 @@ pub async fn run(
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
                         Ok(FromPage::Eject) => ToHub::Eject { page },
-                        Ok(FromPage::Insert { name }) => {
+                        Ok(FromPage::Insert { name, cd }) => {
                             let Some(image) = Image::new(&name) else {
                                 return CLOSE_BAD;
                             };
                             let file = app.images.open(&name).await.ok();
-                            ToHub::Insert { page, image, file }
+                            ToHub::Insert {
+                                page,
+                                image,
+                                cd,
+                                file,
+                            }
                         }
                         Ok(FromPage::Press { press }) => ToHub::Press {
                             page,

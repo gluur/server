@@ -13,8 +13,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use crate::Options;
 use crate::sandbox::{self, Role};
 
-const NAMES: [&str; 3] = ["web", "video", "input"];
+const NAMES: [&str; 4] = ["web", "video", "input", "drive"];
 const WEB: usize = 0;
+const INPUT: usize = 2;
 /// Wait this long before a role is started again.
 const PAUSE: Duration = Duration::from_secs(1);
 
@@ -55,7 +56,7 @@ impl Running {
         if let Some((child, _)) = &mut self.running
             && let Some(status) = child.try_wait()?
         {
-            eprintln!("start: the {} role ended ({status})", self.name);
+            gluur_core::log!("start: the {} role ended ({status})", self.name);
             self.running = None;
             self.start = Instant::now() + PAUSE;
         }
@@ -77,13 +78,21 @@ pub fn folders(options: &Options) -> io::Result<()> {
     let sim = options.board == "sim";
     folder(&web)?;
     folder(&state.join(sandbox::NOTHING))?;
+    for f in ["proc", sandbox::DRIVES[0], sandbox::DRIVES[1]] {
+        folder(&state.join(sandbox::DRIVE).join(f))?;
+    }
     if sim {
         folder(&state.join("sim"))?;
     }
     if !rustix::process::geteuid().is_root() {
-        eprintln!("start: not root, so all roles are the same user and see all files");
+        gluur_core::log!("start: not root, so all roles are the same user and see all files");
         return Ok(());
     }
+    // It becomes the root folder of that role, but belongs to root.
+    std::fs::set_permissions(
+        state.join(sandbox::DRIVE),
+        std::fs::Permissions::from_mode(0o755),
+    )?;
     if !sim {
         encoder_firmware(&state.join("video"))?;
     }
@@ -96,6 +105,7 @@ pub fn folders(options: &Options) -> io::Result<()> {
         std::fs::set_permissions(&web, std::fs::Permissions::from_mode(0o700))?;
         std::os::unix::fs::lchown(&web, Some(id), Some(id))?;
     }
+    images(&web.join("images"))?;
     if sim {
         // The simulated input finds the simulated screen by name.
         for f in [state, &state.join("sim")] {
@@ -103,6 +113,146 @@ pub fn folders(options: &Options) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The folder for the images. The web role owns it, and what is made in it belongs to the group of the drive role, because the kernel
+/// opens an image with the rights of that one.
+fn images(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::lchown;
+    if !path.exists() {
+        folder(path)?;
+    }
+    let (user, group) = (Role::Web.id(), Role::Drive.id());
+    let is = std::fs::symlink_metadata(path)?;
+    if !is.is_dir() {
+        return Err(io::Error::other(format!("{} is no folder", path.display())));
+    }
+    if (is.uid(), is.gid()) == (user, group) {
+        return Ok(());
+    }
+    if ![0, user].contains(&is.uid()) || std::fs::read_dir(path)?.next().is_some() {
+        let text = format!("{} is used for something else", path.display());
+        return Err(io::Error::other(text));
+    }
+    lchown(path, Some(user), Some(group))?;
+    // The group goes on to new files.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2750))
+}
+
+/// The buttons of a real board.
+pub fn buttons(options: &Options) -> io::Result<board_sg2002::Buttons> {
+    let places = match &options.buttons_at {
+        Some(f) => board_sg2002::Places {
+            lines: f.clone(),
+            kind: f.join("hw"),
+        },
+        None => board_sg2002::Places::default(),
+    };
+    board_sg2002::Buttons::open(&places, &options.board)
+}
+
+/// Lets go of the buttons when the input role cannot: the kernel leaves a line as it is when a process ends.
+struct Watch {
+    buttons: Option<board_sg2002::Buttons>,
+    down: Option<Instant>,
+}
+
+/// Longer than the longest press.
+const TOO_LONG: Duration = Duration::from_millis(7500);
+
+impl Watch {
+    fn new(options: &Options) -> Self {
+        // The input role says why there are none.
+        let buttons = buttons(options).ok();
+        let down = None;
+        Watch { buttons, down }
+    }
+
+    fn release(&mut self) {
+        self.down = None;
+        if let Some(Err(e)) = self.buttons.as_mut().map(|b| b.release()) {
+            gluur_core::log!("start: cannot let go of the power buttons: {e}");
+        }
+    }
+
+    /// Whether the input role holds a button for too long and must be stopped.
+    fn too_long(&mut self) -> bool {
+        let down = self
+            .buttons
+            .as_ref()
+            .is_some_and(|b| b.is_down().unwrap_or(false));
+        let now = Instant::now();
+        self.down = down.then(|| self.down.unwrap_or(now));
+        self.down.is_some_and(|t| now >= t + TOO_LONG)
+    }
+}
+
+/// Makes what the roles find when they start. Without the USB device or the mounts the rest still works.
+fn prepare(options: &Options) -> io::Result<()> {
+    if !sandbox::is_root() {
+        return Ok(());
+    }
+    let sim = options.board == "sim";
+    let bind = options.images.as_deref();
+    if sim && bind.is_none() {
+        return Ok(());
+    }
+    if let Err(e) = sandbox::own_mounts() {
+        let text = format!("no own view of the file system: {e}");
+        return if bind.is_some() {
+            Err(io::Error::other(text))
+        } else {
+            gluur_core::log!("start: no virtual drive: {text}");
+            Ok(())
+        };
+    }
+    if let Some(from) = bind {
+        images(from)?;
+        rustix::mount::mount_bind(from, options.state.join("web/images"))?;
+    }
+    if sim {
+        return Ok(());
+    }
+    let device = match options.usb {
+        None => {
+            gluur_core::log!(
+                "start: no keyboard, mouse and drive for the computer, because --usb-id is missing"
+            );
+            None
+        }
+        Some(id) => {
+            let serial = serial(&options.state.join("usb-serial"))?;
+            let drive_user = Role::Drive.id();
+            let d = gluur_usb::Device {
+                id,
+                serial,
+                drive_user,
+            };
+            let made = gluur_usb::define(&d);
+            made.map_err(|e| gluur_core::log!("start: no USB device: {e}"))
+                .ok()
+        }
+    };
+    let settings = device.map(|()| gluur_usb::drive_folders());
+    if let Err(e) = sandbox::drive_folder(options, settings.as_ref()) {
+        gluur_core::log!("start: no virtual drive: {e}");
+    }
+    Ok(())
+}
+
+/// The serial number of the USB device: random, and always the same afterwards. Bulk-only transport, 4.1.1, asks for at least 12 digits.
+fn serial(path: &Path) -> io::Result<String> {
+    if let Ok(s) = std::fs::read_to_string(path)
+        && s.len() == 12
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(s);
+    }
+    let mut b = [0; 6];
+    rustix::rand::getrandom(&mut b, rustix::rand::GetRandomFlags::empty())?;
+    let s: String = b.iter().map(|b| format!("{b:02X}")).collect();
+    std::fs::write(path, &s)?;
+    Ok(s)
 }
 
 /// Makes the folder of the video role, with a copy of the encoder's firmware. The role can read it, and only root can change it.
@@ -122,7 +272,7 @@ fn encoder_firmware(root: &Path) -> io::Result<()> {
             set_permissions(&file, Permissions::from_mode(0o644))
         }
         Err(e) => {
-            eprintln!(
+            gluur_core::log!(
                 "start: the encoder will not work: {}: {e}",
                 sandbox::FIRMWARE
             );
@@ -132,27 +282,21 @@ fn encoder_firmware(root: &Path) -> io::Result<()> {
 }
 
 fn connect(web: &Running, other: &Running) -> io::Result<()> {
-    let message = |fd| {
-        if other.name == "video" {
-            ToRole::Video(fd)
-        } else {
-            ToRole::Input(fd)
-        }
+    let ((a, b), message): (_, fn(OwnedFd) -> ToRole) = match other.name {
+        "video" => (handoff::stream_pair()?, ToRole::Video),
+        "input" => (handoff::stream_pair()?, ToRole::Input),
+        _ => (handoff::pair()?, ToRole::Drive),
     };
-    let (a, b) = handoff::stream_pair()?;
     web.give(message(a));
     other.give(message(b));
-    if other.name == "input" {
-        let (a, b) = handoff::pair()?;
-        web.give(ToRole::Drive(a));
-        other.give(ToRole::Drive(b));
-    }
     Ok(())
 }
 
 pub fn run(options: &Options) -> io::Result<()> {
     crate::record("start", options)?;
     folders(options)?;
+    prepare(options)?;
+    let mut watch = Watch::new(options);
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
         name,
@@ -161,8 +305,19 @@ pub fn run(options: &Options) -> io::Result<()> {
     });
     loop {
         let mut new = [false; NAMES.len()];
+        if watch.too_long() {
+            gluur_core::log!("start: a power button is down for too long");
+            watch.release();
+            if let Some((child, _)) = &mut roles[INPUT].running {
+                child.kill()?;
+            }
+        }
         for (role, new) in roles.iter_mut().zip(&mut new) {
+            let ran = role.running.is_some();
             role.check()?;
+            if ran && role.running.is_none() && role.name == "input" {
+                watch.release();
+            }
             if role.running.is_none() && Instant::now() >= role.start {
                 role.spawn(options)?;
                 *new = true;
@@ -175,11 +330,12 @@ pub fn run(options: &Options) -> io::Result<()> {
             }
         }
         let wait = Duration::from_millis(200);
-        let Some((_, control)) = &roles[WEB].running else {
-            std::thread::sleep(wait);
-            continue;
-        };
-        let mut fds = [PollFd::new(control, PollFlags::IN)];
+        // The link to the input role closes at the moment that it ends, and then a button may be down.
+        let controls = [WEB, INPUT].map(|i| roles[i].running.as_ref().map(|(_, c)| c));
+        let mut fds: Vec<PollFd> = Vec::new();
+        for (c, flags) in controls.iter().zip([PollFlags::IN, PollFlags::empty()]) {
+            fds.extend(c.map(|c| PollFd::new(c, flags)));
+        }
         let timeout = Timespec {
             tv_sec: 0,
             tv_nsec: wait.subsec_nanos().into(),
@@ -188,6 +344,15 @@ pub fn run(options: &Options) -> io::Result<()> {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             r => r?,
         };
+        let ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
+        if controls[1].is_some() && ready.last() == Some(&true) {
+            watch.release();
+            // The process is gone in a moment, and then `check` sees it.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let Some(control) = controls[0].filter(|_| ready[0]) else {
+            continue;
+        };
         match handoff::receive_from_web(control) {
             // On a device this goes to the small screen.
             Ok(Some(FromWeb::ShowCode(code))) => println!("Setup code: {code}"),
@@ -195,7 +360,7 @@ pub fn run(options: &Options) -> io::Result<()> {
             // It ended; `check` sees that next time.
             Ok(None) => std::thread::sleep(wait),
             Err(e) => {
-                eprintln!("start: {e}");
+                gluur_core::log!("start: {e}");
                 std::thread::sleep(wait);
             }
         }

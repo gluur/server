@@ -3,6 +3,7 @@
 //! The path of a picture: receiver (MIPI) - video input (VI) - scaler (VPSS) - encoder - memory that we read.
 
 mod bridge;
+mod buttons;
 mod counters;
 #[allow(unsafe_code)]
 mod kernel;
@@ -13,6 +14,7 @@ mod video;
 
 use std::io;
 
+pub use buttons::{Buttons, Places};
 pub use layout::REQUESTS as VIDEO_REQUESTS;
 pub use layout::Receiver;
 pub use srtp::{

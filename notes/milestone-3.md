@@ -3,6 +3,8 @@
 Date: 2026-12-25. Everything here was tested with the simulated board only. No USB gadget and no power pin was touched, and neither has code
 yet for a real board: `board-sg2002` still has no keyboard, mouse or power buttons.
 
+**Since then** there is code for real boards: [host-control.md](host-control.md).
+
 ## Who controls the computer
 
 - One page at a time has control. The first page gets it. Others watch, and can take it with a button; the old page is told.

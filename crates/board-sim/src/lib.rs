@@ -55,7 +55,7 @@ pub fn input(state: &Path) -> io::Result<SimInput> {
     SimInput::new(&record_file(state), screen_socket(state))
 }
 
-/// Where the input role records what was in the drive, over all its restarts.
+/// Where the drive role records what was in the drive, over all its restarts.
 pub fn drive_file(state: &Path) -> PathBuf {
     state.join("sim-drive.log")
 }

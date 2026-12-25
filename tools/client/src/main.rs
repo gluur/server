@@ -1,5 +1,8 @@
 //! `gluur-watch`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
+mod hands;
+mod writes;
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -14,14 +17,21 @@ use tokio_tungstenite::tungstenite::Message;
 const HELP: &str = "\
 Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
-       gluur-watch <address:port> <setup code> drive
+       gluur-watch <address:port> <setup code> drive [MB]
+       gluur-watch <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
+       gluur-watch writes <seconds> [wake]
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 
 With `load` the server is started <runs> times with different settings. Each time one viewer watches and then three, or
 only as many as [viewers] says, and nothing is wrong as long as pictures arrive.
 
-With `drive` it uploads an image of 32 MB while somebody watches, puts it into the virtual drive, ejects and deletes it.
+With `drive` it uploads an image of 32 MB, or of another size, while somebody watches, puts it into the virtual drive, ejects and deletes it.
+
+With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
+others are steps of tools/card-hands.sh.
+
+With `writes` it uses no server and writes to the USB device on this board.
 ";
 
 /// The time in milliseconds that this part of all, in percent, does not exceed.
@@ -238,15 +248,15 @@ async fn drive_shows(page: &mut Page, m: Value, inside: Value) -> bool {
     page.send(Message::text(m.to_string())).await.unwrap();
     for _ in 0..20 {
         let d = &text(page, "control").await["drive"];
-        if d["inserted"] == inside && d["problem"] == false {
+        if d["inserted"] == inside && d["problem"].is_null() {
             return true;
         }
     }
     false
 }
 
-async fn drive(address: SocketAddr, code: &str) -> u32 {
-    const SIZE: usize = 32 << 20;
+async fn drive(address: SocketAddr, code: &str, megabytes: usize) -> u32 {
+    let size = megabytes.clamp(4, 2000) / 4 * PART;
     const PART: usize = 4 << 20;
     let mut r = Report {
         failed: 0,
@@ -263,23 +273,23 @@ async fn drive(address: SocketAddr, code: &str) -> u32 {
 
     let name = "gluur-test.img";
     let path = format!("/api/images/{name}");
-    let about = json!({ "name": name, "size": SIZE, "stamp": 1 });
+    let about = json!({ "name": name, "size": size, "stamp": 1 });
     let (status, a) = c.call("POST", "/api/images", Some(about)).await;
     r.check(status.is_success(), &format!("the upload begins: {a}"));
     let start = Instant::now();
     let mut done = false;
-    for at in (0..SIZE).step_by(PART) {
+    for at in (0..size).step_by(PART) {
         let (_, a) = c.part(&path, at, vec![(at / PART) as u8; PART]).await;
         done = a["done"] == true;
     }
-    let speed = SIZE as f64 / 1e6 / start.elapsed().as_secs_f64();
+    let speed = size as f64 / 1e6 / start.elapsed().as_secs_f64();
     r.check(done, &format!("the upload is complete, {speed:.1} MB/s"));
     let during = watching.await.unwrap();
     println!(
         "info  {before:.1} pictures/s before the upload, {during:.1} in the 5 s from its start"
     );
 
-    let insert = json!({ "type": "insert", "name": name });
+    let insert = json!({ "type": "insert", "name": name, "cd": false });
     let ok = drive_shows(&mut page, insert, json!(name)).await;
     r.check(ok, "the image is in the drive");
     let (status, _) = c.call("DELETE", &path, None).await;
@@ -293,7 +303,26 @@ async fn drive(address: SocketAddr, code: &str) -> u32 {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let with_drive = args.len() == 3 && args[2] == "drive";
+    if args.first().is_some_and(|a| a == "writes") {
+        let time = Duration::from_secs(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+        let wake = args.get(2).is_some_and(|a| a == "wake");
+        return match writes::run(time, wake) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                println!("FAIL  {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let megabytes = args.get(3).map_or(Some(32), |s| s.parse::<usize>().ok());
+    let with_drive = matches!(args.len(), 3 | 4) && args[2] == "drive";
+    if args.len() == 5 && args[2] == "hands" {
+        let Ok(address) = args[0].parse() else {
+            eprint!("{HELP}");
+            return ExitCode::from(2);
+        };
+        return end(runtime().block_on(hands::run(address, &args[1], args[3].as_ref(), &args[4])));
+    }
     let parsed = (|| {
         let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
         let runs: Option<(usize, Vec<usize>)> = match args.get(4).map(String::as_str) {
@@ -323,20 +352,13 @@ fn main() -> ExitCode {
         eprint!("{HELP}");
         return ExitCode::from(2);
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    // The release build ends at a panic, so say what that means first.
-    std::panic::set_hook(Box::new(|p| {
-        println!("FAIL  the test stopped: {p}\nresult: FAIL")
-    }));
     let one = 4 * time + Duration::from_secs(60);
-    let failed = runtime.block_on(async {
+    let failed = runtime().block_on(async {
         match runs {
             None if with_drive => {
-                let limit = Duration::from_secs(180);
-                tokio::time::timeout(limit, drive(address, code)).await
+                let megabytes = megabytes.unwrap_or(32);
+                let limit = Duration::from_secs(180 + megabytes as u64);
+                tokio::time::timeout(limit, drive(address, code, megabytes)).await
             }
             None => tokio::time::timeout(one, run(address, code, expected, time)).await,
             Some((n, counts)) => {
@@ -346,6 +368,21 @@ fn main() -> ExitCode {
         }
     });
     let failed = failed.expect("it takes too long");
+    end(failed)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    // The release build ends at a panic, so say what that means first.
+    std::panic::set_hook(Box::new(|p| {
+        println!("FAIL  the test stopped: {p}\nresult: FAIL")
+    }));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn end(failed: u32) -> ExitCode {
     println!(
         "result: {}",
         if failed == 0 {

@@ -58,10 +58,14 @@ mkdir -p old/web; echo '# old' >old/web/tls.key; chmod 600 old/web/tls.key
 ./gluur run --board sim --state old --listen 127.0.0.1:8444 & sleep 8; kill $!; sleep 1
 ls -ln old old/web
 echo "== the virtual drive"
-./gluur run --board sim --state drive --listen 127.0.0.1:8445 >drive.txt 2>&1 & P=$!
+./gluur run --board sim --state drive --images /tmp/test/images --listen 127.0.0.1:8445 >drive.txt 2>&1 & P=$!
 n=0; until grep -q '^Setup code' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 ./gluur-watch 127.0.0.1:8445 "$(sed -n 's/^Setup code: //p' drive.txt)" drive
 kill $P; sleep 1; cat drive.txt drive/sim/sim-drive.log; ls -ln drive/web
+if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the folder for images has the right users"; else echo "FAIL  the folder for images: $(stat -c '%u:%g %a' images)"; fi
+if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi
+mkdir foreign; echo x >foreign/file
+if ./gluur run --board sim --state drive --images /tmp/test/foreign --listen 127.0.0.1:8445 2>&1 | grep 'used for something else'; then echo "ok    no folder of somebody else"; else echo "FAIL  it takes a folder of somebody else"; fi
 echo "== end"
 poweroff -f
 INIT

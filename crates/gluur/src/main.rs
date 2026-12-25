@@ -18,6 +18,7 @@ mod trial;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use gluur_core::steps;
 
@@ -36,9 +37,15 @@ Usage: gluur run --board <name> --state <folder> [options]
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443
   --fps     pictures per second, at most; normally 30
   --kbps    size of the video; normally 3000
+  --usb-id <vendor:product>  the numbers of our USB device, for example 1234:abcd. Without them the computer sees no keyboard, mouse and
+            drive. There is no default: use only numbers that you may use
+  --images <folder>          keep the images for the virtual drive there instead of in the state folder; needs root and a Linux file system
+  --key-pace <ms>            time from one key report to the next; normally 10
+  --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
   For tests:
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
+  --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
   --filter          `off`: no filter for system calls, for a kernel without them
   --steps <file>    write each step of a test to this file before it is done
@@ -46,7 +53,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --only <group>    test-roles: only this group of attempts
   --groups          `off`: hand each video packet to the kernel on its own
 
-As root, each role gets its own user: web 8101, video 8102, input 8103.
+As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
@@ -64,6 +71,11 @@ pub struct Options {
     /// Use the crypto engine and grouped sending, where they are there.
     pub engine: bool,
     pub groups: bool,
+    pub usb: Option<gluur_usb::Id>,
+    pub images: Option<PathBuf>,
+    pub key_pace: Duration,
+    pub large_cd: bool,
+    pub buttons_at: Option<PathBuf>,
     /// Filter the system calls of the roles.
     pub filter: bool,
     /// Write each step of a test to this file.
@@ -83,6 +95,8 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut fps, mut kbps, mut every) = (30, 3000, None);
     let (mut engine, mut groups, mut filter) = (true, true, true);
     let (mut steps, mut trial, mut only) = (None, None, None);
+    let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
+        (None, None, 10, false, None);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -99,6 +113,16 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--complete-every" => every = Some(number(name, value, 1, 1000)?),
             "--engine" => engine = switch(name, value)?,
             "--filter" => filter = switch(name, value)?,
+            "--usb-id" => {
+                let id = value.parse().map_err(|()| {
+                    format!("{name} must be two numbers of four hexadecimal digits, like 1234:abcd")
+                })?;
+                usb = Some(id);
+            }
+            "--images" => images = Some(PathBuf::from(value)),
+            "--key-pace" => key_pace = number(name, value, 0, 1000)?,
+            "--large-cd" => large_cd = switch(name, value)?,
+            "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
             "--steps" => steps = Some(PathBuf::from(value)),
             "--only" => only = Some(value.clone()),
             "--trial" => {
@@ -123,6 +147,11 @@ fn options(args: &[String]) -> Result<Options, String> {
         complete_every: every.unwrap_or(2 * fps),
         engine,
         groups,
+        usb,
+        images,
+        key_pace: Duration::from_millis(key_pace.into()),
+        large_cd,
+        buttons_at,
         filter,
         steps,
         trial,
@@ -235,7 +264,7 @@ fn main() -> ExitCode {
     match result {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(e)) => {
-            eprintln!(
+            gluur_core::log!(
                 "gluur {}: {e}",
                 args.get(1)
                     .filter(|_| args[0] == "role")
@@ -244,7 +273,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(e) => {
-            eprintln!("gluur: {e}");
+            gluur_core::log!("gluur: {e}");
             ExitCode::from(2)
         }
     }
@@ -268,6 +297,8 @@ mod tests {
             "--board sim --state x --fps 0",
             "--board sim --state x --kbps x",
             "--board sim --state x --engine 1",
+            "--board sim --state x --usb-id 1",
+            "--board sim --state x --usb-id 0000:0001",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

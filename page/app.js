@@ -183,7 +183,7 @@ typing.addEventListener("focus", resetTyping);
 // ---- Who controls the computer, and its power ----
 
 /** @param {import("./live.js").Control} control */
-function showControl({ mine, taken, ready, power, drive: inDrive }) {
+function showControl({ mine, taken, ready, power, usb, drive: inDrive }) {
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
   const works = mine && ready;
@@ -194,6 +194,17 @@ function showControl({ mine, taken, ready, power, drive: inDrive }) {
     : taken ? "Another browser controls the computer." : "Nobody controls the computer.";
   get("take-control", HTMLButtonElement).hidden = mine;
   for (const id of ["keyboard", "keys-open", "power-open", "drive-open"]) get(id, HTMLButtonElement).disabled = !works;
+  for (const id of ["keyboard", "keys-open"]) get(id, HTMLButtonElement).hidden = !usb;
+  const usbTexts = {
+    none: "This device has no keyboard and mouse for the computer.",
+    unplugged: "The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.",
+    asleep: "The computer sleeps. Press a key to wake it.",
+    ready: "",
+  };
+  const usbText = usbTexts[usb ?? "none"];
+  const usbLine = get("usb", HTMLElement);
+  usbLine.hidden = !works || !usbText || live.state !== "live";
+  if (usbLine.textContent !== usbText) usbLine.textContent = usbText;
   get("power-open", HTMLButtonElement).hidden = !power;
   get("drive-open", HTMLButtonElement).hidden = !inDrive;
   drive.show(inDrive);
@@ -203,11 +214,20 @@ function showControl({ mine, taken, ready, power, drive: inDrive }) {
 
   const busy = power.pressing || power.waiting;
   const doing = { short: "Pressing the power button\u2026", long: "Holding the power button\u2026", reset: "Pressing the reset button\u2026" };
-  const is = power.on === null ? "Gluur cannot see whether the computer is on." : `The computer is ${power.on ? "on" : "off"}.`;
+  const is = {
+    unknown: "Gluur cannot see whether the computer is on.",
+    on: "The computer is on.",
+    off: "The computer is off.",
+    blinking: "The power light blinks. The computer probably sleeps.",
+  }[power.computer];
   get("power-state", HTMLElement).textContent = power.pressing ? doing[power.pressing]
     : power.waiting ? `${is} The next press is possible in a moment.` : is;
-  get("power-short-hint", HTMLElement).textContent = power.on === null ? "Turns the computer on, or asks it to shut down."
-    : power.on ? "Asks the computer to shut down." : "Turns the computer on.";
+  get("power-short-hint", HTMLElement).textContent = {
+    unknown: "Turns the computer on, or asks it to shut down.",
+    on: "Asks the computer to shut down.",
+    off: "Turns the computer on.",
+    blinking: "Wakes the computer.",
+  }[power.computer];
   for (const id of ["power-short", "power-reset", "power-long", "power-yes"]) get(id, HTMLButtonElement).disabled = Boolean(busy);
 }
 get("take-control", HTMLButtonElement).addEventListener("click", () => {
@@ -235,7 +255,7 @@ function askPress(press) {
 }
 get("power-short", HTMLButtonElement).addEventListener("click", () => {
   // To turn it on does no harm.
-  if (live.control.power?.on === false) live.press("short");
+  if (live.control.power?.computer === "off") live.press("short");
   else askPress("short");
 });
 get("power-long", HTMLButtonElement).addEventListener("click", () => askPress("long"));
@@ -250,7 +270,7 @@ powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
 // ---- The virtual drive ----
 
 const drive = new DrivePanel({
-  insert: (name) => live.insert(name),
+  insert: (name, cd) => live.insert(name, cd),
   eject: () => live.eject(),
   login: () => show(login),
 });
@@ -280,6 +300,13 @@ input.onhold = (/** @type {number} */ hold) => {
   for (const [b, bit] of holdButtons) b.setAttribute("aria-pressed", String((hold & bit) !== 0));
 };
 input.onhold(0);
+
+get("capture", HTMLButtonElement).addEventListener("click", () => {
+  keysPanel.hidePopover();
+  stage.focus();
+  input.capture().catch(() => {});
+});
+if (!("requestPointerLock" in stage)) get("capture-part", HTMLElement).hidden = true;
 
 // ---- Settings ----
 

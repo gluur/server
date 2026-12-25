@@ -24,6 +24,25 @@ fn released(server: &Server) {
     });
 }
 
+/// A page sends a pasted text all at once.
+#[tokio::test]
+async fn a_long_text_arrives_complete() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    let mut wanted = String::new();
+    for i in 0..2000 {
+        let k = 4 + (i % 26) as u8;
+        key(&mut page, k).await;
+        key(&mut page, 0).await;
+        wanted += &format!("keyboard 00 {k:02x}\nkeyboard 00\n");
+    }
+    eventually("the end of the text", || {
+        (server.record().len() >= wanted.len()).then_some(())
+    });
+    assert!(server.record().ends_with(&wanted), "something is missing");
+}
+
 #[tokio::test]
 async fn the_power_button_works_and_the_page_hears_it() {
     let server = Server::start();
@@ -32,19 +51,25 @@ async fn the_power_button_works_and_the_page_hears_it() {
     let mut watcher = c.page().await;
     assert_eq!(text(&mut watcher, "signal").await["width"], 1280);
     let free = |v: &Value| v["power"]["pressing"].is_null() && v["power"]["waiting"] == false;
-    hears(&mut page, "on", |v| free(v) && v["power"]["on"] == true).await;
+    hears(&mut page, "on", |v| {
+        free(v) && v["power"]["computer"] == "on"
+    })
+    .await;
 
     ask(&mut page, json!({ "type": "press", "press": "short" })).await;
     hears(&mut page, "the press", |v| {
         v["power"]["pressing"] == "short"
     })
     .await;
-    hears(&mut page, "off", |v| free(v) && v["power"]["on"] == false).await;
+    hears(&mut page, "off", |v| {
+        free(v) && v["power"]["computer"] == "off"
+    })
+    .await;
     assert_eq!(text(&mut watcher, "signal").await["width"], 0);
 
     ask(&mut page, json!({ "type": "press", "press": "short" })).await;
     hears(&mut page, "on again", |v| {
-        free(v) && v["power"]["on"] == true
+        free(v) && v["power"]["computer"] == "on"
     })
     .await;
 

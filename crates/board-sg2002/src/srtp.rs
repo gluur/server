@@ -81,7 +81,7 @@ pub fn open(keys: &PacketKeys) -> Option<Box<dyn PacketCrypto>> {
     match call(&file, SET_KEYS, &mut argument) {
         Ok(_) => Some(Box::new(Engine(Some(file)))),
         Err(e) => {
-            eprintln!("web: the crypto engine does not take the keys: {e}");
+            gluur_core::log!("web: the crypto engine does not take the keys: {e}");
             None
         }
     }
@@ -123,7 +123,7 @@ impl PacketCrypto for Engine {
         match call(file, PROTECT, &mut argument) {
             Ok(n) => n.min(count),
             Err(e) => {
-                eprintln!("web: the crypto engine failed: {e}");
+                gluur_core::log!("web: the crypto engine failed: {e}");
                 if e.raw_os_error() == Some(libc::EIO) {
                     LOST.store(true, Ordering::Relaxed);
                 }

@@ -3,6 +3,8 @@
 use std::io::Write;
 use std::time::Duration;
 
+use std::time::Instant;
+
 use gluur_core::board::{InputSink, VideoSource};
 use gluur_core::input::ToInput;
 
@@ -14,27 +16,33 @@ fn main() -> std::io::Result<()> {
     let mut file = std::fs::File::create(out)?;
     let mut sizes = (0, 0, 0);
     for i in 0..60u16 {
-        input.send(&ToInput::Keyboard {
-            modifiers: 0,
-            keys: [
-                if i % 2 == 0 {
-                    4 + (i / 2) as u8 % 26
-                } else {
-                    0
-                },
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-        })?;
-        input.send(&ToInput::Mouse {
-            buttons: 0,
-            x: i * 500,
-            y: i * 400,
-            wheel: 0,
-        })?;
+        input.send(
+            &ToInput::Keyboard {
+                modifiers: 0,
+                keys: [
+                    if i % 2 == 0 {
+                        4 + (i / 2) as u8 % 26
+                    } else {
+                        0
+                    },
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            },
+            Instant::now(),
+        )?;
+        input.send(
+            &ToInput::Mouse {
+                buttons: 0,
+                x: i * 500,
+                y: i * 400,
+                wheel: 0,
+            },
+            Instant::now(),
+        )?;
         if let Some(p) = video.next_picture(i == 0 || i == 30, Duration::from_secs(1))? {
             file.write_all(&p.data)?;
             if p.complete {

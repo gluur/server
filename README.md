@@ -27,7 +27,8 @@ Delete the state folder to start again from the setup.
 | `crates/gluur-rtc` | WebRTC for one viewer, and its crypto |
 | `crates/gluur-core` | Messages between the roles, the rules for images, the limits for the power buttons, and what a board must offer |
 | `crates/board-sim` | The simulated board |
-| `crates/board-sg2002` | Boards with the SG2002 chip: capture and H.264 |
+| `crates/gluur-usb` | Keyboard, mice and drive on the USB port, through the gadget framework of Linux |
+| `crates/board-sg2002` | Boards with the SG2002 chip: capture, H.264, crypto and the power buttons |
 | `tools/client` | Test client, and `gluur-watch`, which measures the video from another computer |
 | `page` | The web page, built into the program |
 | `tools/bench` | Measures what a board can do |
@@ -47,6 +48,9 @@ GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 `tools/check.sh` does the first four on the build machine, with a time limit for each.
 
 `tools/test-root.sh` tests the users and rights of the roles in a virtual machine.
+
+`tools/test-hands.sh` tests the USB device, the drive and the power buttons in another one, with a simulated USB port. See
+[notes/host-control.md](notes/host-control.md).
 
 `tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
 

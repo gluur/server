@@ -14,3 +14,18 @@ pub mod random;
 pub mod steps;
 pub mod video;
 pub mod wire;
+
+/// Writes a line for the log. All roles share one output, and `eprintln!` writes a line in parts that can mix with those of others.
+#[macro_export]
+macro_rules! log {
+    ($($what:tt)*) => {
+        $crate::write_log(::std::format!($($what)*))
+    };
+}
+
+#[doc(hidden)]
+pub fn write_log(mut line: String) {
+    line.push('\n');
+    // Without a reader there is nobody to tell.
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+}

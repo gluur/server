@@ -219,7 +219,7 @@ impl Video {
     fn remove_old_encoder(&mut self) -> Result<bool, Fail> {
         match self.k.one(ENC_GET_SETTINGS, &mut [0; 112]) {
             Ok(()) => {
-                eprintln!("video: removing an encoder that was left behind");
+                gluur_core::log!("video: removing an encoder that was left behind");
                 let _ = self.k.bind(false, SCALER_TO_ENCODER);
                 self.destroy_encoder();
                 Ok(true)
@@ -241,7 +241,7 @@ impl Video {
             Some(true) => {}
             None => return Err(Fail::Io("/proc/cvitek/vb", io::ErrorKind::NotFound.into())),
         }
-        eprintln!("video: removing memory pools that were left behind");
+        gluur_core::log!("video: removing memory pools that were left behind");
         // First everything that may still write to them. Most of these do not exist, and that is fine.
         for output in 0..2 {
             let channel = u32::from(output);
@@ -350,7 +350,7 @@ impl Video {
         }
         // They may be right already, so go on: without them there are just no pictures.
         if let Err(f) = k.0.set_pins() {
-            eprintln!("video: {f}");
+            gluur_core::log!("video: {f}");
         }
         k.input(VI_CREATE_PIPE, Some(&mut input_pipe(SIZE)))?;
         k.input(VI_START_PIPE, None)?;
@@ -556,7 +556,7 @@ impl Video {
                     e.failures += 1;
                     let lost = matches!(f.number(), Some(NO_OBJECT | EMPTY_SLOT));
                     if lost || e.failures > FAILURES {
-                        eprintln!("video: starting the encoder again: {f}");
+                        gluur_core::log!("video: starting the encoder again: {f}");
                         self.stop_encoder();
                         return Ok(None);
                     }

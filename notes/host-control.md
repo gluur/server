@@ -1,0 +1,75 @@
+# USB device, virtual drive and power buttons on real boards
+
+Date: 2026-12-25, after `s8-host-control.md`. **No device was touched.** The program for the card ran in a virtual machine; what was real there and
+what was not is at the end.
+
+## Options
+
+| Option | Without it |
+|---|---|
+| `--usb-id 1234:abcd` | no USB device: no keyboard, mouse and drive, and the log says so. Everything else works. There is no default, because the owner has not decided on numbers |
+| `--images <folder>` | images are in `<state>/web/images`. The folder must be empty or ours, and its file system must know users, so not exFAT |
+| `--key-pace <ms>` | 10 ms from one keyboard report to the next |
+| `--large-cd on` | images from 2,359,296,000 bytes on cannot be a CD, as the stock kernel needs it. With our kernel this can be `on` |
+
+## Buttons and light
+
+- The type in `/etc/kvm/hw` must fit `--board`: `beta` for the Cube, `pcie` for the card. With `alpha`, an unknown type or no file nothing is
+  touched, and the page has no "Power" button. The same when a line is not set up. We never set one up.
+- Both buttons are let go when the server starts, and never down together.
+- A line stays as it is when its process ends. So the starting process watches the input role: it lets go of both when the link to that role
+  closes, and when a button is down for more than 7.5 s; then it also ends the role. When the starting process itself is killed, the input role ends
+  and lets go.
+- **What is left:** if both are killed in the same moment, or the card restarts in the middle of a press, the button stays down until the server
+  starts again. Only the hardware or the kernel could prevent that. Step `restart` shows how bad it is.
+- The light says on or off after 3 s without a change, and "blinking" after two changes in less. The page then says that the computer probably sleeps.
+
+## USB device
+
+- The starting process defines it through configfs: keyboard, relative mouse, absolute mouse and mass storage with two drives, 4 of 6 buffers. It refuses
+  when another USB device is bound, so **the start script of the image must not define one too**.
+- If our device is there already with the same settings, it stays. A computer that installs from the drive does not notice that the server
+  started again. It also stays when the server ends.
+- The input role never waits for the computer. A report that cannot be sent for 50 ms is thrown away, everything is released first when it works again, and
+  after each new connection each part gets a report with nothing pressed.
+- **Other than the spec:** a text that is being typed may wait for 1 s instead of 50 ms, because the virtual machine showed that a short pause otherwise
+  cuts off a pasted text. If it takes longer, the whole rest is thrown away, not only a part. The 50 ms were a choice.
+- Mouse movement is joined, clicks never. "Capture mouse" in the "Keys" menu uses the relative mouse.
+- Only a pressed key wakes a sleeping computer, at most once per second, and the key itself does not arrive.
+- The page says when the computer sleeps or is not connected.
+
+## Virtual drive
+
+- A new role `drive` (user 8104) changes the image, because that can wait for the computer and the input role may not. It sees only its own processes
+  and the setting `file` of the two drives, not `ro`: it cannot make a drive writable.
+- It gets an open file and gives the kernel `/proc/self/fd/<n>`. Images have mode 0640 and the group of this role.
+- **Two drives, one for CDs and one for disks, of which at most one is full.** The spec has one and switches `cdrom`. But a computer asks only
+  once, when it finds a drive, whether that is for CDs (SPC, INQUIRY), so with one drive a change from disk to CD would need a new connection. The price:
+  the computer always sees an empty second drive, and a BIOS that knows only the first drive of a device cannot start from the disk. Test 8 must show that.
+- For an `.iso` the page offers "As CD" and "As disk". The CD is not offered above the limit.
+- A drive that the computer has locked keeps its image, and the page says so. We never disconnect USB to force it.
+- What the computer ejects itself is noticed within a second.
+
+## Found by these tests
+
+- **The web role lost keys of a long text.** It had room for 256 messages that wait for the input role; now 16,384. The simulation never showed this. There is a test now.
+- With our kernel a write can be refused while the state already says `configured`, during the setup of the device. That now counts as "not connected".
+- Lines of different roles could mix in the log. Each is now written at once.
+
+## Tests, and what was real
+
+| Where | Real | Not real |
+|---|---|---|
+| `tools/test-hands.sh`, a virtual machine with the program for the card | configfs, HID and mass storage of Linux, its USB host side, keyboard, mouse and disk drivers; lines in sysfs that keep their level; users, own folders and filters | the USB controller (`dummy_hcd`: the machine is plugged into itself); the lines lead nowhere; the light is a line that the test sets; a newer kernel (6.12) without `wakeup_on_write`; "cable out" means that the computer lets go of the device |
+| 14 unit tests in `gluur-usb` | nothing | the computer and time are simulated: pauses, sleep, waking, both kinds of errors |
+| 2 unit tests in `board-sg2002`, 1 of the light in `gluur-core` | nothing | ordinary files instead of lines |
+| the simulated board and the browser | the page | everything else |
+
+In the virtual machine: 600 letters complete and in order, both mice, keys released after a killed role and after a new connection, both kinds of drive with the
+same bytes, no writing, a locked drive, ejecting by both sides, an image with mode 0600 refused, a button that comes up after `kill -9` within 25 ms
+and after a role that hangs in less than 8 s, `alpha`, a missing line, no numbers, and another USB device.
+
+**Not tested anywhere:** a sleeping computer with a real kernel, waking, a real cable, the controller of the chip and its buffers, a BIOS, UEFI, any start from the drive,
+the levels of the real lines, and images above the CD limit.
+
+`tools/card-hands.sh` has the steps for section 8 of the spec. All of them except `light` and `restart` ran in the virtual machine.

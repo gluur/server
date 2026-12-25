@@ -3,6 +3,9 @@
 Date: 2026-12-25. Everything here was tested with the simulated board only. There is no code yet that shows a disk to a real computer:
 `board-sg2002` has no drive, and the page then has no "Disk" button.
 
+**Changed since then:** a role of its own has the drive, and it keeps its image when that role starts again. An `.iso` can also be a disk. See
+[host-control.md](host-control.md).
+
 ## How it works
 
 - A person uploads an `.iso` (a CD) or `.img` file (a USB disk) in the browser. The computer can only read it.

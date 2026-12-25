@@ -1,21 +1,24 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
 use gluur_core::board::VirtualDrive;
-use gluur_core::media::Image;
+use gluur_core::media::{CD_LIMIT, Image};
 
 /// Not the first byte of any message about keys or mouse.
 const DISK: u8 = 0xf0;
+/// Room for the longest name of an image.
+const LENGTH: usize = 200;
 
 /// Reads the name of a disk like a computer does, records it and shows it on the simulated screen.
 pub struct SimDrive {
     record: File,
     socket: UnixDatagram,
     screen: PathBuf,
-    inside: Option<File>,
+    /// Remembers what is inside, like a kernel does when our process ends: `cd` or `disk`, and the name of the image.
+    memory: File,
 }
 
 /// The name of a CD. ECMA-119, 8.4: "volume identifier" of the first descriptor.
@@ -44,8 +47,19 @@ impl SimDrive {
             record: OpenOptions::new().append(true).create(true).open(record)?,
             socket,
             screen,
-            inside: None,
+            memory: OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(record.with_extension("now"))?,
         })
+    }
+
+    fn remember(&mut self, what: &str) -> io::Result<()> {
+        // Always the same length, so that nothing of the old one is left.
+        self.memory.rewind()?;
+        self.memory.write_all(format!("{what:LENGTH$}").as_bytes())
     }
 
     fn show(&mut self, line: &str, text: &str) -> io::Result<()> {
@@ -58,13 +72,25 @@ impl SimDrive {
 }
 
 impl VirtualDrive for SimDrive {
-    fn insert(&mut self, image: &Image, file: File, size: u64) -> io::Result<()> {
-        let (kind, name) = if image.is_cd() {
+    fn cd_limit(&self) -> u64 {
+        CD_LIMIT
+    }
+
+    fn inserted(&mut self) -> io::Result<Option<(Image, bool)>> {
+        let mut text = [0; LENGTH];
+        let n = self.memory.read_at(&mut text, 0)?;
+        let text = String::from_utf8_lossy(&text[..n]);
+        let inside = text.trim_end().split_once(' ');
+        Ok(inside.and_then(|(kind, name)| Some((Image::new(name)?, kind == "cd"))))
+    }
+
+    fn insert(&mut self, image: &Image, cd: bool, file: File, size: u64) -> io::Result<()> {
+        let (kind, name) = if cd {
             ("cd", label(&file)?)
         } else {
             ("disk", image.name().to_owned())
         };
-        self.inside = Some(file);
+        self.remember(&format!("{kind} {}", image.name()))?;
         self.show(
             &format!("insert {kind} {size} {name}"),
             &format!("{kind} {name}"),
@@ -72,7 +98,8 @@ impl VirtualDrive for SimDrive {
     }
 
     fn eject(&mut self) -> io::Result<()> {
-        if self.inside.take().is_some() {
+        if self.inserted()?.is_some() {
+            self.remember("")?;
             self.show("eject", "")?;
         }
         Ok(())

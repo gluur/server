@@ -34,6 +34,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// A folder that only this role can read, by the name it has once the role has given up its rights.
     pub state: PathBuf,
+    /// Where the images for the virtual drive are.
+    pub images: PathBuf,
     /// The link to the process that started us.
     pub control: OwnedFd,
     /// Protects video packets, if the board has something for that.
@@ -58,7 +60,7 @@ impl App {
 }
 
 pub(crate) fn log(text: &str) {
-    eprintln!("web: {text}");
+    gluur_core::log!("web: {text}");
 }
 
 /// Viewers that can exist at the same moment, for a short time also more than pages.
@@ -126,7 +128,7 @@ async fn web(
     udp: std::net::UdpSocket,
 ) -> io::Result<()> {
     let (tls, fingerprint) = cert::load(&config.state, names())?;
-    let images = media::Images::load(&config.state.join("images"))?;
+    let images = media::Images::load(&config.images)?;
     let auth = Auth::load(&config.state, Cost::default())?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
@@ -179,7 +181,7 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>) -> io::Result
             None => return Ok(()),
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
-            Some(ToRole::Drive(fd)) => ToHub::Drive(fd),
+            Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }

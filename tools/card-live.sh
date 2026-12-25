@@ -59,8 +59,8 @@ rights() (
     for pid in $(roles); do
         count=$((count + 1))
         role=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | sed "s|^$here/gluur role ||; s/ .*//")
-        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; *) id=8103; root=$state/nothing ;; esac
-        case "$board $role" in "sim video" | "sim input") root=/ ;; esac
+        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; drive) id=8104; root=$state/drive ;; *) id=8103; root=$state/nothing ;; esac
+        case "$board $role" in "sim video" | "sim input" | "sim drive") root=/ ;; esac
         [ "$filter" = on ] && mode=2 || mode=0
         is=$(awk '
             $1 == "Uid:" || $1 == "Gid:" { printf "%s %s %s %s %s ", $1, $2, $3, $4, $5 }
@@ -72,7 +72,7 @@ rights() (
         if [ "$is" = "$want" ]; then echo "ok    $role runs as $id, without other rights, filter $filter"; else echo "FAIL  $role: $is, and not $want"; fi
         if [ "$(readlink "/proc/$pid/root")" = "$root" ]; then echo "ok    $role sees only $root"; else echo "FAIL  $role sees $(readlink "/proc/$pid/root")"; fi
     done
-    [ $count = 3 ] || echo "FAIL  $count roles run, and not 3"
+    [ $count = 4 ] || echo "FAIL  $count roles run, and not 4"
 )
 watching() { sed -n 's/^web: \([0-9]*\) watching$/\1/p' "$log"; }
 
@@ -87,7 +87,8 @@ serve() {
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
     # It comes from another process, a moment later. There is none if an earlier server of this test was set up already.
-    grep -q '^Setup code' "$log" || sleep 1
+    code=0
+    while ! grep -q '^Setup code' "$log" && [ ! -e "$state/web/auth.toml" ] && [ $code -lt 10 ]; do sleep 1; code=$((code + 1)); done
     grep '^Setup code' "$log"
     if [ $tries -lt 20 ]; then echo "ok    $name: the server runs after $tries s"; else echo "FAIL  $name: the server does not run"; left=0; fi
     [ $tries -lt 20 ] && sleep 2 && rights

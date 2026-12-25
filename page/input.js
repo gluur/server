@@ -1,5 +1,5 @@
 // @ts-check
-// Keyboard, mouse and touch, sent as the state of a USB keyboard and an absolute mouse.
+// Keyboard, mouse and touch, sent as the state of a USB keyboard and an absolute mouse. A captured mouse is sent as a relative one.
 
 import { KEYS, MODIFIERS, letter } from "./keys.js";
 
@@ -32,6 +32,10 @@ export class InputSender {
     this.x = MAX >> 1;
     this.y = MAX >> 1;
     this.wheel = 0;
+    /** Movement of a captured mouse that was not sent yet. */
+    this.dx = 0;
+    this.dy = 0;
+    this.captured = false;
     this.pending = false;
     /** @type {Map<number, { x: number, y: number, startX: number, startY: number }>} */
     this.touches = new Map();
@@ -52,10 +56,19 @@ export class InputSender {
         else this.mouse(e);
       });
     }
+    document.addEventListener("pointerlockchange", () => {
+      this.release();
+      this.captured = document.pointerLockElement === stage;
+      this.dx = this.dy = 0;
+    });
     setInterval(() => {
       if (this.down.length || this.modifiers) this.report();
       if (this.buttons) this.move();
     }, REPEAT);
+  }
+
+  async capture() {
+    await this.stage.requestPointerLock();
   }
 
   release() {
@@ -155,6 +168,7 @@ export class InputSender {
 
   move(wheel = 0) {
     this.pending = false;
+    if (this.captured) return this.step(wheel);
     const data = new DataView(new ArrayBuffer(7));
     data.setUint8(0, 2);
     data.setUint8(1, this.buttons);
@@ -162,6 +176,17 @@ export class InputSender {
     data.setUint16(4, this.y, true);
     data.setInt8(6, wheel);
     this.send(new Uint8Array(data.buffer));
+  }
+
+  /** Sends how far a captured mouse went, in as many steps as that needs. @param {number} wheel */
+  step(wheel) {
+    do {
+      const [dx, dy] = [this.dx, this.dy].map((d) => Math.max(-127, Math.min(127, Math.trunc(d))));
+      this.dx -= dx;
+      this.dy -= dy;
+      this.send(new Uint8Array(Int8Array.of(5, this.buttons, dx, dy, wheel).buffer));
+      wheel = 0;
+    } while (Math.abs(this.dx) >= 1 || Math.abs(this.dy) >= 1);
   }
 
   /** Sends the position at most once per picture of this browser. */
@@ -176,9 +201,14 @@ export class InputSender {
     if (e.type === "pointerdown") {
       e.preventDefault();
       this.stage.focus();
-      try { this.stage.setPointerCapture(e.pointerId); } catch { /* it is gone already */ }
+      if (!this.captured) try { this.stage.setPointerCapture(e.pointerId); } catch { /* it is gone already */ }
     }
-    if (!this.aim(e)) return;
+    if (this.captured) {
+      this.dx += e.movementX;
+      this.dy += e.movementY;
+    } else if (!this.aim(e)) {
+      return;
+    }
     // The browser and USB number the buttons in the same way: left, right, middle, back, forward.
     const buttons = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
     if (buttons === this.buttons) return this.soon();

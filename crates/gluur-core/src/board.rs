@@ -2,11 +2,11 @@
 
 use std::fs::File;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::input::ToInput;
 use crate::media::Image;
-use crate::power::Button;
+use crate::power::{Button, Computer, Usb};
 use crate::video::{Picture, Signal};
 
 /// Captures and encodes the screen of the attached computer.
@@ -68,18 +68,39 @@ pub const PACKETS: usize = 16;
 pub type OpenPacketCrypto = fn(&PacketKeys) -> Option<Box<dyn PacketCrypto>>;
 
 /// The keyboard and mouse that the attached computer sees.
+///
+/// Nothing here may wait for the computer, which may be off: the same role times the power buttons. What cannot be sent at once is sent
+/// by [`InputSink::work`].
 pub trait InputSink {
-    /// The values were checked already. This must not wait for the computer, which may be off: the same role times the power buttons.
-    /// Presses of the power buttons do not come here.
-    fn send(&mut self, event: &ToInput) -> io::Result<()>;
+    /// The values were checked already. Presses of the power buttons do not come here.
+    fn send(&mut self, event: &ToInput, now: Instant) -> io::Result<()>;
+
+    /// Goes on with what still has to be sent. Called often, and at the time that [`InputSink::next`] says.
+    fn work(&mut self, _now: Instant) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// When there is something to do again.
+    fn next(&self) -> Option<Instant> {
+        None
+    }
+
+    /// `None`: the computer sees no keyboard and mouse.
+    fn usb(&self) -> Option<Usb>;
 }
 
-/// A drive that the attached computer sees, with a CD or USB disk that it can only read.
+/// A drive that the attached computer sees, with a CD or USB disk that it can only read. It has a process of its own, so it may wait.
 pub trait VirtualDrive {
-    /// The file was checked already, and the drive is empty. Like [`InputSink::send`], this must not wait for the computer.
-    fn insert(&mut self, image: &Image, file: File, size: u64) -> io::Result<()>;
+    /// Images that are not smaller cannot be a CD.
+    fn cd_limit(&self) -> u64;
 
-    /// To eject from an empty drive is fine.
+    /// What is in the drive now, and whether it is a CD. The computer can eject it too.
+    fn inserted(&mut self) -> io::Result<Option<(Image, bool)>>;
+
+    /// The file was checked already, and the drive is empty.
+    fn insert(&mut self, image: &Image, cd: bool, file: File, size: u64) -> io::Result<()>;
+
+    /// To eject from an empty drive is fine. `ResourceBusy`: the computer has locked the drive.
     fn eject(&mut self) -> io::Result<()>;
 }
 
@@ -88,6 +109,5 @@ pub trait PowerButtons {
     /// Presses a button or lets go of it. To let go of a button that is not down is fine.
     fn set(&mut self, button: Button, down: bool) -> io::Result<()>;
 
-    /// Whether the computer is on, if the board can tell.
-    fn is_on(&mut self) -> Option<bool>;
+    fn computer(&mut self, now: Instant) -> Computer;
 }

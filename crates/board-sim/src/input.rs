@@ -2,11 +2,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gluur_core::board::{InputSink, PowerButtons};
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
-use gluur_core::power::Button;
+use gluur_core::power::{Button, Computer, Usb};
 
 /// Records all input and passes it on to the simulated screen.
 pub struct SimInput {
@@ -28,7 +29,7 @@ impl SimInput {
 }
 
 impl InputSink for SimInput {
-    fn send(&mut self, event: &ToInput) -> io::Result<()> {
+    fn send(&mut self, event: &ToInput, _: Instant) -> io::Result<()> {
         match event {
             ToInput::Keyboard { modifiers, keys } => {
                 write!(self.record, "keyboard {modifiers:02x}")?;
@@ -45,6 +46,12 @@ impl InputSink for SimInput {
             } => {
                 writeln!(self.record, "mouse {buttons:02x} {x} {y} {wheel}")?;
             }
+            ToInput::Move {
+                buttons,
+                dx,
+                dy,
+                wheel,
+            } => writeln!(self.record, "move {buttons:02x} {dx} {dy} {wheel}")?,
             ToInput::Release => writeln!(self.record, "release")?,
             ToInput::Press(_) => return Ok(()),
         }
@@ -53,6 +60,10 @@ impl InputSink for SimInput {
         // The screen may not be there; the input does not depend on it.
         let _ = self.socket.send_to(&bytes, &self.screen);
         Ok(())
+    }
+
+    fn usb(&self) -> Option<Usb> {
+        Some(Usb::Ready)
     }
 }
 
@@ -120,7 +131,7 @@ impl PowerButtons for SimPower {
         Ok(())
     }
 
-    fn is_on(&mut self) -> Option<bool> {
-        Some(self.on)
+    fn computer(&mut self, _: Instant) -> Computer {
+        if self.on { Computer::On } else { Computer::Off }
     }
 }

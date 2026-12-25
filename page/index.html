@@ -63,6 +63,7 @@
     <video id="video" muted playsinline autoplay disablepictureinpicture hidden></video>
     <canvas id="canvas" hidden></canvas>
     <div id="notice" class="notice"><p id="notice-text"></p><button id="notice-button" type="button" class="main" hidden>Try again</button></div>
+    <p id="usb" class="usb" role="status" hidden></p>
     <div id="watching" class="watching" role="status" hidden><p id="watching-text"></p><button id="take-control" type="button" class="main">Take control</button></div>
   </div>
   <textarea id="typing" class="typing" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
@@ -73,6 +74,11 @@
   <div id="combos" class="grid"></div>
   <h2>Hold for the next key</h2>
   <div id="holds" class="grid four"></div>
+  <div id="capture-part">
+    <h2>Mouse</h2>
+    <button id="capture" type="button">Capture mouse</button>
+    <p class="hint">For start menus and systems in which the mouse does not follow. Esc gives it back.</p>
+  </div>
 </div>
 
 <div id="power" class="keys" popover>
@@ -105,7 +111,7 @@
   </div>
   <input id="image-file" type="file" accept=".iso,.img" hidden>
   <button id="image-choose" type="button" class="main">Upload an image</button>
-  <p class="hint">An .iso file appears as a CD, an .img file as a USB disk. The computer cannot write to them.</p>
+  <p class="hint">An .iso file can appear as a CD or a USB disk, an .img file as a USB disk. The computer cannot write to them.</p>
 </div>
 
 <dialog id="settings" aria-labelledby="settings-title">

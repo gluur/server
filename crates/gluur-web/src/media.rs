@@ -249,7 +249,8 @@ impl Folder {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                // The kernel opens it for the drive role, which is in this group.
+                .mode(0o640)
                 .open(self.part(&new.name))?;
             let info = Info {
                 size: new.size,

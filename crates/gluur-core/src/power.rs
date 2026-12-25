@@ -7,7 +7,6 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::link::Message;
-use crate::media::{DriveState, Image, NAME_MAX};
 use crate::wire::{Bad, Fields};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +64,76 @@ impl Press {
     }
 }
 
+/// What the power light says about the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computer {
+    /// Not known, or not yet.
+    Unknown,
+    On,
+    Off,
+    /// The light blinks. Many computers do that while they sleep.
+    Blinking,
+}
+
+impl Computer {
+    const ALL: [Computer; 4] = [
+        Computer::Unknown,
+        Computer::On,
+        Computer::Off,
+        Computer::Blinking,
+    ];
+}
+
+/// A light must stay the same for so long to mean on or off.
+const STEADY: Duration = Duration::from_secs(3);
+
+/// Tells from the power light whether the computer is on.
+#[derive(Debug)]
+pub struct Light {
+    says: Computer,
+    lit: bool,
+    since: Option<Instant>,
+    /// Changes since it was steady.
+    changes: u32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Light {
+            says: Computer::Unknown,
+            lit: false,
+            since: None,
+            changes: 0,
+        }
+    }
+}
+
+impl Light {
+    /// Call this often: a light that blinks faster than that can look steady.
+    pub fn note(&mut self, lit: bool, now: Instant) -> Computer {
+        if self.since.is_none() || lit != self.lit {
+            self.changes += u32::from(self.since.is_some());
+            (self.lit, self.since) = (lit, Some(now));
+        }
+        if self.since.is_some_and(|t| now >= t + STEADY) {
+            self.changes = 0;
+            self.says = if lit { Computer::On } else { Computer::Off };
+        } else if self.changes > 1 {
+            self.says = Computer::Blinking;
+        }
+        self.says
+    }
+}
+
+/// How the computer sees our keyboard and mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Usb {
+    /// No computer, or it is off.
+    Unplugged,
+    Asleep,
+    Ready,
+}
+
 /// Whether a button can be pressed now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Busy {
@@ -76,8 +145,7 @@ pub enum Busy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerState {
-    /// Whether the computer is on, if the board can tell.
-    pub on: Option<bool>,
+    pub computer: Computer,
     pub busy: Busy,
 }
 
@@ -86,58 +154,58 @@ pub struct PowerState {
 pub enum FromInput {
     /// `None`: this board has no power buttons.
     Power(Option<PowerState>),
-    /// `None`: this board has no virtual drive.
-    Drive(Option<DriveState>),
+    /// `None`: there is no USB device for the computer.
+    Usb(Option<Usb>),
 }
 
 impl Message for FromInput {
-    const MAX: usize = NAME_MAX + 4;
+    const MAX: usize = 8;
 
     fn write(&self, out: &mut Vec<u8>) {
         let state = match self {
             FromInput::Power(state) => state,
-            FromInput::Drive(None) => return out.push(3),
-            FromInput::Drive(Some(d)) => {
-                out.extend_from_slice(&[4, d.problem.into(), d.inserted.is_some().into()]);
-                out.extend_from_slice(d.inserted.as_ref().map_or(&[], |i| i.name().as_bytes()));
-                return;
+            FromInput::Usb(u) => {
+                let u = match u {
+                    None => 0,
+                    Some(Usb::Unplugged) => 1,
+                    Some(Usb::Asleep) => 2,
+                    Some(Usb::Ready) => 3,
+                };
+                return out.extend_from_slice(&[3, u]);
             }
         };
         let Some(s) = state else {
             return out.push(1);
         };
-        let on = s.on.map_or(0, |on| 1 + u8::from(on));
         let busy = match s.busy {
             Busy::No => 0,
             Busy::Pressing(p) => p.number(),
             Busy::Waiting => 4,
         };
-        out.extend_from_slice(&[2, on, busy]);
+        out.extend_from_slice(&[2, s.computer as u8, busy]);
     }
 
     fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
         match f.u8()? {
             1 => Ok(FromInput::Power(None)),
             2 => {
-                let on = match f.u8()? {
-                    0 => None,
-                    1 => Some(false),
-                    2 => Some(true),
-                    _ => return Err(Bad::Value("power")),
-                };
+                let n = f.u8()?;
+                let computer = Computer::ALL.into_iter().find(|c| *c as u8 == n);
+                let computer = computer.ok_or(Bad::Value("power"))?;
                 let busy = match f.u8()? {
                     0 => Busy::No,
                     4 => Busy::Waiting,
                     n => Busy::Pressing(Press::from_number(n)?),
                 };
-                Ok(FromInput::Power(Some(PowerState { on, busy })))
+                Ok(FromInput::Power(Some(PowerState { computer, busy })))
             }
-            3 => Ok(FromInput::Drive(None)),
-            4 => {
-                let problem = f.flag()?;
-                let inserted = f.flag()?.then(|| Image::read(f)).transpose()?;
-                Ok(FromInput::Drive(Some(DriveState { inserted, problem })))
-            }
+            3 => Ok(FromInput::Usb(match f.u8()? {
+                0 => None,
+                1 => Some(Usb::Unplugged),
+                2 => Some(Usb::Asleep),
+                3 => Some(Usb::Ready),
+                _ => return Err(Bad::Value("usb")),
+            })),
             k => Err(Bad::Kind(k)),
         }
     }
@@ -226,6 +294,25 @@ mod tests {
         assert_eq!(p.next(t + ms(8000)), None);
         assert!(p.ask(Press::Reset, t + ms(8000)));
         assert_eq!(p.end(t + ms(8500)), Some(Button::Reset));
+    }
+
+    #[test]
+    fn a_light_must_be_steady() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut l = Light::default();
+        assert_eq!(l.note(true, at(0)), Computer::Unknown);
+        assert_eq!(l.note(true, at(2900)), Computer::Unknown);
+        assert_eq!(l.note(true, at(3000)), Computer::On);
+        // One change is a computer that goes off, as soon as that is sure.
+        assert_eq!(l.note(false, at(3100)), Computer::On);
+        assert_eq!(l.note(false, at(6100)), Computer::Off);
+        for n in 0..20 {
+            let says = l.note(n % 2 == 0, at(7000 + n * 500));
+            assert!(n == 0 || says == Computer::Blinking);
+        }
+        assert_eq!(l.note(false, at(19_400)), Computer::Blinking);
+        assert_eq!(l.note(false, at(19_500)), Computer::Off);
     }
 
     /// Whoever asks all the time gets no more than the limits allow, and no press is longer than it should be.

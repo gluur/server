@@ -1,0 +1,15 @@
+[package]
+name = "gluur-usb"
+description = "The USB keyboard, mice and disk of the Gluur server, through the gadget framework of Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true
