@@ -126,6 +126,17 @@
 <dialog id="settings" aria-labelledby="settings-title">
   <header><h1 id="settings-title">Settings</h1><form method="dialog"><button>Close</button></form></header>
 
+  <section id="quality" hidden>
+    <h2 id="quality-title">Video</h2>
+    <p>This is the same for everybody who watches. After a change the picture stops for a moment.</p>
+    <fieldset id="quality-choice" class="choice" aria-labelledby="quality-title">
+      <label><input type="radio" name="quality" id="quality-sharp"><span>Sharp<small>30 pictures per second, 3&nbsp;Mbit/s</small></span></label>
+      <label><input type="radio" name="quality" id="quality-smooth"><span>Smooth<small>Up to 60 pictures per second, 6&nbsp;Mbit/s</small></span></label>
+      <label><input type="radio" name="quality" id="quality-slow"><span>Slow network<small>10 pictures per second, less than 1&nbsp;Mbit/s</small></span></label>
+    </fieldset>
+    <p id="quality-watching" class="hint" hidden>Only the browser that controls the computer can change this.</p>
+  </section>
+
   <section>
     <h2>Logged-in browsers</h2>
     <ul id="sessions" class="sessions"></ul>

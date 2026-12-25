@@ -427,6 +427,48 @@ async fn without_webrtc_the_picture_still_comes() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_chooses_the_quality() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    let shows = |fps: u32| {
+        format!("document.querySelector('#status').textContent.includes(', {fps} pictures')")
+    };
+    t.until(&shows(30)).await;
+    t.click("#settings-open").await;
+    t.sees("this browser").await;
+    t.until("document.querySelector('#quality-sharp').checked")
+        .await;
+    t.picture("quality").await;
+    for (name, fps) in [("smooth", 60), ("slow", 10), ("sharp", 30), ("slow", 10)] {
+        t.click(&format!("#quality-{name}")).await;
+        t.until(&shows(fps)).await;
+        // The picture goes on in the same video.
+        t.js("window.before = document.querySelector('video').currentTime")
+            .await;
+        t.until("document.querySelector('video').currentTime > window.before + 0.5")
+            .await;
+    }
+
+    // Who only watches sees it and cannot change it.
+    let mut other = server.client();
+    assert_eq!(other.login(PASSWORD).await.0, hyper::StatusCode::OK);
+    let mut page = other.page().await;
+    page.send(Message::text(r#"{"type":"control"}"#))
+        .await
+        .unwrap();
+    t.sees("Only the browser that controls the computer can change this.")
+        .await;
+    t.until("document.querySelector('#quality-smooth').matches(':disabled') && document.querySelector('#quality-slow').checked")
+        .await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-quality-watching").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_phone_fits_and_touch_works() {
     let server = Server::start();
     let mut t = Tab::open(&server, &["--touch-events=enabled"]).await;

@@ -55,9 +55,9 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
             ..Trial::NONE
         },
         receiver,
-        fps: options.fps,
-        kbps: options.kbps,
-        group: options.complete_every,
+        fps: options.rate.fps,
+        kbps: options.rate.kbps,
+        group: options.rate.group,
     };
     match what {
         "node" => {

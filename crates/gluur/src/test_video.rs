@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::link::{self, Inbox};
 use gluur_core::steps;
-use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
+use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
 
 use crate::{Options, start};
 
@@ -187,8 +187,8 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     say!(
         "info  board {}, {} pictures/s and {} kbit/s wanted",
         options.board,
-        options.fps,
-        options.kbps
+        options.rate.fps,
+        options.rate.kbps
     );
     let mut role = Role::start(options)?;
 
@@ -294,7 +294,54 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
         );
         r.check(p.is_some_and(|p| p.complete), &text);
     }
+    if options.choice && options.trial.is_none() {
+        for q in [Quality::Smooth, Quality::Slow, Quality::Sharp] {
+            steps::mark("another quality");
+            choose(&mut role, r, q, Duration::from_secs(seconds.min(5)))?;
+        }
+    }
     end(&mut role, r)
+}
+
+/// Changes the quality while somebody watches.
+fn choose(role: &mut Role, r: &mut Report, q: Quality, time: Duration) -> io::Result<()> {
+    let name = q.name();
+    let asked = Instant::now();
+    role.tell(ToVideo::Quality(q))?;
+    // The role says the new rate before the first picture that has it.
+    let new = |s| matches!(s, Signal::Active { fps, .. } if u32::from(fps) == q.rate().fps);
+    let mut waited = None;
+    while let Some(p) = role.picture(asked + Duration::from_secs(3))? {
+        // A computer that sends fewer pictures than that keeps its own rate.
+        if p.complete && (new(role.signal) || q == Quality::Smooth) {
+            waited = Some(asked.elapsed());
+            break;
+        }
+    }
+    let Some(waited) = waited else {
+        r.check(false, &format!("{name}: no complete picture within 3 s"));
+        return Ok(());
+    };
+    let (mut count, mut bytes, from) = (0u32, 0, Instant::now());
+    while let Some(p) = role.picture(from + time)? {
+        count += 1;
+        bytes += p.data.len();
+    }
+    let seconds = from.elapsed().as_secs_f64();
+    let rate = f64::from(count) / seconds;
+    let wanted = match role.signal {
+        Signal::Active { fps, .. } => f64::from(fps),
+        Signal::None | Signal::Unknown => 0.0,
+    };
+    r.check(
+        wanted > 0.0 && (rate - wanted).abs() < wanted * 0.1 + 1.0,
+        &format!(
+            "{name}: a complete picture after {} ms, then {rate:.1} pictures/s, {wanted} expected, and {:.0} kbit/s",
+            waited.as_millis(),
+            bytes as f64 / 125.0 / seconds
+        ),
+    );
+    Ok(())
 }
 
 fn end(role: &mut Role, r: &mut Report) -> io::Result<()> {

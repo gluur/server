@@ -198,7 +198,8 @@ typing.addEventListener("focus", resetTyping);
 // ---- Who controls the computer, and its power ----
 
 /** @param {import("./live.js").Control} control */
-function showControl({ mine, taken, ready, power, usb, drive: inDrive }) {
+function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }) {
+  showQuality(quality, mine);
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
   const works = mine && ready;
@@ -292,6 +293,22 @@ const drive = new DrivePanel({
 drivePanel.addEventListener("beforetoggle", (e) => {
   if (/** @type {ToggleEvent} */ (e).newState === "open") drive.load();
 });
+
+// ---- The quality of the video ----
+
+/** @type {import("./live.js").Quality[]} */
+const QUALITIES = ["sharp", "smooth", "slow"];
+
+/** @param {import("./live.js").Quality | null} quality @param {boolean} mine this page may choose */
+function showQuality(quality, mine) {
+  // Without a connection nobody knows, so the last choice stays, but it cannot be changed.
+  if (quality) for (const q of QUALITIES) get(`quality-${q}`, HTMLInputElement).checked = q === quality;
+  if (quality) get("quality", HTMLElement).hidden = false;
+  else if (live.state === "live") get("quality", HTMLElement).hidden = true;
+  get("quality-choice", HTMLFieldSetElement).disabled = !mine;
+  get("quality-watching", HTMLElement).hidden = mine;
+}
+for (const q of QUALITIES) get(`quality-${q}`, HTMLInputElement).addEventListener("change", () => live.choose(q));
 
 // ---- Special keys ----
 

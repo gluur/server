@@ -8,7 +8,7 @@ use crate::input::ToInput;
 use crate::media::Image;
 use crate::net::{Link, Settings, Station};
 use crate::power::{Button, Computer, Usb};
-use crate::video::{Picture, Signal};
+use crate::video::{Picture, Rate, Signal};
 
 /// Captures and encodes the screen of the attached computer.
 pub trait VideoSource {
@@ -25,6 +25,9 @@ pub trait VideoSource {
     /// The next picture. Waits at most about `timeout` and returns `None` if there was no new one.
     /// With `complete` the picture must not depend on earlier ones.
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>>;
+
+    /// Pictures from now on are made like this. The next one is complete.
+    fn set_rate(&mut self, rate: Rate);
 
     /// Nobody watches: stop the hardware until the next call of `next_picture`.
     fn pause(&mut self) {}

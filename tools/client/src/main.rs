@@ -2,6 +2,7 @@
 
 mod api;
 mod attached;
+mod choices;
 mod hands;
 mod update;
 mod writes;
@@ -26,6 +27,7 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code or -> visit <version expected>
        gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
        gluur-watch <address:port> <setup code> viewers <how many> [busy [connections at once]]
+       gluur-watch <address:port> <setup code> choices [seconds for each [changes in a row]]
        gluur-watch <address:port> <setup code or -> api <GET or POST> <path> [JSON]
        gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]
@@ -45,6 +47,9 @@ setup, which is in the file gluur-watch.password.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
 4 at once if no number is given.
+
+With `choices` it changes the quality of the video from each choice to each other one, while one viewer watches and then three. Then it
+makes many changes in a row.
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
@@ -456,6 +461,20 @@ fn main() -> ExitCode {
         let failed = runtime().block_on(hands::attached(address, code, id, parts));
         attached::leave();
         return end(failed);
+    }
+    if matches!(args.len(), 3..=5) && args[2] == "choices" {
+        let number = |i, normal| {
+            args.get(i)
+                .map_or(Some(normal), |s: &String| s.parse().ok())
+        };
+        let (Ok(address), Some(step @ 3..), Some(many)) =
+            (args[0].parse(), number(3, 7u32), number(4, 40u32))
+        else {
+            eprint!("{HELP}");
+            return ExitCode::from(2);
+        };
+        let step = Duration::from_secs(step.into());
+        return end(runtime().block_on(choices::run(address, &args[1], step, many)));
     }
     if matches!(args.len(), 5 | 6) && args[2] == "hands" {
         let Ok(address) = args[0].parse() else {

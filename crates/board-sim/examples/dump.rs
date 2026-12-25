@@ -7,11 +7,16 @@ use std::time::Instant;
 
 use gluur_core::board::{InputSink, VideoSource};
 use gluur_core::input::ToInput;
+use gluur_core::video::Rate;
 
 fn main() -> std::io::Result<()> {
     let out = std::env::args().nth(1).expect("a file name");
     let dir = std::env::temp_dir();
-    let mut video = board_sim::video(&dir, u32::MAX)?;
+    let rate = Rate {
+        group: u32::MAX,
+        ..Rate::new(30, 3000)
+    };
+    let mut video = board_sim::video(&dir, rate)?;
     let mut input = board_sim::input(&dir)?;
     let mut file = std::fs::File::create(out)?;
     let mut sizes = (0, 0, 0);

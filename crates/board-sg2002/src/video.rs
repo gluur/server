@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
 use gluur_core::steps;
-use gluur_core::video::{MAX_PICTURE, Picture, Signal};
+use gluur_core::video::{MAX_PICTURE, Picture, Rate, Signal};
 
 use crate::counters::Counters;
 use crate::kernel::{
@@ -607,6 +607,15 @@ impl VideoSource for Video {
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
         Ok(self.next(complete, timeout)?)
+    }
+
+    /// The encoder takes these only when it is created, so the next picture starts a new one. Capture goes on.
+    fn set_rate(&mut self, Rate { fps, kbps, group }: Rate) {
+        let s = &mut self.settings;
+        if (s.fps, s.kbps, s.group) != (fps, kbps, group) {
+            (s.fps, s.kbps, s.group) = (fps, kbps, group);
+            self.stop_encoder();
+        }
     }
 
     fn pause(&mut self) {

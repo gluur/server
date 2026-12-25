@@ -4,11 +4,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Server, eventually};
+use common::{Server, a_moment, ask, eventually, has_control, hears, signal};
 use futures_util::SinkExt;
 use gluur_client::{
     Pictures, direct, direct_slowly, text, watch, watch_slowly, watch_without_room,
 };
+use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
 const LIMIT: Duration = Duration::from_secs(15);
@@ -120,6 +121,106 @@ async fn a_role_that_stops_comes_back() {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Pictures per second, measured for some seconds.
+async fn speed(page: &mut gluur_client::Page) -> f64 {
+    let p = direct(page, usize::MAX, Duration::from_secs(3)).await;
+    p.rate()
+}
+
+/// Waits until the server says this rate.
+async fn says_rate(page: &mut gluur_client::Page, fps: u64) {
+    let end = Instant::now() + LIMIT;
+    while text(page, "signal").await["fps"] != fps {
+        assert!(Instant::now() < end, "never {fps} pictures/s");
+    }
+}
+
+#[tokio::test]
+async fn who_controls_can_choose_the_quality_for_all() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut a = c.page().await;
+    hears(&mut a, "the normal quality", |v| {
+        v["mine"] == true && v["quality"] == "sharp"
+    })
+    .await;
+    let mut b = c.page().await;
+    // Who only watches cannot choose.
+    ask(&mut b, json!({ "type": "quality", "quality": "smooth" })).await;
+    a_moment().await;
+    assert!(!server.output.text().contains("chooses"));
+
+    ask(&mut a, json!({ "type": "quality", "quality": "slow" })).await;
+    for page in [&mut a, &mut b] {
+        hears(page, "the choice", |v| v["quality"] == "slow").await;
+        says_rate(page, 10).await;
+    }
+    let slow = speed(&mut b).await;
+    assert!((8.0..12.0).contains(&slow), "{slow}");
+
+    // Many changes are one or two for the encoder, and the last one wins.
+    for i in 0..101 {
+        let q = ["smooth", "slow"][i % 2];
+        ask(&mut a, json!({ "type": "quality", "quality": q })).await;
+    }
+    ask(&mut a, json!({ "type": "quality", "quality": "sharp" })).await;
+    says_rate(&mut a, 30).await;
+    // Other tests may keep the processor busy, so this only shows that it is not the slow one.
+    let sharp = speed(&mut a).await;
+    assert!((12.5..33.0).contains(&sharp), "{sharp}");
+
+    // The choice survives a new video role, and is stored.
+    ask(&mut a, json!({ "type": "quality", "quality": "smooth" })).await;
+    says_rate(&mut a, 60).await;
+    let old = signal(&server, "video", rustix::process::Signal::KILL);
+    eventually("a new video role", || {
+        server.role("video").filter(|p| *p != old)
+    });
+    says_rate(&mut a, 60).await;
+    let file = server.dir.0.join("web/quality");
+    eventually("the choice is stored", || {
+        (std::fs::read_to_string(&file).unwrap_or_default() == "smooth\n").then_some(())
+    });
+}
+
+#[tokio::test]
+async fn options_for_the_rate_leave_no_choice() {
+    let server = Server::with(&["--fps", "10"]);
+    let mut page = server.owner().await.page().await;
+    hears(&mut page, "no choice", |v| {
+        v["mine"] == true && v["quality"].is_null()
+    })
+    .await;
+    ask(&mut page, json!({ "type": "quality", "quality": "smooth" })).await;
+    a_moment().await;
+    let rate = speed(&mut page).await;
+    assert!((8.0..12.0).contains(&rate), "{rate}");
+}
+
+/// The choice for a slow network needs less than half of what the normal one needs, so nothing has to be skipped.
+#[tokio::test]
+async fn the_choice_for_a_slow_network_fits_through_one() {
+    let mut skipped = Vec::new();
+    for q in ["sharp", "slow"] {
+        let server = Server::start();
+        server.screen("busy");
+        let mut page = server.owner().await.page().await;
+        has_control(&mut page).await;
+        ask(&mut page, json!({ "type": "quality", "quality": q })).await;
+        a_moment().await;
+        let p = watch_slowly(&mut page, usize::MAX, Duration::from_secs(12), 1.5 * SLOW).await;
+        drop(page);
+        let said = server.output.wait("web: a viewer ended;");
+        println!(
+            "{q}: {:.1} pictures/s, longest gap {:?};{said}",
+            p.rate(),
+            p.gaps().last()
+        );
+        skipped.push(said.rsplit(' ').next().unwrap().parse::<u32>().unwrap());
+    }
+    assert!(skipped[0] > 20 && skipped[1] == 0, "{skipped:?}");
 }
 
 /// Bytes per second. The busy screen makes about 330 000.

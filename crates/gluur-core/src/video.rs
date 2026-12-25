@@ -8,6 +8,63 @@ pub const MAX_PICTURE: usize = 4 * 1024 * 1024;
 const MAX_SIDE: u16 = 8192;
 const MAX_FPS: u16 = 240;
 
+/// What the person chose for the video. It is the same for everybody who watches, because each picture is encoded once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    /// Few pictures and few bits.
+    Slow,
+    #[default]
+    Sharp,
+    /// As many pictures as possible, each with as many bits as with `Sharp`.
+    Smooth,
+}
+
+/// What the encoder has to make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rate {
+    /// Pictures per second, if the computer sends that many.
+    pub fps: u32,
+    pub kbps: u32,
+    /// Pictures from one complete picture to the next.
+    pub group: u32,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Slow, Quality::Sharp, Quality::Smooth];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Quality::Slow => "slow",
+            Quality::Sharp => "sharp",
+            Quality::Smooth => "smooth",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|q| q.name() == name)
+    }
+
+    pub fn rate(self) -> Rate {
+        let (fps, kbps) = match self {
+            Quality::Slow => (10, 800),
+            Quality::Sharp => (30, 3000),
+            Quality::Smooth => (60, 6000),
+        };
+        Rate::new(fps, kbps)
+    }
+}
+
+impl Rate {
+    /// With a complete picture every two seconds, so that a stream recovers even if nobody asks.
+    pub fn new(fps: u32, kbps: u32) -> Self {
+        Rate {
+            fps,
+            kbps,
+            group: 2 * fps,
+        }
+    }
+}
+
 /// From the web role to the video role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToVideo {
@@ -17,6 +74,8 @@ pub enum ToVideo {
     Stop,
     /// The next picture must be complete in itself.
     Keyframe,
+    /// Only a choice and no numbers, so that the web role cannot ask for something that the hardware does not take.
+    Quality(Quality),
 }
 
 impl Message for ToVideo {
@@ -27,6 +86,9 @@ impl Message for ToVideo {
             ToVideo::Start => 1,
             ToVideo::Stop => 2,
             ToVideo::Keyframe => 3,
+            ToVideo::Quality(Quality::Slow) => 4,
+            ToVideo::Quality(Quality::Sharp) => 5,
+            ToVideo::Quality(Quality::Smooth) => 6,
         });
     }
 
@@ -35,6 +97,9 @@ impl Message for ToVideo {
             1 => ToVideo::Start,
             2 => ToVideo::Stop,
             3 => ToVideo::Keyframe,
+            4 => ToVideo::Quality(Quality::Slow),
+            5 => ToVideo::Quality(Quality::Sharp),
+            6 => ToVideo::Quality(Quality::Smooth),
             k => return Err(Bad::Kind(k)),
         })
     }
@@ -209,6 +274,17 @@ mod tests {
             read(&[3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7]),
             Err(Bad::Value("picture"))
         );
-        assert_eq!(ToVideo::read(&mut Fields(&[4])), Err(Bad::Kind(4)));
+        assert_eq!(ToVideo::read(&mut Fields(&[7])), Err(Bad::Kind(7)));
+    }
+
+    #[test]
+    fn choices_keep_their_names_and_numbers() {
+        for q in Quality::ALL {
+            let mut bytes = Vec::new();
+            ToVideo::Quality(q).write(&mut bytes);
+            assert_eq!(ToVideo::read(&mut Fields(&bytes)), Ok(ToVideo::Quality(q)));
+            assert_eq!(Quality::from_name(q.name()), Some(q));
+        }
+        assert_eq!(Quality::from_name("Sharp"), None);
     }
 }

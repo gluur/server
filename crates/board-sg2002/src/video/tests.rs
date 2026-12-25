@@ -31,6 +31,9 @@ struct State {
     pictures: Vec<(u32, usize)>,
     /// Memory cannot be filled.
     no_fill: bool,
+    /// Pictures that the scaler gets and passes on, and what the encoder was created with: group, pictures from and to, kbit/s.
+    rates: Vec<[u32; 6]>,
+    passed: [u32; 2],
     /// Fail this request.
     broken: Option<&'static str>,
 }
@@ -109,7 +112,24 @@ impl Kernel for Fake {
             VI_SET if get32(parts[0].bytes, 4) == VI_CREATE_PIPE.0 => {
                 assert!(s.pins, "pins come first")
             }
-            ENC_CREATE => s.encoder = true,
+            OUT_SET => {
+                s.passed = [get32(parts[0].bytes, 24), get32(parts[0].bytes, 28)];
+                assert!(s.passed[1] <= s.passed[0], "the driver refuses that");
+            }
+            ENC_CREATE => {
+                let b = &parts[0].bytes;
+                let [from, to] = s.passed;
+                let made = [
+                    from,
+                    to,
+                    get32(b, 68),
+                    get32(b, 76),
+                    get32(b, 80),
+                    get32(b, 84),
+                ];
+                s.rates.push(made);
+                s.encoder = true;
+            }
             _ if r.node == Node::Encoder && !s.encoder => return fail(NO_OBJECT),
             ENC_DESTROY => (s.encoder, s.running, s.held) = (false, false, false),
             ENC_SET_RATE => assert!(!s.running, "too late for this"),
@@ -304,6 +324,54 @@ fn a_new_picture_rate_sets_up_the_encoder_again() {
         .filter(|c| *c == ENC_CREATE.name)
         .count();
     assert_eq!(created, 2);
+}
+
+#[test]
+fn a_choice_starts_a_new_encoder_and_capture_goes_on() {
+    use gluur_core::video::Quality;
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    counters.set(60);
+    fake.0.borrow_mut().confined = true;
+    let mut fps = Vec::new();
+    // The same choice again changes nothing. The last one is for a computer that sends fewer pictures.
+    for (q, sent) in [
+        (Quality::Sharp, 60),
+        (Quality::Smooth, 60),
+        (Quality::Smooth, 60),
+        (Quality::Slow, 60),
+        (Quality::Smooth, 30),
+    ] {
+        counters.set(sent);
+        v.set_rate(q.rate());
+        assert!(fake.0.borrow().capturing);
+        fake.0.borrow_mut().pictures = vec![(1, 5), (5, 5)];
+        let p = v.next_picture(false, WAIT).unwrap().unwrap();
+        fps.push(match v.signal() {
+            Signal::Active { fps, .. } => (fps, p.complete),
+            s => panic!("{s:?}"),
+        });
+    }
+    assert_eq!(
+        fps,
+        [(30, true), (60, true), (60, false), (10, true), (30, true)]
+    );
+    assert_eq!(
+        fake.0.borrow().rates,
+        [
+            [60, 30, 60, 30, 30, 3000],
+            [60, 60, 120, 60, 60, 6000],
+            [60, 10, 20, 10, 10, 800],
+            [30, 30, 120, 30, 30, 6000],
+        ]
+    );
+    // Also while nobody watches, and right after the start.
+    v.pause();
+    v.set_rate(Quality::Slow.rate());
+    assert_eq!(fake.0.borrow().rates.len(), 4);
+    drop(v);
+    assert!(is_clean(&fake));
 }
 
 #[test]

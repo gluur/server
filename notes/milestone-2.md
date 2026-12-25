@@ -273,6 +273,25 @@ Card test 9 on the PCIe card (2026-12-25, commit 52f1845) passed, all 12 runs:
 No picture was skipped for a slow network. The server of card test 8 failed `busy 30` in 3 of 3 runs: the first viewer got no picture within 10 s. The gap of 1762 ms came
 in one of 8 runs before, so this fits the explanation but does not strictly prove it. Not covered: moving content and a real browser.
 
+## The choice of the quality
+
+| Choice | Pictures/s, at most | kbit/s | Complete picture every |
+|---|---|---|---|
+| Sharp (normal) | 30 | 3000 | 30 x 2 pictures |
+| Smooth | 60 | 6000 | 60 x 2 |
+| Slow network | 10 | 800 | 10 x 2 |
+
+- It is the same for all viewers, because each picture is encoded once. Only the page with control can change it. The web role stores it in `web/quality`.
+- The web role sends the name of the choice, not numbers, so it cannot ask the hardware for anything else. The video role takes down the encoder and the next picture starts a
+  new one; capture goes on. The steps are the same as when the last viewer leaves and a new one comes. At most one change per second reaches the video role.
+- `--fps`, `--kbps` and `--complete-every` fix the rate, and then the page shows no choice. So the tests of `card-live.sh` with these options measure the same as before.
+- The hub now wakes up at least every 40 ms while somebody watches. With 10 pictures/s it would otherwise take each quiet moment for a pause of the server, and then not see a
+  slow network.
+- Simulated, a network of 150 kB/s and a busy screen, 12 s: "sharp" skipped 231 pictures, "slow" none.
+
+Not tried on a card yet: `sh card-test.sh 10 nanokvm-pcie` now ends with the three choices and says how long each change takes. Open until then: that time, the look of moving
+content, and whether the encoder reaches 800 kbit/s with a busy 1920x1080 screen.
+
 **Seen once and not explained:** `large_pictures_get_through_a_network_without_room` failed in one complete run, with 487 of 1257 packets lost and a delay of 4 s. It passed in
 more than 30 runs after that, with and without load, before and after these changes.
 

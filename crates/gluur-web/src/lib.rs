@@ -12,6 +12,7 @@ mod live;
 mod media;
 mod network;
 mod passkey;
+mod quality;
 mod send;
 mod update;
 
@@ -45,6 +46,8 @@ pub struct Config {
     pub info: gluur_update::link::Info,
     /// There is a role for the network settings.
     pub network: bool,
+    /// Somebody can choose the quality of the video.
+    pub quality: bool,
     /// Protects video packets, if the board has something for that.
     pub crypto: Option<OpenPacketCrypto>,
     /// Hand several video packets to the kernel at once, if it can do that.
@@ -154,7 +157,14 @@ async fn web(
 
     let (to_hub, commands) = mpsc::channel(256);
     let (screen_in, screen) = watch::channel(hub::Screen::default());
-    let (desk_in, desk) = watch::channel(hub::Desk::default());
+    let quality = config.quality.then(|| quality::load(&config.state));
+    let (desk_in, desk) = watch::channel(hub::Desk {
+        quality,
+        ..hub::Desk::default()
+    });
+    if let Some(q) = quality {
+        tokio::spawn(quality::keep(config.state.clone(), q, desk.clone()));
+    }
     let (crypto, groups) = (config.crypto, config.groups);
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
     let updates = Arc::new(update::Updates::new(config.info, control.clone()));

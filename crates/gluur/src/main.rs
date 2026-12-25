@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gluur_core::steps;
+use gluur_core::video::{Quality, Rate};
 use gluur_update::link::{self, Info};
 use gluur_update::package::{KEYS, PublicKey};
 use gluur_update::versions::TRIAL;
@@ -39,8 +40,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443
-  --fps     pictures per second, at most; normally 30
-  --kbps    size of the video; normally 3000
+  --fps     pictures per second, at most, and
+  --kbps    size of the video. With one of these, or --complete-every, nobody can choose the quality in the browser. Normally somebody can,
+            and it begins with 30 pictures and 3000 kbit per second
   --usb-id <vendor:product>  the numbers of our USB device, for example 1234:abcd. Without them the computer sees no keyboard, mouse and
             drive. There is no default: use only numbers that you may use
   --images <folder>          keep the images for the virtual drive there instead of in the state folder; needs root and a Linux file system
@@ -76,10 +78,10 @@ pub struct Options {
     pub board: String,
     pub state: PathBuf,
     pub listen: SocketAddr,
-    pub fps: u32,
-    pub kbps: u32,
-    /// Pictures from one complete picture to the next.
-    pub complete_every: u32,
+    /// For the start, until somebody chooses.
+    pub rate: Rate,
+    /// Somebody can choose in the page: no other option says what the rate must be.
+    pub choice: bool,
     pub video: bool,
     /// Use the crypto engine and grouped sending, where they are there.
     pub engine: bool,
@@ -120,7 +122,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
     let given = args.to_vec();
-    let (mut fps, mut kbps, mut every) = (30, 3000, None);
+    let (mut fps, mut kbps, mut every) = (None, None, None);
     let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
@@ -140,8 +142,8 @@ fn options(args: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| format!("{value} is not an address with a port"))?
             }
-            "--fps" => fps = number(name, value, 1, 60)?,
-            "--kbps" => kbps = number(name, value, 100, 50_000)?,
+            "--fps" => fps = Some(number(name, value, 1, 60)?),
+            "--kbps" => kbps = Some(number(name, value, 100, 50_000)?),
             "--complete-every" => every = Some(number(name, value, 1, 1000)?),
             "--video" => video = switch(name, value)?,
             "--engine" => engine = switch(name, value)?,
@@ -182,6 +184,9 @@ fn options(args: &[String]) -> Result<Options, String> {
         }
     }
     let board = board.ok_or("--board is missing")?;
+    let normal = Quality::default().rate();
+    let mut rate = Rate::new(fps.unwrap_or(normal.fps), kbps.unwrap_or(normal.kbps));
+    rate.group = every.unwrap_or(rate.group);
     if board != "sim" && board_sg2002::board(&board).is_none() {
         return Err(format!("unknown board {board}"));
     }
@@ -191,10 +196,8 @@ fn options(args: &[String]) -> Result<Options, String> {
         board,
         state: state.ok_or("--state is missing")?,
         listen,
-        fps,
-        kbps,
-        // Every two seconds, so that a stream recovers even if nobody asks.
-        complete_every: every.unwrap_or(2 * fps),
+        rate,
+        choice: video && fps.is_none() && kbps.is_none() && every.is_none(),
         engine,
         video,
         groups,

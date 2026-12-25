@@ -17,10 +17,10 @@ test_all() {
         echo "FAIL  /usr/share/fw_vcodec/coda980.bin is missing"
     fi
     ls -l /dev/cvi-base /dev/cvi-sys /dev/cvi-vi /dev/cvi-vpss /dev/cvi-mipi-rx /dev/cvi_vc_enc0 /dev/mem 2>&1 | sed 's/^/info  /'
-    ./gluur test-video "$seconds" --board "$board" --state out --fps 30 --kbps 3000 &
+    ./gluur test-video "$seconds" --board "$board" --state out &
     pid=$!
     # The test has its own limits. This is for the case that a driver call never returns.
-    limit=$((seconds + 60))
+    limit=$((seconds + 90))
     while kill -0 $pid 2>/dev/null; do
         if [ $limit -le 0 ]; then
             echo "FAIL  no end in time; stopping it"

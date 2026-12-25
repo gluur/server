@@ -14,7 +14,7 @@ use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
 use gluur_core::power::{FromInput, PowerState, Press, Usb};
-use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
+use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UdpSocket;
@@ -42,8 +42,11 @@ const AGAIN: Duration = Duration::from_secs(2);
 const FORGET: Duration = Duration::from_secs(10);
 /// Somebody watches and there is a signal, but no picture for so long: tell the pages.
 const MISSING: Duration = Duration::from_secs(3);
-/// While somebody watches the hub has something to do at least 30 times per second. When nothing happened for longer, other work held it up.
+/// While somebody watches the hub wakes up at least every `TICK`. When nothing happened for `PAUSE`, other work held it up.
 const PAUSE: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(40);
+/// Each other quality needs a new encoder, so not more often than this. The last choice wins.
+const CHOICE: Duration = Duration::from_secs(1);
 /// How soon to try again to let go of all keys, when the input role had no room for that.
 const RELEASE: Duration = Duration::from_millis(50);
 
@@ -74,6 +77,8 @@ pub struct Desk {
     pub usb: Option<Usb>,
     /// `None`: there is no virtual drive.
     pub drive: Option<DriveState>,
+    /// `None`: nobody can choose it.
+    pub quality: Option<Quality>,
 }
 
 /// A picture for a page without WebRTC.
@@ -137,6 +142,11 @@ pub enum ToHub {
     Eject {
         page: PageId,
         force: bool,
+    },
+    /// The same for the quality of the video, for everybody who watches.
+    Quality {
+        page: PageId,
+        quality: Quality,
     },
     VideoRole(UnixStream),
     VideoStuck(bool),
@@ -214,6 +224,19 @@ struct VideoRole {
     inbox: Inbox<FromVideo>,
     to: RoleSender<ToVideo>,
     started: bool,
+    /// It knows this choice, since then.
+    quality: Option<(Quality, Instant)>,
+}
+
+impl VideoRole {
+    /// When it can be told about this choice. `None`: it knows it.
+    fn next_choice(&self, wanted: Option<Quality>, now: Instant) -> Option<Instant> {
+        let wanted = wanted?;
+        match self.quality {
+            None => Some(now),
+            Some((q, since)) => (q != wanted).then(|| since + CHOICE),
+        }
+    }
 }
 
 struct InputRole {
@@ -379,8 +402,16 @@ impl Hub {
         if self.wanted != Wanted::No {
             next = next.min(self.next_request().unwrap_or(next));
         }
-        if self.video.as_ref().is_some_and(|v| v.started) && !self.screen.borrow().missing {
-            next = next.min(self.last_picture + MISSING);
+        if let Some(v) = &self.video {
+            let now = Instant::now();
+            if v.started {
+                next = next.min(now + TICK);
+                if !self.screen.borrow().missing {
+                    next = next.min(self.last_picture + MISSING);
+                }
+            }
+            let quality = self.desk.borrow().quality;
+            next = next.min(v.next_choice(quality, now).unwrap_or(next));
         }
         next
     }
@@ -476,6 +507,7 @@ impl Hub {
             | ToHub::Press { page, .. }
             | ToHub::Insert { page, .. }
             | ToHub::Eject { page, .. }
+            | ToHub::Quality { page, .. }
                 if self.controller() != Some(page) => {}
             ToHub::Input { event, .. } => {
                 self.held.note(&event, now);
@@ -502,6 +534,12 @@ impl Hub {
                 self.tell_drive(&ToDrive::Insert { image, cd }, Some(&file));
             }
             ToHub::Eject { force, .. } => self.tell_drive(&ToDrive::Eject { force }, None),
+            ToHub::Quality { page, quality } => {
+                if let Some(p) = self.pages.get(&page) {
+                    crate::log(&format!("{} chooses: {}", p.remote, quality.name()));
+                }
+                self.show_desk(|d| d.quality = d.quality.and(Some(quality)));
+            }
             ToHub::DriveRole(s) => {
                 self.drive = Some(s);
                 self.show_desk(|d| d.drive = None);
@@ -514,6 +552,7 @@ impl Hub {
                     inbox: Inbox::default(),
                     to: RoleSender::new(to, 256),
                     started: false,
+                    quality: None,
                 });
             }
             ToHub::InputRole(s) => {
@@ -763,8 +802,16 @@ impl Hub {
         }
         let watched = watching > 0;
         let may_request = self.next_request().is_none_or(|t| now >= t);
+        let quality = self.desk.borrow().quality;
         let Some(v) = &mut self.video else { return };
         let mut ok = true;
+        // A new role hears it before anything else.
+        if let Some(q) = quality
+            && v.next_choice(quality, now).is_some_and(|t| now >= t)
+        {
+            v.quality = Some((q, now));
+            ok = v.to.send(ToVideo::Quality(q)).is_ok();
+        }
         if watched != v.started {
             v.started = watched;
             let m = if watched {
@@ -772,14 +819,14 @@ impl Hub {
             } else {
                 ToVideo::Stop
             };
-            ok = v.to.send(m).is_ok();
+            ok &= v.to.send(m).is_ok();
             self.last_request = Some(now);
             self.last_picture = now;
             self.wanted = Wanted::No;
         } else if !watched {
             self.wanted = Wanted::No;
         } else if self.wanted != Wanted::No && may_request {
-            ok = v.to.send(ToVideo::Keyframe).is_ok();
+            ok &= v.to.send(ToVideo::Keyframe).is_ok();
             self.last_request = Some(now);
             self.wanted = Wanted::No;
         }

@@ -55,6 +55,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 control,
                 info: options.info,
                 network: options.network,
+                quality: options.choice,
                 crypto: engine.then_some(board_sg2002::packet_crypto),
                 groups: options.groups,
             })?;
@@ -205,15 +206,15 @@ fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
     let Some(receiver) = board_sg2002::board(&options.board) else {
         return Ok(Box::new(board_sim::video(
             &options.state.join("sim"),
-            options.complete_every,
+            options.rate,
         )?));
     };
     Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
         trial: options.trial.map_or(board_sg2002::Trial::NONE, |t| t.board),
         receiver,
-        fps: options.fps,
-        kbps: options.kbps,
-        group: options.complete_every,
+        fps: options.rate.fps,
+        kbps: options.rate.kbps,
+        group: options.rate.group,
     })?))
 }
 
@@ -428,8 +429,11 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
                 source.pause();
             }
         }
+        // Of several choices only the last one counts, because each needs a new encoder.
+        let mut chosen = None;
         while let Some(m) = next_message(&mut link, "video") {
             match m {
+                ToVideo::Quality(q) => chosen = Some(q),
                 ToVideo::Start => (watched, complete) = (true, true),
                 ToVideo::Stop => {
                     watched = false;
@@ -437,6 +441,9 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
                 }
                 ToVideo::Keyframe => complete = true,
             }
+        }
+        if let Some(q) = chosen {
+            source.set_rate(q.rate());
         }
         let Some(l) = &mut link else { continue };
         let signal = source.signal();

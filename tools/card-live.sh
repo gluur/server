@@ -6,6 +6,7 @@
 #   sh card-live.sh load60                                       the same at 60 pictures/s, for one viewer
 #   sh card-live.sh starts                                       ten servers one after another, for one viewer each
 #   sh card-live.sh viewers                                      one server for five minutes, for many viewers one after another
+#   sh card-live.sh choices                                      one server for at most five minutes, where a viewer can choose the quality
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC, with the code that this prints:
@@ -14,6 +15,7 @@
 #   ./gluur-watch <address>:8443 <setup code> 60 8 load 2 1      for load60
 #   ./gluur-watch <address>:8443 <setup code> 30 5 load 10 1     for starts
 #   ./gluur-watch <address>:8443 <setup code> viewers 50 [busy]  for viewers
+#   ./gluur-watch <address>:8443 <setup code> choices            for choices, then stop the server with a signal
 #
 # It never makes a USB device, and the server gets no lines for the power buttons.
 #
@@ -146,7 +148,7 @@ serve() {
     [ -z "$hangs" ] || exit 1
     [ ! -e "$stop" ] || { echo "info  ended by a signal"; exit 1; }
 }
-# A signal ends the test in order: the server first, and then the checks as always. Only `viewers` has no time of its own, so for that one it is
+# A signal ends the test in order: the server first, and then the checks as always. Only `viewers` and `choices` have no time of their own, so for these it is
 # the usual end. The shell hears a signal only while it waits, so the tests run in the background and look for this file.
 stop="$here/live-stop"
 rm -f "$stop"
@@ -194,13 +196,16 @@ test_starts() {
 test_viewers() {
     serve "live viewers" 300 --fps 30
 }
+test_choices() {
+    serve "live choices" 300
+}
 test_roles() {
     ./gluur test-roles --board "$board" --state "$state" --filter "$filter"
     rm -rf "$state"
     ./gluur test-video 10 --board "$board" --state "$state" --filter "$filter"
 }
 echo "info  $(./gluur --version), board $board" >live-version.txt
-case "$1" in load | load60 | starts | viewers | roles)
+case "$1" in load | load60 | starts | viewers | choices | roles)
     all "test_$1" 2>&1 | tee "live-$1.txt" &
     ;;
 *)

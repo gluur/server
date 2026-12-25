@@ -8,11 +8,12 @@ const PATIENCE = 6000;
 /** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
 
 /** @typedef {"short" | "long" | "reset"} Press */
+/** @typedef {"slow" | "sharp" | "smooth"} Quality */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean }} Power */
-/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null }} Control who controls the computer */
+/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, ready: false, power: null, usb: null, drive: null };
+const NOBODY = { mine: false, taken: false, ready: false, power: null, usb: null, drive: null, quality: null };
 
 export class Live {
   /**
@@ -87,6 +88,11 @@ export class Live {
   /** @param {Press} press */
   press(press) {
     this.ask({ type: "press", press });
+  }
+
+  /** For everybody who watches. @param {Quality} quality */
+  choose(quality) {
+    this.ask({ type: "quality", quality });
   }
 
   /** @param {object} m */

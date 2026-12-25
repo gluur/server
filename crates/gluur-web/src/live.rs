@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
 use gluur_core::media::{Image, Problem};
 use gluur_core::power::{Busy, Computer, Press, Usb};
-use gluur_core::video::Signal;
+use gluur_core::video::{Quality, Signal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval, timeout};
@@ -60,6 +60,27 @@ enum FromPage {
         #[serde(default)]
         force: bool,
     },
+    Quality {
+        quality: QualityName,
+    },
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum QualityName {
+    Slow,
+    Sharp,
+    Smooth,
+}
+
+impl From<QualityName> for Quality {
+    fn from(q: QualityName) -> Self {
+        match q {
+            QualityName::Slow => Quality::Slow,
+            QualityName::Sharp => Quality::Sharp,
+            QualityName::Smooth => Quality::Smooth,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -147,6 +168,8 @@ enum ToPage {
         usb: Option<&'static str>,
         /// `None`: no virtual drive.
         drive: Option<Drive>,
+        /// `None`: nobody can choose the quality of the video.
+        quality: Option<&'static str>,
     },
 }
 
@@ -204,6 +227,7 @@ fn desk(d: &Desk, page: PageId) -> Message {
             cd_limit: d.cd_limit,
             can_force: d.can_force,
         }),
+        quality: d.quality.map(Quality::name),
     })
 }
 
@@ -324,6 +348,10 @@ pub async fn run(
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
                         Ok(FromPage::Eject { force }) => ToHub::Eject { page, force },
+                        Ok(FromPage::Quality { quality }) => ToHub::Quality {
+                            page,
+                            quality: quality.into(),
+                        },
                         Ok(FromPage::Insert { name, cd }) => {
                             let Some(image) = Image::new(&name) else {
                                 return CLOSE_BAD;
@@ -423,6 +451,9 @@ mod tests {
             r#"{"type":"press"}"#,
             r#"{"type":"press","press":"forever"}"#,
             r#"{"type":"press","press":"short","seconds":60}"#,
+            r#"{"type":"quality"}"#,
+            r#"{"type":"quality","quality":"best"}"#,
+            r#"{"type":"quality","quality":"smooth","fps":240}"#,
         ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");
         }

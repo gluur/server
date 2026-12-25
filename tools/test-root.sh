@@ -97,13 +97,17 @@ kill $holder; sleep 25; count -eq 'the video hardware is there again' 1
 count -ge 'video role ended' 1; count -le 'video role ended' 4
 kill $P; sleep 2
 echo "== the tests of the card with many starts"
-rm live.txt; touch live.txt
-BOARD=sim sh card-live.sh viewers >live.txt 2>&1 & v=$!
-n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" viewers 5 busy
-kill $v; wait $v
-if grep -q '^FAIL' live.txt || ! grep -q 'ended by a signal' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    the script ends in order after a signal"; fi
-if ps | grep -q '[l]ive-state'; then echo "FAIL  the server is left"; else echo "ok    no server is left"; fi
+# An emulated processor is too slow to say anything about the rate, so `choices` runs only on a real one.
+[ "$(uname -m)" = x86_64 ] && more="choices 3 5" || more=
+for test in "viewers 5 busy" ${more:+"$more"}; do
+    rm live.txt; touch live.txt
+    BOARD=sim sh card-live.sh ${test%% *} >live.txt 2>&1 & v=$!
+    n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+    ./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" $test
+    kill $v; wait $v
+    if grep -q '^FAIL' live.txt || ! grep -q 'ended by a signal' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%% *}: the script ends in order after a signal"; fi
+    if ps | grep -q '[l]ive-state'; then echo "FAIL  the server is left"; else echo "ok    no server is left"; fi
+done
 echo "== updates"
 A=127.0.0.1:8446
 if ./gluur run --board sim --state up --update-key "$(cat update.pub)" --listen $A 2>&1 | grep 'unknown option --update-key' >/dev/null; then echo "ok    the released program takes no key for tests"; else echo "FAIL  the released program takes a key for tests"; fi

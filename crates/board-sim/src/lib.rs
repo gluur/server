@@ -11,6 +11,8 @@ mod video;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use gluur_core::video::Rate;
+
 pub use drive::SimDrive;
 pub use input::{SimInput, SimPower};
 pub use network::SimNetwork;
@@ -43,13 +45,13 @@ pub fn screen_file(state: &Path) -> PathBuf {
     state.join("sim-screen")
 }
 
-/// Opens the simulated video input. A complete picture comes at least every `every` pictures.
-pub fn video(state: &Path, every: u32) -> io::Result<SimVideo> {
+/// Opens the simulated video input.
+pub fn video(state: &Path, rate: Rate) -> io::Result<SimVideo> {
     SimVideo::new(
         &screen_socket(state),
         &screen_file(state),
         &computer_file(state),
-        every,
+        rate,
     )
 }
 
