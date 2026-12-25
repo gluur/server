@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the release programs for this PC and for the SG2002, on the build machine:
-#   GET='out' WITH_ALL= tools/build.sh [cargo arguments]
+#   tools/build.sh [cargo arguments]
 # Results: out/x86_64/ and out/riscv64/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,8 +9,8 @@ RV=riscv64gc-unknown-linux-musl
 [ $# -gt 0 ] || set -- --workspace
 # Side by side, each in its own folder: cargo would otherwise make one wait for the other.
 T=$CARGO_TARGET_DIR
-CARGO_TARGET_DIR=$T/card cargo build -j 4 --release --locked --target $RV "$@" 2>&1 | grep -v Compiling & card=$!
-CARGO_TARGET_DIR=$T cargo build -j 4 --release --locked "$@" 2>&1 | grep -v Compiling & pc=$!
+CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV "$@" & card=$!
+CARGO_TARGET_DIR=$T cargo build -q -j 4 --release --locked "$@" & pc=$!
 wait $card; wait $pc
 mkdir -p out/riscv64 out/x86_64
 for b in gluur gluur-bench; do

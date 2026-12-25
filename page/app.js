@@ -101,8 +101,17 @@ const input = new InputSender(stage, (data) => live.send(data), () => live.size(
 function openLive() {
   show(livePage);
   live.start();
-  if (matchMedia("(pointer: fine)").matches) stage.focus();
+  backToScreen();
 }
+
+/** Keys go to the computer again. On a phone nothing is needed, and it could hide the keyboard. */
+function backToScreen() {
+  if (!livePage.hidden && !matchMedia("(pointer: coarse)").matches) stage.focus();
+}
+settings.addEventListener("close", backToScreen);
+keysPanel.addEventListener("toggle", (e) => {
+  if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
+});
 
 /** @param {import("./live.js").State} state */
 function showState(state) {
@@ -125,7 +134,10 @@ function showState(state) {
   noticeText.textContent = texts[state];
   noticeButton.hidden = state !== "full" && state !== "unsupported";
   const how = live.way === "direct" ? ", without WebRTC" : "";
-  statusLine.textContent = state === "live" ? `${width} \u00d7 ${height}, ${fps} pictures per second${how}` : "";
+  const more = document.createElement("span");
+  more.className = "more";
+  more.textContent = `, ${fps} pictures per second${how}`;
+  statusLine.replaceChildren(...(state === "live" ? [`${width} \u00d7 ${height}`, more] : []));
 }
 
 noticeButton.addEventListener("click", () => live.start());
@@ -145,6 +157,8 @@ document.addEventListener("fullscreenchange", () => {
 // The keyboard of a phone writes into a hidden field.
 get("keyboard", HTMLButtonElement).addEventListener("click", () => typing.focus());
 typing.addEventListener("beforeinput", (e) => {
+  // What cannot be stopped here is handled after it was written.
+  if (!e.cancelable) return;
   if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") input.press(0, KEYS.Enter);
   else if (e.inputType.startsWith("deleteContentBackward")) input.press(0, KEYS.Backspace);
   else if (e.inputType === "insertText" && e.data) input.type(e.data);
@@ -185,7 +199,7 @@ const holdButtons = HOLDS.map(([name, bit]) => {
   get("holds", HTMLElement).append(b);
   return [b, bit];
 });
-input.onhold = (hold) => {
+input.onhold = (/** @type {number} */ hold) => {
   for (const [b, bit] of holdButtons) b.setAttribute("aria-pressed", String((hold & bit) !== 0));
 };
 input.onhold(0);
@@ -216,8 +230,9 @@ async function listSessions() {
     const li = document.createElement("li");
     const about = document.createElement("div");
     const more = document.createElement("span");
-    const seen = s.current ? "this browser" : `last used ${duration(s.seen)} ago`;
-    more.textContent = `${s.address}, ${seen}, logged in ${duration(s.created)} ago`;
+    const ago = (/** @type {number} */ t) => (t < 60 ? "just now" : `${duration(t)} ago`);
+    const seen = s.current ? "this browser" : `last used ${ago(s.seen)}`;
+    more.textContent = `${s.address}, ${seen}, logged in ${ago(s.created)}`;
     about.append(browserName(s.browser), more);
     li.append(about);
     if (!s.current) {

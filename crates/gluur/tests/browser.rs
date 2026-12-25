@@ -1,0 +1,410 @@
+//! The page in a real browser. Needs a headless Chromium:
+//! `GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored`
+//! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
+
+mod common;
+
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{Dir, Output, PASSWORD, Server, eventually};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+/// A tab of a browser, driven with the DevTools protocol.
+struct Tab {
+    child: Child,
+    _dir: Dir,
+    output: Output,
+    socket: WebSocketStream<TcpStream>,
+    session: String,
+    id: u64,
+    /// Errors that the page or the browser reported.
+    errors: Vec<String>,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("--- output of the browser ---\n{}", self.output.text());
+        }
+    }
+}
+
+impl Tab {
+    async fn open(server: &Server, options: &[&str]) -> Tab {
+        let dir = Dir::new();
+        let mut child = Command::new(
+            std::env::var_os("GLUUR_BROWSER").expect("GLUUR_BROWSER names the browser"),
+        )
+        .args([
+            "--headless",
+            "--disable-gpu",
+            "--no-first-run",
+            "--remote-debugging-port=0",
+        ])
+        .args([
+            "--ignore-certificate-errors",
+            "--allow-loopback-in-peer-connection",
+        ])
+        .args(options)
+        .arg(format!("--user-data-dir={}", dir.0.display()))
+        .arg("about:blank")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+        let output = Output::default();
+        output.follow(child.stderr.take().unwrap());
+        let url = format!("ws://{}", output.wait("DevTools listening on ws://"));
+        let host = url.split('/').nth(2).unwrap().to_owned();
+        let tcp = TcpStream::connect(host).await.unwrap();
+        let (socket, _) = tokio_tungstenite::client_async(url, tcp).await.unwrap();
+        let mut t = Tab {
+            child,
+            _dir: dir,
+            output,
+            socket,
+            session: String::new(),
+            id: 0,
+            errors: Vec::new(),
+        };
+        let target = t
+            .call("Target.createTarget", json!({ "url": "about:blank" }))
+            .await["targetId"]
+            .clone();
+        let s = t
+            .call(
+                "Target.attachToTarget",
+                json!({ "targetId": target, "flatten": true }),
+            )
+            .await;
+        t.session = s["sessionId"].as_str().unwrap().to_owned();
+        for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
+            t.call(domain, json!({})).await;
+        }
+        t.size(1280, 800, false).await;
+        t.call(
+            "Page.navigate",
+            json!({ "url": format!("https://{}/", server.address) }),
+        )
+        .await;
+        t
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let mut m = json!({ "id": self.id, "method": method, "params": params });
+        if !self.session.is_empty() {
+            m["sessionId"] = json!(self.session);
+        }
+        self.socket
+            .send(Message::text(m.to_string()))
+            .await
+            .unwrap();
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(20), self.socket.next()).await;
+            let Message::Text(m) = m.expect("the browser answers").unwrap().unwrap() else {
+                continue;
+            };
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["id"] == json!(self.id) {
+                assert!(m["error"].is_null(), "{method}: {}", m["error"]);
+                return m["result"].clone();
+            }
+            let entry = &m["params"]["entry"];
+            if m["method"] == "Runtime.exceptionThrown"
+                || (m["method"] == "Log.entryAdded" && entry["level"] == "error")
+            {
+                self.errors.push(m["params"].to_string());
+            }
+        }
+    }
+
+    async fn js(&mut self, code: &str) -> Value {
+        let p = json!({ "expression": code, "awaitPromise": true, "returnByValue": true, "userGesture": true });
+        let r = self.call("Runtime.evaluate", p).await;
+        assert!(
+            r["exceptionDetails"].is_null(),
+            "{code}: {}",
+            r["exceptionDetails"]
+        );
+        r["result"]["value"].clone()
+    }
+
+    /// Waits until the code gives something true.
+    async fn until(&mut self, code: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.js(code).await != json!(true) {
+            if Instant::now() > end {
+                let text = self.js("document.body.innerText").await;
+                panic!(
+                    "did not happen: {code}\npage: {text}\nerrors: {:?}",
+                    self.errors
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn sees(&mut self, text: &str) {
+        self.until(&format!(
+            "document.body?.innerText.includes({}) === true",
+            json!(text)
+        ))
+        .await;
+    }
+
+    async fn size(&mut self, width: u32, height: u32, phone: bool) {
+        let p = json!({ "width": width, "height": height, "deviceScaleFactor": if phone { 2 } else { 1 }, "mobile": phone });
+        self.call("Emulation.setDeviceMetricsOverride", p).await;
+        self.call(
+            "Emulation.setTouchEmulationEnabled",
+            json!({ "enabled": phone }),
+        )
+        .await;
+    }
+
+    async fn dark(&mut self, dark: bool) {
+        let v = if dark { "dark" } else { "light" };
+        let p = json!({ "features": [{ "name": "prefers-color-scheme", "value": v }] });
+        self.call("Emulation.setEmulatedMedia", p).await;
+    }
+
+    /// Clicks in the middle of an element, as a person does.
+    async fn click(&mut self, selector: &str) {
+        let s = json!(selector);
+        self.until(&format!(
+            "document.querySelector({s})?.checkVisibility() === true"
+        ))
+        .await;
+        let at = self
+            .js(&format!("(() => {{ const e = document.querySelector({s}); e.scrollIntoView({{block: 'nearest'}}); const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }})()"))
+            .await;
+        self.mouse("mousePressed", &at, 1).await;
+        self.mouse("mouseReleased", &at, 0).await;
+    }
+
+    async fn mouse(&mut self, kind: &str, at: &Value, buttons: u32) {
+        let p = json!({ "type": kind, "x": at[0], "y": at[1], "button": "left", "buttons": buttons, "clickCount": 1 });
+        self.call("Input.dispatchMouseEvent", p).await;
+    }
+
+    async fn write(&mut self, selector: &str, text: &str) {
+        self.click(selector).await;
+        self.call("Input.insertText", json!({ "text": text })).await;
+    }
+
+    async fn key(&mut self, kind: &str, code: &str, key: &str, modifiers: u32) {
+        self.call(
+            "Input.dispatchKeyEvent",
+            json!({ "type": kind, "code": code, "key": key, "modifiers": modifiers }),
+        )
+        .await;
+    }
+
+    async fn picture(&mut self, name: &str) {
+        let Some(folder) = std::env::var_os("GLUUR_PICTURES") else {
+            return;
+        };
+        let data = self
+            .call("Page.captureScreenshot", json!({ "format": "png" }))
+            .await["data"]
+            .clone();
+        let file = std::path::Path::new(&folder).join(format!("{name}.png.b64"));
+        std::fs::write(file, data.as_str().unwrap()).unwrap();
+    }
+
+    async fn setup(&mut self, server: &Server) {
+        self.sees("Set up this device").await;
+        // Small letters and a missing dash are fine too.
+        self.write("#setup-code", &server.code().to_lowercase())
+            .await;
+        self.write("#setup-password", PASSWORD).await;
+        self.write("#setup-again", PASSWORD).await;
+        self.click("#setup button").await;
+        // Small screens do not show this text.
+        self.until("document.querySelector('#status').textContent.startsWith('1280')")
+            .await;
+    }
+
+    /// Nothing sticks out at the side.
+    async fn fits(&mut self, width: u32) {
+        let r = self.js(&format!("[...document.querySelectorAll('button, input, p, h1, h2')].filter(e => e.checkVisibility() && (e.getBoundingClientRect().right > {width} + 1 || e.getBoundingClientRect().left < -1)).map(e => e.outerHTML)")).await;
+        assert_eq!(r, json!([]));
+    }
+
+    /// Only the answers that the test asked for may be reported as errors.
+    fn no_errors(&self, expected: &[&str]) {
+        let bad: Vec<_> = self
+            .errors
+            .iter()
+            .filter(|e| !expected.iter().any(|x| e.contains(x)))
+            .collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+}
+
+fn recorded(server: &Server, line: &str) {
+    eventually(
+        &format!("the record has \"{line}\", it is:\n{}", server.record()),
+        || {
+            server
+                .record()
+                .lines()
+                .any(|l| l.contains(line))
+                .then_some(())
+        },
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_sets_up_watches_types_and_logs_in_again() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.sees("Set up this device").await;
+    t.dark(false).await;
+    t.picture("setup-light").await;
+    t.write("#setup-code", "AAAA-AAAA").await;
+    t.write("#setup-password", PASSWORD).await;
+    t.write("#setup-again", "something else").await;
+    t.click("#setup button").await;
+    t.sees("The passwords are not the same.").await;
+    t.js("document.querySelector('#setup-again').value = document.querySelector('#setup-password').value").await;
+    t.click("#setup button").await;
+    t.sees("That code is not right.").await;
+    t.js("document.querySelector('#setup').reset()").await;
+    t.setup(&server).await;
+
+    // WebRTC, and the picture goes on.
+    assert!(
+        !t.js("document.querySelector('#status').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("without")
+    );
+    t.until("document.querySelector('video').videoWidth === 1280")
+        .await;
+    let n = "document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames";
+    let before = t.js(n).await.as_u64().unwrap();
+    t.until(&format!("{n} > {}", before + 30)).await;
+
+    // Keys and mouse.
+    t.key("rawKeyDown", "ShiftLeft", "Shift", 8).await;
+    t.key("rawKeyDown", "KeyG", "G", 8).await;
+    t.key("keyUp", "KeyG", "G", 8).await;
+    t.key("keyUp", "ShiftLeft", "Shift", 0).await;
+    recorded(&server, "keyboard 02 0a");
+    t.click("#stage").await;
+    recorded(&server, "mouse 01 16384 16384 0");
+    t.click("#keys-open").await;
+    t.sees("Hold for the next key").await;
+    t.picture("keys-light").await;
+    t.click("#combos button").await;
+    recorded(&server, "keyboard 05 4c");
+    t.js("document.querySelector('#keys').hidePopover()").await;
+    t.key("rawKeyDown", "Escape", "Escape", 0).await;
+    recorded(&server, "keyboard 00 29");
+    t.key("keyUp", "Escape", "Escape", 0).await;
+    t.picture("live").await;
+
+    // Settings.
+    t.click("#settings-open").await;
+    t.sees("this browser").await;
+    t.picture("settings-light").await;
+    t.write("#password-old", "not my password").await;
+    t.write("#password-new", "another password").await;
+    t.write("#password-again", "another password").await;
+    t.click("#password button").await;
+    t.sees("The current password is not right.").await;
+    t.js("document.querySelector('#password-old').value = ''")
+        .await;
+    t.write("#password-old", PASSWORD).await;
+    t.click("#password button").await;
+    t.until("!document.querySelector('#settings').open").await;
+    t.sees("1280 \u{d7} 720").await;
+
+    t.click("#settings-open").await;
+    t.click("#logout").await;
+    t.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.dark(true).await;
+    t.picture("login-dark").await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("That password is not right.").await;
+    t.js("document.querySelector('#login-password').value = ''")
+        .await;
+    t.write("#login-password", "another password").await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.no_errors(&["403 (Forbidden)"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn without_webrtc_the_picture_still_comes() {
+    let server = Server::start();
+    let mut t = Tab::open(
+        &server,
+        &["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    )
+    .await;
+    t.setup(&server).await;
+    t.sees("without WebRTC").await;
+    t.until("document.querySelector('canvas').width === 1280")
+        .await;
+    t.click("#stage").await;
+    t.picture("live-direct").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_phone_fits_and_touch_works() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &["--touch-events=enabled"]).await;
+    t.size(360, 740, true).await;
+    t.dark(true).await;
+    t.sees("Set up this device").await;
+    t.fits(360).await;
+    t.picture("phone-setup-dark").await;
+    t.setup(&server).await;
+    t.fits(360).await;
+    t.picture("phone-live").await;
+    // A tap in the middle.
+    let at = t.js("(() => { const b = document.querySelector('#stage').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()").await;
+    let point = json!([{ "x": at[0], "y": at[1] }]);
+    t.call(
+        "Input.dispatchTouchEvent",
+        json!({ "type": "touchStart", "touchPoints": point }),
+    )
+    .await;
+    t.call(
+        "Input.dispatchTouchEvent",
+        json!({ "type": "touchEnd", "touchPoints": [] }),
+    )
+    .await;
+    // The keyboard of the phone.
+    t.js("document.querySelector('#typing').focus()").await;
+    t.call("Input.insertText", json!({ "text": "Hi" })).await;
+    recorded(&server, "mouse 01 16384 16384 0");
+    recorded(&server, "keyboard 02 0b");
+    recorded(&server, "keyboard 00 0c");
+    t.click("#keys-open").await;
+    t.fits(360).await;
+    t.picture("phone-keys-dark").await;
+    t.js("document.querySelector('#keys').hidePopover()").await;
+    t.click("#settings-open").await;
+    t.sees("this browser").await;
+    t.fits(360).await;
+    t.picture("phone-settings-dark").await;
+    t.no_errors(&[]);
+}
