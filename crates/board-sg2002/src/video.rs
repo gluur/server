@@ -110,8 +110,8 @@ impl Calls {
         self.one(r, &mut b)
     }
 
-    /// The capture device comes last, some time after capture stopped: its last close switches off clocks, and an interrupt that is late
-    /// must not find them off.
+    /// The capture device comes last, some time after capture stopped: its last close may switch off clocks that
+    /// something late still needs. That is a precaution and not verified, see notes/milestone-2.md.
     fn close_capture(&mut self) {
         for n in [Node::Mipi, Node::Vpss, Node::Sys, Node::Base] {
             self.0.close(n);
@@ -207,7 +207,7 @@ impl Video {
         self.counters.fps()
     }
 
-    /// The driver keeps an encoder when its process ends. Returns whether there was one.
+    /// An encoder may be left of a process that was killed. Returns whether there was one.
     fn remove_old_encoder(&mut self) -> Result<bool, Fail> {
         match self.k.one(ENC_GET_SETTINGS, &mut [0; 112]) {
             Ok(()) => {
