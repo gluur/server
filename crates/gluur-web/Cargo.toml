@@ -18,6 +18,7 @@ gluur-rtc.workspace = true
 gluur-update.workspace = true
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+qrcodegen = "1.8"
 rcgen.workspace = true
 ring.workspace = true
 rustix.workspace = true

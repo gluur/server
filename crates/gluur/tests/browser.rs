@@ -9,7 +9,7 @@ mod updates;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Dir, Output, PASSWORD, Server, eventually, lines};
+use common::{Dir, Output, PASSWORD, Server, code_of, eventually, lines};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -506,7 +506,7 @@ async fn a_person_manages_users() {
     let shown = "[...document.querySelectorAll('#settings h2')].filter(e => e.checkVisibility()).map(e => e.textContent)";
     assert_eq!(
         anna.js(shown).await,
-        json!(["Your logins", "Password", "Passkeys"])
+        json!(["Your logins", "Password", "Passkeys", "Codes from an app"])
     );
     anna.click("#settings header button").await;
     anna.click("#drive-open").await;
@@ -561,6 +561,87 @@ async fn a_person_manages_users() {
         .await;
     t.no_errors(&["403 (Forbidden)", "409 (Conflict)"]);
     anna.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_logs_in_with_codes_from_an_app() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.dark(false).await;
+    t.click("#settings-open").await;
+    t.sees("Codes are off.").await;
+    t.unfold("#codes-new").await;
+    t.write("#codes-new-password", PASSWORD).await;
+    t.click("#codes-new button.main").await;
+    t.until("document.querySelector('#codes-picture svg') !== null")
+        .await;
+    t.js("document.querySelector('#codes').scrollIntoView()")
+        .await;
+    t.picture("codes-app").await;
+    let secret = t
+        .js("document.querySelector('#codes-key').textContent")
+        .await;
+    let secret = secret.as_str().unwrap().replace(' ', "");
+    t.write("#codes-code", "000000").await;
+    t.click("#codes-check button.main").await;
+    t.sees("This code is not right.").await;
+    t.js("document.querySelector('#codes-code').value = ''")
+        .await;
+    t.write("#codes-code", &code_of(&secret, 0)).await;
+    t.click("#codes-check button.main").await;
+    t.sees("You have 10 recovery codes left.").await;
+    t.picture("codes-recovery").await;
+    let recovery = t
+        .js("document.querySelector('#codes-recovery li').textContent")
+        .await;
+    t.click("#codes-done").await;
+    let left = "document.querySelector('#codes-key').textContent + document.querySelector('#codes-recovery').textContent";
+    assert_eq!(t.js(left).await, "");
+    t.click("#logout").await;
+
+    let code = async |t: &mut Tab, code: &str| {
+        t.write("#login-code", code).await;
+        t.click("#login button.main").await;
+    };
+    let hidden = "!document.querySelector('#login-code').checkVisibility()";
+    t.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.until(hidden).await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button.main").await;
+    t.sees("Code from your authenticator app").await;
+    t.picture("login-code").await;
+    code(&mut t, "000000").await;
+    t.sees("This code is not right.").await;
+    code(&mut t, &code_of(&secret, 1)).await;
+    t.sees("1280 \u{d7} 720").await;
+
+    // And without the phone. The field is not there before the password was right.
+    t.click("#settings-open").await;
+    t.click("#logout").await;
+    t.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.until(hidden).await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button.main").await;
+    t.until("document.querySelector('#login-code').checkVisibility()")
+        .await;
+    code(&mut t, recovery.as_str().unwrap()).await;
+    t.sees("1280 \u{d7} 720").await;
+    t.click("#settings-open").await;
+    t.sees("You have 9 recovery codes left.").await;
+    t.size(390, 844, true).await;
+    t.unfold("#codes-end").await;
+    t.js("document.querySelector('#codes').scrollIntoView()")
+        .await;
+    t.fits(390).await;
+    t.picture("codes-phone").await;
+    t.write("#codes-end-password", PASSWORD).await;
+    t.click("#codes-end button.main").await;
+    t.sees("Codes are off.").await;
+    t.no_errors(&["403 (Forbidden)"]);
 }
 
 #[tokio::test]

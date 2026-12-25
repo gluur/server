@@ -268,3 +268,32 @@ pub fn signal(server: &Server, role: &str, signal: Signal) -> u32 {
 pub async fn a_moment() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
+
+/// What an authenticator app shows for this secret, RFC 6238. `later`: so many codes after the one of this moment.
+pub fn code_of(secret: &str, later: u64) -> String {
+    use ring::hmac;
+    let (mut bits, mut have, mut key) = (0u32, 0, Vec::new());
+    for c in secret.bytes() {
+        let n = if c.is_ascii_digit() {
+            c - b'2' + 26
+        } else {
+            c - b'A'
+        };
+        bits = bits << 5 | u32::from(n);
+        have += 5;
+        if have >= 8 {
+            have -= 8;
+            key.push((bits >> have) as u8);
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let step = now.unwrap().as_secs() / 30 + later;
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key);
+    let sum = hmac::sign(&key, &step.to_be_bytes());
+    let at = usize::from(sum.as_ref()[19] & 15);
+    let part: [u8; 4] = sum.as_ref()[at..at + 4].try_into().unwrap();
+    format!(
+        "{:06}",
+        (u32::from_be_bytes(part) & 0x7fff_ffff) % 1_000_000
+    )
+}

@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
 
+use crate::codes::{self, Checked, Codes, Secret};
 use crate::files::{self, hex, random, unhex};
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 use crate::rights::Rights;
@@ -38,6 +39,12 @@ const WAITING_MAX: usize = 4;
 pub enum Denied {
     /// Wrong password or code.
     Wrong,
+    /// The password was right, but it also needs a code from the app.
+    Code,
+    /// That code was not right.
+    WrongCode,
+    /// It cannot be right, because the clock of the device is wrong.
+    Clock,
     /// Too many wrong tries; come back after this time.
     Wait(Duration),
     /// Too many logins at the same moment.
@@ -102,6 +109,9 @@ pub struct User {
     pub password: Stored,
     #[serde(default)]
     pub passkeys: Vec<Passkey>,
+    /// Then a password alone is not enough. A passkey is, because the phone or the key also asks for a finger or a PIN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codes: Option<Codes>,
 }
 
 impl User {
@@ -140,6 +150,7 @@ impl AuthFile {
                 enabled: true,
                 password: old.password,
                 passkeys: old.passkeys,
+                codes: None,
             };
             return Some((AuthFile { users: vec![owner] }, true));
         }
@@ -226,7 +237,8 @@ impl std::fmt::Display for Change {
             .enabled
             .map(|on| if on { "enabled" } else { "disabled" }.to_owned());
         let secret = self.secret.as_ref().map(|_| "a new password".to_owned());
-        let all: Vec<_> = [name, rights, enabled, secret]
+        let codes = self.no_codes.then(|| "no login codes".to_owned());
+        let all: Vec<_> = [name, rights, enabled, secret, codes]
             .into_iter()
             .flatten()
             .collect();
@@ -247,6 +259,9 @@ pub struct Change {
     /// A new password for that user.
     #[serde(default)]
     pub secret: Option<String>,
+    /// Turns off the login codes of that user, who for example lost the phone.
+    #[serde(default)]
+    pub no_codes: bool,
 }
 
 fn hash(password: &str, salt: &[u8], cost: Cost) -> Option<[u8; 32]> {
@@ -429,6 +444,8 @@ pub struct UserInfo {
     pub rights: Rights,
     pub enabled: bool,
     pub passkeys: usize,
+    /// Needs login codes.
+    pub codes: bool,
     pub me: bool,
     /// Whoever asks may change this user.
     pub mine: bool,
@@ -443,6 +460,28 @@ struct Inner {
     sessions: Vec<Session>,
     throttle: Throttle,
     questions: Questions,
+    /// Wrong codes, for each user and from everywhere: whoever tries them knows the password already. It does not count for recovery codes, so
+    /// this cannot lock out the owner.
+    wrong_codes: HashMap<String, Tries>,
+    /// Secrets that an app does not know yet.
+    new_secrets: Vec<NewSecret>,
+}
+
+struct NewSecret {
+    session: String,
+    made: Instant,
+    secret: Secret,
+}
+
+/// So long somebody can take to put a new secret into the app.
+const NEW_SECRET: Duration = Duration::from_secs(15 * 60);
+
+/// What the page shows about the login codes.
+#[derive(Debug, Serialize)]
+pub struct CodesInfo {
+    pub on: bool,
+    /// Recovery codes that are left.
+    pub recovery: usize,
 }
 
 /// A passkey as the page shows it.
@@ -464,9 +503,10 @@ pub struct Auth {
     checking: Semaphore,
 }
 
-fn new_code() -> String {
+/// Random letters and digits that are easy to read.
+pub fn letters(count: usize) -> String {
     let mut code = String::new();
-    while code.len() < CODE_LEN {
+    while code.len() < count {
         // 31 letters do not divide 256, so skip the values that would make some letters more likely.
         let [b] = random::<1>();
         if usize::from(b) < 256 / CODE_LETTERS.len() * CODE_LETTERS.len() {
@@ -516,7 +556,7 @@ impl Auth {
                 Err(e) => crate::log(&format!("the new form of auth.toml cannot be stored: {e}")),
             }
         }
-        let code = saved.is_none().then(new_code);
+        let code = saved.is_none().then(|| letters(CODE_LEN));
         Ok(Auth {
             file,
             cost,
@@ -531,6 +571,8 @@ impl Auth {
                 sessions: Vec::new(),
                 throttle: Throttle::default(),
                 questions: Questions::default(),
+                wrong_codes: HashMap::new(),
+                new_secrets: Vec::new(),
             }),
             waiting: Semaphore::new(WAITING_MAX),
             checking: Semaphore::new(1),
@@ -607,6 +649,7 @@ impl Auth {
             enabled: true,
             password: stored,
             passkeys: Vec::new(),
+            codes: None,
         };
         let id = first.id.clone();
         self.store(&mut inner, AuthFile { users: vec![first] })?;
@@ -669,6 +712,7 @@ impl Auth {
         browser: &str,
         name: &str,
         password: String,
+        code: Option<&str>,
     ) -> Result<String, Denied> {
         let whose = {
             let inner = self.inner();
@@ -683,7 +727,142 @@ impl Auth {
         if !user.enabled || user.password.hash != stored.hash {
             return Err(Denied::Wrong);
         }
+        if user.codes.is_some() {
+            self.use_code(&mut inner, &id, code)?;
+        }
         Ok(inner.open(ip, browser, &id, None))
+    }
+
+    /// Checks the code of somebody who knows the password, and uses it up.
+    fn use_code(&self, inner: &mut Inner, id: &str, code: Option<&str>) -> Result<(), Denied> {
+        let typed = code.map(tidy).filter(|c| !c.is_empty());
+        let typed = typed.ok_or(Denied::Code)?;
+        let (now, from_app) = (Instant::now(), codes::from_app(&typed));
+        inner
+            .wrong_codes
+            .retain(|_, t| now < t.last + Throttle::FORGET);
+        if from_app && let Some(t) = inner.wrong_codes.get(id) {
+            let end = t.last + Throttle::delay(t.wrong);
+            if now < end {
+                return Err(Denied::Wait(end - now));
+            }
+        }
+        let mut file = inner.file()?.clone();
+        let user = file.user_mut(id)?;
+        let name = user.name.clone();
+        let codes = user.codes.as_mut().ok_or(Denied::State)?;
+        let checked = codes.check(&typed, codes::now());
+        let left = codes.left();
+        match checked {
+            Checked::Right => {
+                // The code counts as used at least until a restart, also when there is no room to store it.
+                if self.store(inner, file.clone()).is_err() {
+                    crate::log("could not store that a login code was used");
+                    inner.saved = Some(file);
+                }
+                inner.wrong_codes.remove(id);
+                Ok(())
+            }
+            Checked::Recovery => {
+                // This one must never work again.
+                self.store(inner, file)?;
+                inner.wrong_codes.remove(id);
+                crate::log(&format!("{name:?} used a recovery code; {left} are left"));
+                Ok(())
+            }
+            Checked::Wrong | Checked::Clock => {
+                if from_app {
+                    let t = inner.wrong_codes.entry(id.to_owned()).or_insert(Tries {
+                        wrong: 0,
+                        last: now,
+                        of: None,
+                    });
+                    (t.wrong, t.last) = (t.wrong.saturating_add(1), now);
+                }
+                crate::log(&format!(
+                    "right password, but a wrong login code for {name:?}"
+                ));
+                Err(match checked {
+                    Checked::Clock => Denied::Clock,
+                    _ => Denied::WrongCode,
+                })
+            }
+        }
+    }
+
+    // ---- Login codes ----
+
+    pub fn codes(&self, who: &SignedIn) -> Result<CodesInfo, Denied> {
+        let inner = self.inner();
+        let codes = &inner.file()?.user(&who.user)?.codes;
+        Ok(CodesInfo {
+            on: codes.is_some(),
+            recovery: codes.as_ref().map_or(0, Codes::left),
+        })
+    }
+
+    /// A secret for the app: as text and as a link. It counts after [`Auth::turn_on_codes`].
+    pub async fn new_codes(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        password: String,
+        device: &str,
+    ) -> Result<(String, String), Denied> {
+        self.check(ip, who, password).await?;
+        let (secret, made) = (Secret::new(), Instant::now());
+        let texts = (secret.text(), secret.link(&who.name, device));
+        let mut inner = self.inner();
+        inner.forget_secrets(&who.id, made);
+        inner.new_secrets.push(NewSecret {
+            session: who.id.clone(),
+            made,
+            secret,
+        });
+        Ok(texts)
+    }
+
+    /// With a code that shows that the app has the secret. Ends the other sessions of this user, which had no code, and returns the recovery codes.
+    pub fn turn_on_codes(&self, who: &SignedIn, code: &str) -> Result<Vec<String>, Denied> {
+        let (mut inner, now) = (self.inner(), Instant::now());
+        who.still()?;
+        let mut new = inner.new_secrets.iter();
+        let new = new.find(|n| n.session == who.id && now < n.made + NEW_SECRET);
+        let made = new.ok_or(Denied::State)?.secret;
+        let made = made.accept(&tidy(code), codes::now());
+        let (codes, recovery) = made.map_err(|c| match c {
+            Checked::Clock => Denied::Clock,
+            _ => Denied::WrongCode,
+        })?;
+        let mut file = inner.file()?.clone();
+        file.user_mut(&who.user)?.codes = Some(codes);
+        self.store(&mut inner, file)?;
+        inner.forget_secrets(&who.id, now);
+        inner.wrong_codes.remove(&who.user);
+        inner
+            .sessions
+            .retain(|s| s.user != who.user || s.id == who.id);
+        Ok(recovery)
+    }
+
+    /// Whoever does it proved the password before.
+    pub fn turn_off_codes(&self, who: &SignedIn) -> Result<(), Denied> {
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        file.user_mut(&who.user)?.codes = None;
+        self.store(&mut inner, file)
+    }
+
+    /// Whoever does it proved the password before.
+    pub fn new_recovery_codes(&self, who: &SignedIn) -> Result<Vec<String>, Denied> {
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let codes = file.user_mut(&who.user)?.codes.as_mut();
+        let new = codes.ok_or(Denied::State)?.renew();
+        self.store(&mut inner, file)?;
+        Ok(new)
     }
 
     /// Whether there is a passkey for this name.
@@ -847,6 +1026,7 @@ impl Auth {
             rights: u.rights,
             enabled: u.enabled,
             passkeys: u.passkeys.len(),
+            codes: u.codes.is_some(),
             me: u.id == who.user,
             mine: who.rights.has(u.rights),
         });
@@ -882,6 +1062,7 @@ impl Auth {
             enabled: true,
             password,
             passkeys: Vec::new(),
+            codes: None,
         });
         self.store(&mut inner, file)
     }
@@ -926,6 +1107,9 @@ impl Auth {
         if let Some(p) = password {
             user.password = p;
             user.passkeys.clear();
+        }
+        if change.no_codes {
+            user.codes = None;
         }
         if administrators > 0 && file.administrators() == 0 {
             return Err(Denied::Last);
@@ -1037,6 +1221,12 @@ impl Inner {
         self.saved.as_ref().ok_or(Denied::State)
     }
 
+    /// Forgets the new secret of this session, and all old ones.
+    fn forget_secrets(&mut self, session: &str, now: Instant) {
+        self.new_secrets
+            .retain(|n| n.session != session && now < n.made + NEW_SECRET);
+    }
+
     fn prune(&mut self, now: Instant) {
         self.sessions
             .retain(|s| now < s.seen + SESSION_IDLE && now < s.created + SESSION_AGE);
@@ -1113,7 +1303,7 @@ mod tests {
         let dir = Dir::new();
         let a = Auth::load(&dir.0, CHEAP).unwrap();
         assert_eq!(
-            a.login(IP, "", "", PASSWORD.into()).await,
+            a.login(IP, "", "", PASSWORD.into(), None).await,
             Err(Denied::State)
         );
         assert_eq!(
@@ -1146,7 +1336,7 @@ mod tests {
         let b = Auth::load(&dir.0, CHEAP).unwrap();
         assert!(b.code().is_none() && !b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
-        assert!(b.login(IP, "", "", PASSWORD.into()).await.is_ok());
+        assert!(b.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
     }
 
     #[tokio::test]
@@ -1189,16 +1379,16 @@ mod tests {
         let (a, _) = ready(&dir).await;
         for _ in 0..3 {
             assert_eq!(
-                a.login(OTHER, "", "", "wrong password".into()).await,
+                a.login(OTHER, "", "", "wrong password".into(), None).await,
                 Err(Denied::Wrong)
             );
         }
         // Also the right password has to wait now.
         assert!(matches!(
-            a.login(OTHER, "", "", PASSWORD.into()).await,
+            a.login(OTHER, "", "", PASSWORD.into(), None).await,
             Err(Denied::Wait(_))
         ));
-        assert!(a.login(IP, "", "", PASSWORD.into()).await.is_ok());
+        assert!(a.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
     }
 
     #[test]
@@ -1246,7 +1436,7 @@ mod tests {
         let dir = Dir::new();
         let (a, first) = ready(&dir).await;
         let second = a
-            .login(IP, "Other\n browser", "", PASSWORD.into())
+            .login(IP, "Other\n browser", "", PASSWORD.into(), None)
             .await
             .unwrap();
         let (one, two) = (a.session(&first).unwrap(), a.session(&second).unwrap());
@@ -1279,10 +1469,14 @@ mod tests {
         assert!(a.session(&first).is_none());
         assert!(a.session(&third).is_some());
         assert_eq!(
-            a.login(IP, "", "", PASSWORD.into()).await,
+            a.login(IP, "", "", PASSWORD.into(), None).await,
             Err(Denied::Wrong)
         );
-        assert!(a.login(IP, "", "", "a new password".into()).await.is_ok());
+        assert!(
+            a.login(IP, "", "", "a new password".into(), None)
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1297,7 +1491,7 @@ mod tests {
         let question = a.new_passkey(IP, &me, PASSWORD.into()).await.unwrap();
         let new = key.make(&question, &site);
         // The question belongs to one session, and nobody can use one for a login.
-        let other = a.login(IP, "", "", PASSWORD.into()).await.unwrap();
+        let other = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let other = a.session(&other).unwrap();
         assert_eq!(a.add_passkey(&new, &other, &site), Err(Denied::Wrong));
         let public = key.make(&a.passkey_question(), &site);
@@ -1309,7 +1503,7 @@ mod tests {
 
         // They are still there after a restart and with a new password.
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        let first = a.login(IP, "", "", PASSWORD.into()).await.unwrap();
+        let first = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let me = a.session(&first).unwrap();
         let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
         let owner = new.await.unwrap();
@@ -1382,7 +1576,7 @@ mod tests {
                 assert!(before.password.matches(PASSWORD) && before.passkeys.len() == count);
                 // The owner knows no name.
                 for name in ["", "admin", " Admin "] {
-                    let c = a.login(IP, "", name, PASSWORD.into()).await.unwrap();
+                    let c = a.login(IP, "", name, PASSWORD.into(), None).await.unwrap();
                     let who = a.session(&c).unwrap();
                     assert_eq!((who.rights, &who.name[..]), (Rights::ALL, "admin"));
                     assert_eq!(a.passkeys(&who).len(), count);
@@ -1403,7 +1597,7 @@ mod tests {
         a.add_user(IP, by, name, rights, PASSWORD.into())
             .await
             .unwrap();
-        let c = a.login(IP, "", name, PASSWORD.into()).await.unwrap();
+        let c = a.login(IP, "", name, PASSWORD.into(), None).await.unwrap();
         (a.session(&c).unwrap(), c)
     }
 
@@ -1469,7 +1663,10 @@ mod tests {
         // Power brings the screen with it.
         let give = a.change_user(IP, &manager, id, rights(Rights::POWER));
         assert_eq!(give.await, Ok("Viewer".into()));
-        let c = a.login(IP, "", "viewer", PASSWORD.into()).await.unwrap();
+        let c = a
+            .login(IP, "", "viewer", PASSWORD.into(), None)
+            .await
+            .unwrap();
         let viewer = a.session(&c).unwrap();
         assert_eq!(viewer.rights, Rights::POWER.and(Rights::WATCH));
         assert_eq!(a.delete_user(&manager, id), Ok("Viewer".into()));
@@ -1506,11 +1703,11 @@ mod tests {
             .await
             .unwrap();
         assert!(one.still().is_err() && a.session(&cookie).is_none());
-        let r = a.login(OTHER, "", "one", PASSWORD.into()).await;
+        let r = a.login(OTHER, "", "one", PASSWORD.into(), None).await;
         assert_eq!(r, Err(Denied::Wrong));
         a.change_user(IP, &admin, &id, enabled(true)).await.unwrap();
         assert!(a.session(&cookie).is_none());
-        let c = a.login(IP, "", "one", PASSWORD.into()).await.unwrap();
+        let c = a.login(IP, "", "one", PASSWORD.into(), None).await.unwrap();
 
         // A new password from somebody else.
         let change = Change {
@@ -1522,9 +1719,11 @@ mod tests {
         assert!(a.session(&c).is_none());
         // Also after a restart.
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        let r = a.login(IP, "", "one more", "a new password".into()).await;
+        let r = a
+            .login(IP, "", "one more", "a new password".into(), None)
+            .await;
         assert!(r.is_ok());
-        let r = a.login(IP, "", "one", "a new password".into()).await;
+        let r = a.login(IP, "", "one", "a new password".into(), None).await;
         assert_eq!(r, Err(Denied::Wrong));
     }
 
@@ -1598,7 +1797,7 @@ mod tests {
         for round in 0..30 {
             for (name, best) in names.iter().zip(&mut best) {
                 let from = Instant::now();
-                let r = a.login(IP, "", name, "wrong password".into()).await;
+                let r = a.login(IP, "", name, "wrong password".into(), None).await;
                 *best = from.elapsed().min(*best);
                 assert_eq!(r, Err(Denied::Wrong));
                 a.inner().throttle.tries.clear();
@@ -1642,6 +1841,8 @@ mod tests {
             sessions: vec![],
             throttle: Throttle::default(),
             questions: Questions::default(),
+            wrong_codes: HashMap::new(),
+            new_secrets: Vec::new(),
         };
         inner.open(IP, "", "", None);
         let now = Instant::now();
@@ -1649,5 +1850,126 @@ mod tests {
         assert_eq!(inner.sessions.len(), 1);
         inner.prune(now + SESSION_IDLE + Duration::from_secs(5));
         assert!(inner.sessions.is_empty());
+    }
+
+    /// Turns on the codes and returns the secret and the recovery codes.
+    async fn with_codes(a: &Auth, who: &SignedIn) -> (String, Vec<String>) {
+        let made = a.new_codes(IP, who, PASSWORD.into(), "kvm").await;
+        let secret = made.unwrap().0;
+        let code = codes::code_of(&secret, codes::now());
+        let recovery = a.turn_on_codes(who, &code).unwrap();
+        codes::CLOCK.set(codes::now() + 60);
+        (secret, recovery)
+    }
+
+    #[tokio::test]
+    async fn codes_are_needed_after_they_are_on() {
+        let dir = Dir::new();
+        let (a, cookie) = ready(&dir).await;
+        let me = a.session(&cookie).unwrap();
+        let other = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
+        assert_eq!(a.turn_on_codes(&me, "123456"), Err(Denied::State));
+        let r = a.new_codes(IP, &me, "wrong password".into(), "kvm").await;
+        assert_eq!(r, Err(Denied::Wrong));
+        // A new secret does not count before the app showed that it has it.
+        a.new_codes(IP, &me, PASSWORD.into(), "kvm").await.unwrap();
+        assert_eq!(a.turn_on_codes(&me, "x"), Err(Denied::WrongCode));
+        assert!(!a.codes(&me).unwrap().on);
+        a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
+
+        let (secret, recovery) = with_codes(&a, &me).await;
+        assert!(a.session(&cookie).is_some() && a.session(&other).is_none());
+        assert!(a.codes(&me).unwrap().on);
+        let login = async |a: &Auth, password: &str, code: Option<&str>| {
+            a.login(IP, "", "", password.into(), code).await.map(|_| ())
+        };
+        assert_eq!(login(&a, PASSWORD, None).await, Err(Denied::Code));
+        assert_eq!(login(&a, PASSWORD, Some(" ")).await, Err(Denied::Code));
+        // Nobody learns without the password that there are codes, and a right one is not used up.
+        let code = codes::code_of(&secret, codes::now());
+        let wrong = login(&a, "wrong password", Some(&code)).await;
+        assert_eq!(wrong, Err(Denied::Wrong));
+        let spaced = format!("{} {}", &code[..3], &code[3..]);
+        assert_eq!(login(&a, PASSWORD, Some(&spaced)).await, Ok(()));
+
+        // Also after a restart it does not work again, and neither does a recovery code.
+        let used = login(&a, PASSWORD, Some(&recovery[0].to_lowercase())).await;
+        assert_eq!(used, Ok(()));
+        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        for c in [&code, &recovery[0]] {
+            assert_eq!(login(&a, PASSWORD, Some(c)).await, Err(Denied::WrongCode));
+        }
+        let text = std::fs::read_to_string(dir.0.join("auth.toml")).unwrap();
+        assert!(!text.contains(&recovery[1]) && !text.contains(&recovery[1].replace('-', "")));
+    }
+
+    #[tokio::test]
+    async fn guessing_codes_gets_slow_from_everywhere_but_does_not_lock_out() {
+        let dir = Dir::new();
+        let (a, cookie) = ready(&dir).await;
+        let me = a.session(&cookie).unwrap();
+        let (_, recovery) = with_codes(&a, &me).await;
+        let mut waits = 0;
+        for i in 0..20 {
+            // The right password in between does not make it start again, and neither does another address.
+            let ip = IpAddr::from([192, 0, 2, 100 + i]);
+            let r = a.login(ip, "", "", PASSWORD.into(), None).await;
+            assert_eq!(r, Err(Denied::Code));
+            match a.login(ip, "", "", PASSWORD.into(), Some("000000")).await {
+                Err(Denied::Wait(_)) => waits += 1,
+                r => assert_eq!(r, Err(Denied::WrongCode)),
+            }
+        }
+        assert!(waits > 14, "{waits}");
+        let r = a.login(IP, "", "", PASSWORD.into(), Some(&recovery[1]));
+        assert!(r.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn there_is_a_way_back_without_the_clock_and_without_the_phone() {
+        let dir = Dir::new();
+        let (a, cookie) = ready(&dir).await;
+        let me = a.session(&cookie).unwrap();
+        let (secret, recovery) = with_codes(&a, &me).await;
+        let now = codes::now();
+        codes::CLOCK.set(5000);
+        let code = codes::code_of(&secret, now);
+        let r = a.login(IP, "", "", PASSWORD.into(), Some(&code)).await;
+        assert_eq!(r, Err(Denied::Clock));
+        let r = a.login(IP, "", "", PASSWORD.into(), Some(&recovery[9]));
+        let me = a.session(&r.await.unwrap()).unwrap();
+        assert_eq!(a.codes(&me).unwrap().recovery, 9);
+        // With a wrong clock nobody can turn it on, because that needs a code.
+        a.new_codes(IP, &me, PASSWORD.into(), "kvm").await.unwrap();
+        let r = a.turn_on_codes(&me, &code).map(|_| ());
+        assert_eq!(r, Err(Denied::Clock));
+        codes::CLOCK.set(now);
+
+        let new = a.new_recovery_codes(&me).unwrap();
+        let r = a.login(IP, "", "", PASSWORD.into(), Some(&recovery[8]));
+        assert_eq!(r.await, Err(Denied::WrongCode));
+        let r = a.login(IP, "", "", PASSWORD.into(), Some(&new[8]));
+        assert!(r.await.is_ok());
+        a.turn_off_codes(&me).unwrap();
+        assert!(a.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
+        assert_eq!(a.new_recovery_codes(&me), Err(Denied::State));
+
+        // Somebody who manages users can turn off the codes of another user, and a new password alone does not.
+        let (anna, _) = add(&a, &me, "Anna", Rights::WATCH).await;
+        with_codes(&a, &anna).await;
+        let change = Change {
+            secret: Some(PASSWORD.into()),
+            ..Change::default()
+        };
+        a.change_user(IP, &me, &anna.user, change).await.unwrap();
+        let r = a.login(IP, "", "Anna", PASSWORD.into(), None).await;
+        assert_eq!(r, Err(Denied::Code));
+        let change = Change {
+            no_codes: true,
+            ..Change::default()
+        };
+        a.change_user(IP, &me, &anna.user, change).await.unwrap();
+        let r = a.login(IP, "", "Anna", PASSWORD.into(), None).await;
+        assert!(r.is_ok());
     }
 }

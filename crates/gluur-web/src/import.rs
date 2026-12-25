@@ -49,7 +49,7 @@ impl Password {
     }
 }
 
-/// Makes this user an enabled administrator with this password and without passkeys, and leaves the others alone. `before` is the file as it is
+/// Makes this user an enabled administrator with this password without passkeys and login codes, and leaves the others alone. `before` is the file as it is
 /// now. Returns the new file and whether the old one was damaged; then this user is the only one. `None`: the name cannot be used.
 pub fn administrator(
     before: Option<&str>,
@@ -68,6 +68,7 @@ pub fn administrator(
         enabled: true,
         password: password.0,
         passkeys: Vec::new(),
+        codes: None,
     };
     match file
         .users
@@ -113,6 +114,7 @@ mod tests {
         assert!(login(&back, "Anna", "third password"));
         let (file, _) = AuthFile::read(&back).unwrap();
         assert_eq!((file.users.len(), &file.users[0].id), (2, &id));
+        assert!(file.users[0].codes.is_none());
 
         let (fresh, damaged) = administrator(Some("x"), "Anna", new("a password")).unwrap();
         assert!(damaged && login(&fresh, "Anna", "a password"));

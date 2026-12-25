@@ -53,6 +53,9 @@ export async function sendPart(path, part, at, stop) {
 export function problem(reply, wrong) {
   switch (reply.error) {
     case "wrong": return wrong;
+    case "code": return "Type the code from your app.";
+    case "wrong-code": return "This code is not right. Each code works only once, so wait for the next one.";
+    case "clock": return "The clock of the device is wrong, so codes from the app do not work now. Use a passkey or a recovery code.";
     case "wait": return `Too many wrong tries. Try again in ${duration(reply.seconds)}.`;
     case "busy": return "The device is busy. Try again in a moment.";
     case "unfit": return "Use at least 10 characters.";

@@ -5,7 +5,7 @@ import { call, problem } from "./api.js";
 import { get } from "./dom.js";
 
 /** @typedef {{ id: string, name: string, rights: string[] }} Me */
-/** @typedef {Me & { enabled: boolean, passkeys: number, me: boolean, mine: boolean }} User */
+/** @typedef {Me & { enabled: boolean, passkeys: number, codes: boolean, me: boolean, mine: boolean }} User */
 
 /** @type {[string, string][]} */
 const RIGHTS = [
@@ -36,6 +36,8 @@ const form = get("user", HTMLFormElement);
 const custom = get("user-custom", HTMLElement);
 const enabledPart = get("user-enabled-part", HTMLElement);
 const enabled = get("user-enabled", HTMLInputElement);
+const codesPart = get("user-codes-part", HTMLElement);
+const codes = get("user-codes", HTMLInputElement);
 const nameField = get("user-name", HTMLInputElement);
 const secret = get("user-secret", HTMLInputElement);
 const own = get("user-password", HTMLInputElement);
@@ -109,6 +111,8 @@ function open(who) {
   custom.hidden = set !== "custom";
   enabledPart.hidden = !who;
   enabled.checked = who?.enabled ?? true;
+  codesPart.hidden = !who?.codes;
+  codes.checked = who?.codes ?? false;
   secret.required = !who;
   get("user-secret-label", HTMLElement).textContent = who ? "New password for this user (optional)" : "Password for this user";
   get("user-secret-hint", HTMLElement).textContent = who
@@ -140,12 +144,13 @@ export async function sendUser() {
   const [name, password] = [nameField.value.trim(), own.value];
   let r;
   if (user) {
-    /** @type {{ name?: string, rights?: string[], enabled?: boolean, secret?: string }} */
+    /** @type {{ name?: string, rights?: string[], enabled?: boolean, secret?: string, no_codes?: boolean }} */
     const change = {};
     if (name !== user.name) change.name = name;
     if (!same(rights, user.rights)) change.rights = rights;
     if (enabled.checked !== user.enabled) change.enabled = enabled.checked;
     if (secret.value) change.secret = secret.value;
+    if (user.codes && !codes.checked) change.no_codes = true;
     r = await call("POST", `/api/users/${user.id}`, { change, password });
   } else {
     r = await call("POST", "/api/users", { name, rights, secret: secret.value, password });

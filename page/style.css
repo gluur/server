@@ -153,3 +153,8 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 }
 #user fieldset { margin-top: 1rem; }
 #user .inner { margin-top: 0; }
+.qr svg { display: block; width: 13rem; max-width: 100%; }
+.recovery { columns: 2; list-style: none; padding: 0; font: 1rem/1.8 ui-monospace, monospace; }
+#login-code-part { margin-top: 1rem; }
+#codes-key { overflow-wrap: anywhere; }
+@media (max-width: 24rem) { .recovery { columns: 1; } }

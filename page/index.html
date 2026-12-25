@@ -38,6 +38,11 @@
     <input id="login-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
     <label for="login-password">Password</label>
     <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="200" required>
+    <div id="login-code-part" hidden>
+      <label for="login-code">Code from your authenticator app</label>
+      <input id="login-code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="24" aria-describedby="login-code-hint">
+      <p id="login-code-hint" class="hint">Without the app, type one of your recovery codes.</p>
+    </div>
     <p class="problem" role="alert"></p>
     <button class="main">Log in</button>
     <button id="passkey-login" type="button" hidden>Log in with a passkey</button>
@@ -187,6 +192,66 @@
     </details>
   </section>
 
+  <section id="codes">
+    <h2>Codes from an app</h2>
+    <p id="codes-state" role="status"></p>
+    <p id="codes-clock" class="hint" hidden></p>
+    <div id="codes-fresh" class="trial" hidden>
+      <p>These are your recovery codes. Print them or write them down, and keep them away from this computer. Each one works once, when you do not have your phone. <strong>You cannot see them again.</strong></p>
+      <ul id="codes-recovery" class="recovery"></ul>
+      <button id="codes-done" type="button" class="main">I have saved them</button>
+    </div>
+    <div id="codes-off" hidden>
+    <details>
+    <summary>Ask for a code when I log in</summary>
+    <form id="codes-new">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p>You need an authenticator app on your phone. A login with a passkey needs no code.</p>
+      <label for="codes-new-password">Password</label>
+      <input id="codes-new-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Continue</button>
+    </form>
+    </details>
+    </div>
+    <div id="codes-step" hidden>
+    <form id="codes-check">
+      <p>Scan this picture with the app, or <a id="codes-link">open the app on this phone</a>.</p>
+      <div id="codes-picture" class="qr"></div>
+      <p class="hint">Or type this key into the app: <code id="codes-key"></code></p>
+      <label for="codes-code">Code that the app shows now</label>
+      <input id="codes-code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" required>
+      <p class="hint">This logs you out everywhere else.</p>
+      <p class="problem" role="alert"></p>
+      <button class="main">Turn on</button>
+      <button id="codes-cancel" type="button">Cancel</button>
+    </form>
+    </div>
+    <div id="codes-on" hidden>
+    <details>
+    <summary>Make new recovery codes</summary>
+    <form id="codes-renew">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p>The old ones no longer work then.</p>
+      <label for="codes-renew-password">Password</label>
+      <input id="codes-renew-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Make new ones</button>
+    </form>
+    </details>
+    <details>
+    <summary>Log in without codes</summary>
+    <form id="codes-end">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="codes-end-password">Password</label>
+      <input id="codes-end-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Turn codes off</button>
+    </form>
+    </details>
+    </div>
+  </section>
+
   <section id="users" data-needs="users">
     <h2>Users</h2>
     <ul id="users-list" class="sessions"></ul>
@@ -207,6 +272,7 @@
       <fieldset id="user-custom" class="choice inner" aria-label="Permissions" hidden></fieldset>
       <div id="user-enabled-part" class="choice" hidden>
         <label><input type="checkbox" id="user-enabled"><span>May log in</span></label>
+        <label id="user-codes-part"><input type="checkbox" id="user-codes"><span>Needs a code from an app<small>Turn it off when this user lost the phone</small></span></label>
       </div>
       <label id="user-secret-label" for="user-secret"></label>
       <input id="user-secret" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="user-secret-hint">

@@ -668,7 +668,7 @@ impl Import<'_> {
             };
             add(file, text.into_bytes(), 0o600, role(Role::Web));
             report.push(format!(
-                "The user {} is an administrator with the new password. The user's passkeys were removed.",
+                "The user {} is an administrator with the new password. The user's passkeys and login codes were removed.",
                 name.trim()
             ));
             if damaged {

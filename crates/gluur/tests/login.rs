@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{PASSWORD, Server, closed};
+use common::{PASSWORD, Server, closed, code_of};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
@@ -274,4 +274,67 @@ async fn passkeys_and_the_certificate_need_a_login_and_the_password() {
     let long = json!({ "text": "x".repeat(70_000), "password": PASSWORD });
     let (status, _) = c.call("POST", "/api/certificate", Some(long)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_login_needs_the_code_of_the_app() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    let r = c.call(
+        "POST",
+        "/api/codes/new",
+        Some(json!({ "password": PASSWORD })),
+    );
+    let (_, new) = r.await;
+    let secret = new["secret"].as_str().unwrap();
+    assert!(new["link"].as_str().unwrap().contains(secret));
+    let rows = new["picture"].as_array().unwrap();
+    assert!(rows.len() > 20 && rows.iter().all(|r| r.as_str().unwrap().len() == rows.len()));
+    let on = json!({ "code": code_of(secret, 0) });
+    let (status, on) = c.call("POST", "/api/codes", Some(on)).await;
+    assert_eq!(
+        (status, on["recovery"].as_array().unwrap().len()),
+        (StatusCode::OK, 10)
+    );
+
+    let mut other = server.client();
+    let mut login = async |code: Option<&str>| {
+        let mut body = json!({ "name": "admin", "password": PASSWORD });
+        if let Some(code) = code {
+            body["code"] = code.into();
+        }
+        let (status, answer) = other.call("POST", "/api/login", Some(body)).await;
+        (
+            status.as_u16(),
+            answer["error"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    assert_eq!(login(None).await, (403, "code".into()));
+    // The one that turned it on is used up.
+    assert_eq!(login(Some(&code_of(secret, 0))).await.0, 403);
+    assert_eq!(login(Some(&code_of(secret, 1))).await, (200, String::new()));
+    assert_eq!(
+        login(on["recovery"][0].as_str()).await,
+        (200, String::new())
+    );
+    let (_, info) = c.call("GET", "/api/codes", None).await;
+    assert_eq!((&info["on"], &info["recovery"]), (&true.into(), &9.into()));
+    let log = server.output.text();
+    assert!(
+        log.contains("web: \"admin\" used a recovery code; 9 are left"),
+        "{log}"
+    );
+    assert!(!log.contains(secret) && !log.contains(on["recovery"][1].as_str().unwrap()));
+
+    let off = json!({ "password": "not my password" });
+    assert_eq!(
+        c.call("DELETE", "/api/codes", Some(off)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let off = json!({ "password": PASSWORD });
+    assert_eq!(
+        c.call("DELETE", "/api/codes", Some(off)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(login(None).await, (200, String::new()));
 }

@@ -5,6 +5,7 @@
 
 mod auth;
 mod cert;
+mod codes;
 mod files;
 mod http;
 mod hub;

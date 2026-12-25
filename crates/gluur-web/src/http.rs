@@ -24,6 +24,7 @@ use futures_util::StreamExt;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -119,6 +120,9 @@ impl From<Denied> for Refusal {
     fn from(d: Denied) -> Self {
         match d {
             Denied::Wrong => Refusal(StatusCode::FORBIDDEN, "wrong", None),
+            Denied::Code => Refusal(StatusCode::FORBIDDEN, "code", None),
+            Denied::WrongCode => Refusal(StatusCode::FORBIDDEN, "wrong-code", None),
+            Denied::Clock => Refusal(StatusCode::FORBIDDEN, "clock", None),
             // Round up, so that the next try is not too early.
             Denied::Wait(t) => {
                 Refusal(StatusCode::TOO_MANY_REQUESTS, "wait", Some(t.as_secs() + 1))
@@ -313,6 +317,7 @@ const ASSETS: &[Asset] = assets! {
     "/style.css" "style.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
     "/api.js" "api.js" "text/javascript; charset=utf-8",
+    "/codes.js" "codes.js" "text/javascript; charset=utf-8",
     "/dom.js" "dom.js" "text/javascript; charset=utf-8",
     "/drive.js" "drive.js" "text/javascript; charset=utf-8",
     "/live.js" "live.js" "text/javascript; charset=utf-8",
@@ -376,6 +381,11 @@ api! {
     post "/api/passkeys" Need::Login => add_passkey;
     post "/api/passkeys/new" Need::Login => new_passkey;
     delete "/api/passkeys/{id}" Need::Login => remove_passkey;
+    get "/api/codes" Need::Login => codes;
+    post "/api/codes" Need::Login => turn_on_codes;
+    delete "/api/codes" Need::Login => turn_off_codes;
+    post "/api/codes/new" Need::Login => new_codes;
+    post "/api/codes/recovery" Need::Login => recovery_codes;
     get "/api/users" USERS => users;
     post "/api/users" USERS => new_user;
     post "/api/users/{id}" USERS => change_user;
@@ -475,6 +485,9 @@ struct Login {
     #[serde(default)]
     name: String,
     password: String,
+    /// From the app, or a recovery code, for users who turned that on.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 async fn login(
@@ -484,7 +497,9 @@ async fn login(
     Given(b): Given<Login>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip().to_canonical();
-    match app.auth.login(ip, &browser, &b.name, b.password).await {
+    let code = b.code.as_deref();
+    let result = app.auth.login(ip, &browser, &b.name, b.password, code);
+    match result.await {
         Ok(c) => {
             if let Some(who) = app.auth.session(&c) {
                 who.log(&format!("logs in from {ip}"));
@@ -571,6 +586,77 @@ async fn remove_passkey(
     }
     who.log("removes a passkey");
     Ok(Json(json!({})).into_response())
+}
+
+async fn codes(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
+    let info = app.auth.codes(&who)?;
+    // The page compares it with its own clock.
+    let info = json!({ "on": info.on, "recovery": info.recovery, "time": crate::codes::now() });
+    Ok(Json(info).into_response())
+}
+
+async fn new_codes(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    Given(b): Given<Password>,
+) -> Result<Response, Refusal> {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    // Long enough for a name, and the picture still has large enough squares.
+    let device: String = host.unwrap_or("device").chars().take(64).collect();
+    let made = app
+        .auth
+        .new_codes(ends.remote.ip(), &who, b.password, &device);
+    let (secret, link) = made.await?;
+    let picture = QrCode::encode_text(&link, QrCodeEcc::Medium).ok();
+    let rows = picture.map(|p| {
+        let square = |x, y| if p.get_module(x, y) { '1' } else { '0' };
+        let row = |y| (0..p.size()).map(|x| square(x, y)).collect::<String>();
+        (0..p.size()).map(row).collect::<Vec<_>>()
+    });
+    let answer = json!({ "secret": secret, "link": link, "picture": rows });
+    Ok(Json(answer).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Code {
+    code: String,
+}
+
+async fn turn_on_codes(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<Code>,
+) -> Result<Response, Refusal> {
+    let recovery = app.auth.turn_on_codes(&who, &b.code)?;
+    who.log("turns on login codes; all other sessions of this user ended");
+    Ok(Json(json!({ "recovery": recovery })).into_response())
+}
+
+async fn turn_off_codes(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<Password>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    app.auth.turn_off_codes(&who)?;
+    who.log("turns off login codes");
+    Ok(Json(json!({})).into_response())
+}
+
+async fn recovery_codes(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<Password>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    let recovery = app.auth.new_recovery_codes(&who)?;
+    who.log("has new recovery codes");
+    Ok(Json(json!({ "recovery": recovery })).into_response())
 }
 
 async fn passkey_question(State(app): State<Arc<App>>, _: Site) -> Response {

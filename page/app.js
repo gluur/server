@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
 import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
@@ -81,7 +82,7 @@ function enter(who) {
 /**
  * Handles a form: blocks it while it is sent, and shows what went wrong.
  * @param {HTMLFormElement} form
- * @param {() => string | Promise<string>} send returns the text of a problem, or nothing
+ * @param {() => string | null | Promise<string | null>} send returns the text of a problem, an empty one when it is done, or `null` when the person has to go on
  */
 function onSubmit(form, send) {
   const text = /** @type {HTMLElement} */ (form.querySelector(".problem"));
@@ -90,9 +91,10 @@ function onSubmit(form, send) {
     e.preventDefault();
     button.disabled = true;
     text.textContent = "";
-    text.textContent = await send();
+    const said = await send();
+    text.textContent = said;
     button.disabled = false;
-    if (!text.textContent) form.reset();
+    if (said === "") form.reset();
   });
 }
 
@@ -105,7 +107,18 @@ onSubmit(setup, async () => {
 });
 
 onSubmit(login, async () => {
-  const r = await call("POST", "/api/login", { name: value("login-name"), password: value("login-password") });
+  const part = get("login-code-part", HTMLElement);
+  const code = get("login-code", HTMLInputElement);
+  /** @type {{ name: string, password: string, code?: string }} */
+  const body = { name: value("login-name"), password: value("login-password") };
+  if (!part.hidden) body.code = code.value;
+  const r = await call("POST", "/api/login", body);
+  // Only who knows the password hears that a code is needed.
+  const first = part.hidden && r.error === "code";
+  part.hidden = !["code", "wrong-code", "clock", "wait"].includes(r.error) || (part.hidden && !first);
+  code.value = "";
+  if (!part.hidden) code.focus();
+  if (first) return null;
   if (!r.ok) return problem(r, "The name or the password is not right.");
   await start();
   return "";
@@ -145,6 +158,7 @@ function backToScreen() {
   if (!livePage.hidden && !matchMedia("(pointer: coarse)").matches) stage.focus();
 }
 settings.addEventListener("close", backToScreen);
+settings.addEventListener("close", closeCodes);
 for (const panel of [keysPanel, powerPanel, drivePanel]) {
   panel.addEventListener("toggle", (e) => {
     if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
@@ -385,6 +399,8 @@ function openSettings() {
   settings.showModal();
   listSessions();
   listPasskeys();
+  closeCodes();
+  showCodes();
   if (may("users")) listUsers();
   closeUser();
   if (may("updates")) showVersion();
@@ -568,6 +584,10 @@ onSubmit(get("back", HTMLFormElement), async () => {
   return text;
 });
 
+onSubmit(get("codes-new", HTMLFormElement), () => beginCodes(value("codes-new-password")));
+onSubmit(get("codes-check", HTMLFormElement), () => turnOnCodes(value("codes-code")));
+onSubmit(get("codes-renew", HTMLFormElement), () => newRecovery(value("codes-renew-password")));
+onSubmit(get("codes-end", HTMLFormElement), () => turnOffCodes(value("codes-end-password")));
 onSubmit(get("user", HTMLFormElement), sendUser);
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {
