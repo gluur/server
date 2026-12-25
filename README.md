@@ -1,3 +1,49 @@
 # Gluur server
 
-A new KVM-over-IP server in Rust. Nothing to run yet.
+A KVM-over-IP server in Rust: see and control a computer from a browser. It is new and not ready for use. So far it runs with a
+simulated board only.
+
+## Try it
+
+On a Linux PC with the Rust toolchain:
+
+```sh
+cargo run -p gluur -- run --board sim --state /tmp/gluur
+```
+
+Open <https://127.0.0.1:8443/>. The browser warns about the certificate, because the server made it itself at the first start; its
+SHA-256 is printed so that you can compare. Type the setup code that is printed and choose a password. You then see a simulated screen that shows
+what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received.
+
+Delete the state folder to start again from the setup.
+
+## Parts
+
+| Folder | What it is |
+|---|---|
+| `crates/gluur` | The program: starts one process per role and passes them their sockets |
+| `crates/gluur-web` | The web role: HTTPS, logins, sessions, the live connection |
+| `crates/gluur-rtc` | WebRTC for one viewer, and its crypto |
+| `crates/gluur-core` | Messages between the roles, and what a board must offer |
+| `crates/board-sim` | The simulated board |
+| `page` | The web page, built into the program |
+| `tools/bench` | Measures what a board can do |
+| `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |
+
+## Check it
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+tsc -p page/jsconfig.json
+GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
+```
+
+`tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
+
+## Licence
+
+BSD-3-Clause, see [LICENSE](LICENSE). The H.264 encoder of the simulated board is MIT, see
+[crates/board-sim/LICENSE-MIT](crates/board-sim/LICENSE-MIT).
