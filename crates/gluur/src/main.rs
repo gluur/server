@@ -10,6 +10,7 @@ mod roles;
 #[allow(unsafe_code)]
 mod sandbox;
 mod start;
+mod test_capture;
 mod test_crypto;
 mod test_video;
 mod trial;
@@ -26,6 +27,7 @@ Gluur: see and control a computer from a browser.
 Usage: gluur run --board <name> --state <folder> [options]
        gluur test-roles --board <name> --state <folder>
        gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
+       gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|hasty --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
@@ -178,6 +180,19 @@ fn main() -> ExitCode {
             match options(&args[2..]).map(|o| {
                 record("test-crypto", &o)?;
                 test_crypto::run(&args[1], &o)
+            }) {
+                Ok(Ok(false)) => return ExitCode::FAILURE,
+                r => r.map(|r| r.map(|_| ())),
+            }
+        }
+        // Used by `test-capture`.
+        Some("hold") if args.len() > 1 => {
+            options(&args[2..]).map(|o| test_capture::hold(&args[1], &o))
+        }
+        Some("test-capture") if args.len() > 1 => {
+            match options(&args[2..]).map(|o| {
+                record("test-capture", &o)?;
+                test_capture::run(&args[1], &o)
             }) {
                 Ok(Ok(false)) => return ExitCode::FAILURE,
                 r => r.map(|r| r.map(|_| ())),

@@ -17,6 +17,9 @@ struct State {
     running: bool,
     held: bool,
     pins: bool,
+    /// The devices for capture that are open.
+    open: Vec<Node>,
+    capturing: bool,
     /// The device of the encoder is open.
     node: bool,
     /// The role has given up its rights.
@@ -37,13 +40,21 @@ impl Kernel for Fake {
         let mut s = self.0.borrow_mut();
         assert!(!s.confined, "nothing can be opened any more");
         s.node |= node == Node::Encoder;
+        s.open.push(node);
         Ok(())
     }
     fn close(&mut self, node: Node) {
-        assert_eq!(node, Node::Encoder);
         let mut s = self.0.borrow_mut();
-        assert!(!s.encoder, "destroy the encoder first");
-        s.node = false;
+        if node == Node::Encoder {
+            assert!(!s.encoder, "destroy the encoder first");
+            s.node = false;
+        }
+        s.open.retain(|n| *n != node);
+        if node == Node::Vi {
+            assert!(!s.capturing, "capture still runs");
+            let open: Vec<_> = s.open.iter().filter(|n| **n != Node::Encoder).collect();
+            assert!(open.is_empty(), "this closes last, not before {open:?}");
+        }
     }
     fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Done {
         let mut s = self.0.borrow_mut();
@@ -85,6 +96,8 @@ impl Kernel for Fake {
             GROUP_CREATE if s.scaler => return fail(EXISTS),
             GROUP_CREATE => s.scaler = true,
             GROUP_DESTROY => s.scaler = false,
+            VI_SET if get32(parts[0].bytes, 4) == VI_ENABLE_CHANNEL.0 => s.capturing = true,
+            VI_SET if get32(parts[0].bytes, 4) == VI_DISABLE_CHANNEL.0 => s.capturing = false,
             VI_SET if get32(parts[0].bytes, 4) == VI_CREATE_PIPE.0 => {
                 assert!(s.pins, "pins come first")
             }
@@ -177,7 +190,7 @@ fn start_with(fake: &Fake, trial: Trial) -> (Result<Video, Fail>, Counters) {
 
 fn is_clean(fake: &Fake) -> bool {
     let s = fake.0.borrow();
-    s.pools == 0 && !s.scaler && !s.encoder
+    s.pools == 0 && !s.scaler && !s.encoder && !s.capturing
 }
 
 #[test]
@@ -329,6 +342,31 @@ fn an_empty_picture_and_a_lost_encoder_are_recovered() {
     assert!(v.next_picture(false, WAIT).unwrap().is_none());
     fake.0.borrow_mut().pictures = vec![(1, 5), (5, 5)];
     assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
+}
+
+#[test]
+fn an_encoder_of_a_killed_process_is_replaced_while_capture_goes_on() {
+    let fake = Fake::default();
+    let capture = start(&fake).0.unwrap();
+    let settings = capture.settings;
+    let encoder = || Video::only_encoder(Box::new(fake.clone()), settings, 3).unwrap();
+    for _ in 0..2 {
+        fake.0.borrow_mut().pictures = vec![(5, 5), (5, 5)];
+        let mut killed = encoder();
+        assert!(killed.next_picture(true, WAIT).unwrap().is_some());
+        std::mem::forget(killed);
+        assert!(fake.0.borrow().encoder);
+        let mut v = encoder();
+        assert!(!fake.0.borrow().encoder);
+        assert!(v.next_picture(true, WAIT).unwrap().is_some());
+        fake.0.borrow_mut().capturing = false; // That the capture device closes is only this process's own view.
+        fake.0.borrow_mut().open.clear();
+        drop(v);
+        fake.0.borrow_mut().capturing = true;
+    }
+    assert_eq!(fake.0.borrow().pools, 1);
+    drop(capture);
+    assert!(is_clean(&fake));
 }
 
 /// Only one test can do this, because the record belongs to the process. It is started again for each trial.

@@ -16,6 +16,9 @@ use seccompiler::{
 
 use crate::Options;
 
+/// The driver of the encoder reads this itself for each new encoder, as if the video role had opened it. So the role's folder has a copy.
+pub const FIRMWARE: &str = "/usr/share/fw_vcodec/coda980.bin";
+
 /// The name of an empty folder, for roles that need no files.
 pub const NOTHING: &str = "nothing";
 
@@ -60,7 +63,8 @@ impl Place {
     pub fn new(role: Role, options: &Options) -> Self {
         let folder = match role {
             Role::Web => options.state.join("web"),
-            _ => options.state.join(NOTHING),
+            Role::Video => options.state.join("video"),
+            Role::Input => options.state.join(NOTHING),
         };
         // The simulated input finds the simulated screen by name, so these two must see it.
         let sees_all = options.board == "sim" && role != Role::Web;
@@ -285,7 +289,13 @@ fn install(role: Role) -> io::Result<()> {
     let missing = SeccompAction::Errno(libc::ENOSYS as u32);
     let hide = BTreeMap::from([(libc::SYS_clone3, Vec::new())]);
     apply(hide, SeccompAction::Allow, missing)?;
-    apply(calls, SeccompAction::Trap, SeccompAction::Allow)
+    let others = match role {
+        // A process that ends in the middle of a picture leaves the video hardware running, and that may stop the whole board. So here
+        // the refused call fails, and the role goes on or ends in order.
+        Role::Video => SeccompAction::Errno(REFUSED_ERROR as u32),
+        _ => SeccompAction::Trap,
+    };
+    apply(calls, others, SeccompAction::Allow)
 }
 
 fn is(argument: u8, value: u32) -> io::Result<SeccompRule> {
@@ -333,6 +343,20 @@ fn apply(
 
 /// The result of a program that did something that the filter refuses.
 pub const REFUSED: i32 = 99;
+
+/// The error of a refused call in the video role. The kernel gives it for none of the calls that the tests try.
+pub const REFUSED_ERROR: i32 = libc::EOPNOTSUPP;
+
+/// For processes that use the video hardware: they end when their link closes, and never in the middle of a request to a driver.
+pub fn ignore_signals() -> io::Result<()> {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+        // SAFETY: ignoring a signal has no conditions.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
 
 /// Writes the number of a refused system call and ends the program.
 extern "C" fn refused(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {

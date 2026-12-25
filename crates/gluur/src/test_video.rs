@@ -15,6 +15,8 @@ use gluur_core::video::{FromVideo, Picture, Signal, ToVideo};
 
 use crate::{Options, start};
 
+/// How long the role may take to end.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// A sample is at most this large.
 const SAMPLE: usize = 20 * 1024 * 1024;
 
@@ -79,7 +81,7 @@ impl Role {
     fn end(&mut self) -> io::Result<(bool, Duration)> {
         let began = Instant::now();
         self.control = None;
-        while began.elapsed() < Duration::from_secs(10) {
+        while began.elapsed() < PATIENCE {
             if let Some(status) = self.child.try_wait()? {
                 return Ok((status.success(), began.elapsed()));
             }
@@ -124,12 +126,10 @@ impl Role {
 
 impl Drop for Role {
     fn drop(&mut self) {
-        self.control = None;
-        if let Ok(None) = self.child.try_wait() {
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = self.child.kill();
+        // Never kill it: capture has to stop in order, or the board may stop with it.
+        if !matches!(self.end(), Ok((true, _))) {
+            say!("info  the video role had an error or still runs; it is left alone, not killed");
         }
-        let _ = self.child.wait();
     }
 }
 
@@ -272,26 +272,25 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
         &format!("{text} complete picture when asked"),
     );
 
-    if options.trial.is_some_and(|t| !t.again) {
-        return end(&mut role, r);
+    for _ in 0..options.trial.map_or(1, |t| t.again) {
+        // Nobody watches, and then somebody does.
+        steps::mark("stop");
+        role.tell(ToVideo::Stop)?;
+        std::thread::sleep(Duration::from_millis(500));
+        while role
+            .picture(Instant::now() + Duration::from_millis(200))?
+            .is_some()
+        {}
+        steps::mark("start again");
+        let again = Instant::now();
+        role.tell(ToVideo::Start)?;
+        let p = role.picture(again + Duration::from_secs(5))?;
+        let text = format!(
+            "after a stop, a complete picture in {} ms",
+            again.elapsed().as_millis()
+        );
+        r.check(p.is_some_and(|p| p.complete), &text);
     }
-    // Nobody watches, and then somebody does.
-    steps::mark("stop");
-    role.tell(ToVideo::Stop)?;
-    std::thread::sleep(Duration::from_millis(500));
-    while role
-        .picture(Instant::now() + Duration::from_millis(200))?
-        .is_some()
-    {}
-    steps::mark("start again");
-    let again = Instant::now();
-    role.tell(ToVideo::Start)?;
-    let p = role.picture(again + Duration::from_secs(5))?;
-    let text = format!(
-        "after a stop, a complete picture in {} ms",
-        again.elapsed().as_millis()
-    );
-    r.check(p.is_some_and(|p| p.complete), &text);
     end(&mut role, r)
 }
 

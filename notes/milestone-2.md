@@ -99,8 +99,10 @@ delay cannot be measured that way, because the clocks of the card and the PC hav
 Each role opens what it needs as root and then gives up its rights, before it listens to anybody (`crates/gluur/src/sandbox.rs`):
 
 1. An own user and group, no other groups, no capabilities, and no way to get them back.
-2. An own folder as the whole file system: `web` for the web role, the empty folder `nothing` for the others.
-3. A filter for system calls. A call that is not on the list ends the role, and it writes `refused system call <number>`.
+2. An own folder as the whole file system: `web` for the web role, `video` with only the encoder's firmware for the video role, and the
+   empty folder `nothing` for the input role.
+3. A filter for system calls. A call that is not on the list ends the role, and it writes `refused system call <number>`. In the video
+   role it fails with "not supported" instead.
 
 After that no role can open a socket, start a program, make a process, send signals to others or make memory that can run. Only the web
 role can open files, and it sees only its own folder. The video role may send only the 34 requests to the drivers that we use, the web
@@ -127,6 +129,17 @@ Result on the PCIe card (2026-12-25, commit 5e71264): the whole card hung in `ca
 not known. The requests to the drivers and their order were the same as in the third test. What differed for the drivers: the device of
 the encoder stayed open from the start until the process ended, and the counters in `/proc/cvitek/vi_dbg` were opened once and read only
 after the start. The own user, folder and filter were new too.
+
+Found afterwards by reading: the encoder's driver reads its firmware file for each new encoder, in the root folder of the calling
+process. The video role was already in its empty folder, so its first encoder must have failed. The role then took everything down within
+moments after capture had started, closed the capture device before the others, and did not wait for the thread that reads the counters.
+The kernel side says that the last close of the capture device switches off clocks and that a late access can then stop the chip. That
+fits, but it is not proven. Changed since:
+
+- The video role's folder has a copy of the firmware, which only root can change.
+- Teardown waits for the thread with the counters, stops capture, closes the other devices, waits 200 ms and closes the capture device last.
+- After an error of the encoder capture goes on, and the next try comes after 2 s, then later each time.
+- The video role ignores the usual signals. A system call that the filter refuses fails there and does not end the role. No test kills it.
 
 `tools/card-steps.sh` now does one new thing at a time, and each step is on the disk before it is done. Since then the video role closes
 the encoder's device before the memory pools go away, as the spec says (6.2). Whether that matters is not known.

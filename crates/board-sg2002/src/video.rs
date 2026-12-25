@@ -110,6 +110,16 @@ impl Calls {
         self.one(r, &mut b)
     }
 
+    /// The capture device comes last, some time after capture stopped: its last close switches off clocks, and an interrupt that is late
+    /// must not find them off.
+    fn close_capture(&mut self) {
+        for n in [Node::Mipi, Node::Vpss, Node::Sys, Node::Base] {
+            self.0.close(n);
+        }
+        std::thread::sleep(SETTLE);
+        self.0.close(Node::Vi);
+    }
+
     fn open_capture(&mut self) -> Done {
         Node::CAPTURE.into_iter().try_for_each(|n| self.0.open(n))
     }
@@ -123,6 +133,9 @@ struct Encoder {
     need_complete: bool,
     failures: u32,
 }
+
+/// How long after the end of capture nothing can come from it any more. A picture takes 17 to 42 ms.
+const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
 
 pub struct Video {
     k: Calls,
@@ -159,18 +172,59 @@ impl Video {
         Ok(v)
     }
 
-    /// Takes down what an earlier process left when it was killed.
-    fn clean_up(&mut self) -> Done {
-        self.k.0.open(Node::Encoder)?;
+    /// Only for tests: capture belongs to another process.
+    pub(crate) fn only_encoder(
+        kernel: Box<dyn Kernel>,
+        settings: Settings,
+        pool: u32,
+    ) -> Result<Self, Fail> {
+        let mut v = Video {
+            k: Calls(kernel),
+            settings,
+            counters: Counters::default(),
+            ending: false,
+            up: false,
+            pool: Some(pool),
+            encoder: None,
+            began: Instant::now(),
+        };
+        for n in [Node::Sys, Node::Vpss, Node::Encoder] {
+            v.k.0.open(n)?;
+        }
+        if v.remove_old_encoder()? {
+            let _ = v.k.scaler(OUT_DISABLE, 0);
+            let _ = v.k.scaler_pool(OUT_DETACH, pool);
+        }
+        Ok(v)
+    }
+
+    pub fn pool(&self) -> Option<u32> {
+        self.pool
+    }
+
+    /// 0 without a signal, or before it was measured.
+    pub fn pictures_per_second(&self) -> u32 {
+        self.counters.fps()
+    }
+
+    /// The driver keeps an encoder when its process ends. Returns whether there was one.
+    fn remove_old_encoder(&mut self) -> Result<bool, Fail> {
         match self.k.one(ENC_GET_SETTINGS, &mut [0; 112]) {
             Ok(()) => {
                 eprintln!("video: removing an encoder that was left behind");
                 let _ = self.k.bind(false, SCALER_TO_ENCODER);
                 self.destroy_encoder();
+                Ok(true)
             }
-            Err(f) if matches!(f.number(), Some(NO_OBJECT | EMPTY_SLOT)) => {}
-            Err(f) => return Err(f),
+            Err(f) if matches!(f.number(), Some(NO_OBJECT | EMPTY_SLOT)) => Ok(false),
+            Err(f) => Err(f),
         }
+    }
+
+    /// Takes down what an earlier process left when it was killed.
+    fn clean_up(&mut self) -> Done {
+        self.k.0.open(Node::Encoder)?;
+        self.remove_old_encoder()?;
         if self.settings.trial.node == EncoderNode::Reopen {
             self.k.0.close(Node::Encoder);
         }
@@ -196,6 +250,8 @@ impl Video {
             }
         }
         // The old connections to the drivers do not work any more after this.
+        self.k.close_capture();
+        std::thread::sleep(SETTLE);
         self.k.open_capture()
     }
 
@@ -235,6 +291,8 @@ impl Video {
         if create.as_ref().is_err_and(|f| f.number() == Some(EXISTS)) {
             let _ = k.scaler(GROUP_STOP, 0);
             k.scaler(GROUP_DESTROY, 0)?;
+            k.close_capture();
+            std::thread::sleep(SETTLE);
             k.open_capture()?;
             k.one(GROUP_CREATE, &mut scaler(SIZE))?;
         } else {
@@ -504,9 +562,11 @@ impl VideoSource for Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
-        self.counters.stop();
-        if !self.up {
-            return;
+        let hasty = self.settings.trial.hasty;
+        if hasty {
+            self.counters.leave();
+        } else {
+            self.counters.stop();
         }
         self.ending = true;
         self.stop_encoder();
@@ -514,11 +574,19 @@ impl Drop for Video {
         if self.settings.trial.node != EncoderNode::KeepToExit {
             self.k.0.close(Node::Encoder);
         }
-        if let Some(p) = self.pool {
-            let _ = self.k.pools_plain(POOL_DESTROY, p);
+        if self.up {
+            if let Some(p) = self.pool {
+                let _ = self.k.pools_plain(POOL_DESTROY, p);
+            }
+            self.stop_capture();
+            let _ = self.k.pools_plain(POOL_RELEASE_ALL, 0);
         }
-        self.stop_capture();
-        let _ = self.k.pools_plain(POOL_RELEASE_ALL, 0);
+        if hasty {
+            for n in Node::CAPTURE {
+                self.k.0.close(n);
+            }
+        }
+        self.k.close_capture();
     }
 }
 

@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gluur_core::steps;
@@ -17,6 +18,7 @@ pub struct Counters {
     shared: Arc<Shared>,
     /// Until the thread has it.
     file: Option<File>,
+    thread: Option<JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -43,9 +45,9 @@ impl Counters {
         }
     }
 
-    fn read(&self, text: impl Fn() -> String + Send + 'static) {
+    fn read(&mut self, text: impl Fn() -> String + Send + 'static) {
         let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        self.thread = Some(std::thread::spawn(move || {
             let mut last = 0;
             let mut first = true;
             while !shared.stop.load(Ordering::Relaxed) {
@@ -63,7 +65,7 @@ impl Counters {
                 last = now;
                 std::thread::sleep(Duration::from_millis(300));
             }
-        });
+        }));
     }
 
     /// 0 without a signal.
@@ -71,15 +73,26 @@ impl Counters {
         self.shared.fps.load(Ordering::Relaxed)
     }
 
-    pub fn stop(&self) {
+    /// Waits until nothing reads any more, which takes up to about a second: the kernel must not look at the video input for us while its
+    /// device closes.
+    pub fn stop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+
+    /// Lets the thread go on. Only for a test.
+    pub fn leave(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        self.thread = None;
     }
 
     #[cfg(test)]
     pub fn copy(&self) -> Self {
         Counters {
             shared: self.shared.clone(),
-            file: None,
+            ..Self::default()
         }
     }
 

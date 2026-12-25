@@ -54,6 +54,11 @@ pub struct Trial {
     pub node: EncoderNode,
     /// Open the counters of the kernel once and read them only after the start. Otherwise open them each time, from the start.
     pub hold_counters: bool,
+    /// Another process of the same test may have a video device open.
+    pub shared: bool,
+    /// End as commit 5e71264 did, which may have stopped a board: at once, with the capture device not last, and while the counters may
+    /// still be read.
+    pub hasty: bool,
 }
 
 impl Trial {
@@ -61,6 +66,8 @@ impl Trial {
     pub const NONE: Trial = Trial {
         node: EncoderNode::Keep,
         hold_counters: true,
+        shared: false,
+        hasty: false,
     };
 }
 
@@ -82,7 +89,9 @@ pub fn board(name: &str) -> Option<Receiver> {
 
 /// Brings up the video input. This needs root. Nobody else may use the video hardware.
 pub fn video(settings: Settings) -> io::Result<Video> {
-    if let Some(user) = counters::other_user() {
+    if !settings.trial.shared
+        && let Some(user) = counters::other_user()
+    {
         return Err(io::Error::other(format!(
             "the video hardware is in use by {user}"
         )));
@@ -93,4 +102,18 @@ pub fn video(settings: Settings) -> io::Result<Video> {
         settings,
         counters::Counters::open(settings.trial.hold_counters)?,
     )?)
+}
+
+/// Only for tests: an encoder for a capture that another process holds, with that one's memory pool.
+pub fn encoder(settings: Settings, pool: u32) -> io::Result<Video> {
+    let kernel = kernel::Hardware::new().map_err(io::Error::from)?;
+    let kernel = Box::new(kernel::Logged::new(kernel));
+    Ok(Video::only_encoder(kernel, settings, pool)?)
+}
+
+/// Only for tests: keeps the capture device open and does nothing with it.
+pub fn hold_capture_node() -> io::Result<impl Drop> {
+    let mut kernel = kernel::Logged::new(kernel::Hardware::new().map_err(io::Error::from)?);
+    kernel::Kernel::open(&mut kernel, kernel::Node::Vi).map_err(io::Error::from)?;
+    Ok(kernel)
 }

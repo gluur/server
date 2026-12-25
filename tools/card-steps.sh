@@ -2,18 +2,22 @@
 # One new thing at a time, to find out what stops a board. As root, in a folder on the SD card with `gluur` and `card-live.sh`.
 # Nothing else may use the video hardware. Usage: sh card-steps.sh <step>
 #
+#   1    attempts only, no video hardware (b1 to b7 do one group each: files, network, processes, kernel, devices, works, user)
+#   2    capture and encoder: stop, reset, destroy, create, ten times on one open encoder device; all rights stay
+#   3a   capture only, no encoder: 50 orderly ends          3b   the same with 50 times SIGKILL
+#   4a   3a while another process holds the capture device  4b   3b with that
+#   5    capture stays; SIGKILL to the process with the encoder, then a new encoder, three times
+#   6    LAST, it may hang the board on purpose: capture starts and ends at once, ten times, as 5e71264 most likely did
+#
 #   a    server with the simulated board: users, folders and filters, no video hardware
-#   b1   attempts: files          b2  network      b3  processes    b4  kernel functions
-#   b5   attempts: devices        b6  what must work                b7  the user alone (looks at rights, opens no device)
-#   c1   video as in the card tests 1 to 3: the encoder's device is closed with the encoder, all rights stay
-#   c2   c1, but the counters in /proc/cvitek/vi_dbg are opened once and read only after the start
-#   d1   c2, but the encoder's device is open from the start; one encoder only
-#   d2   d1, with a stop and a second encoder
-#   d3   d2, but the device stays open until the process ends, also while the memory pools go away (as in 5e71264)
 #   e1   crypto engine: a new file for each viewer (as in card test 3)
 #   e2   the same file for one viewer after another
 #   e3   ten files open, two viewers at once, a third in place of the first
 #   e4   e2 and e3 with all rights given up
+#   c1   video as in the card tests 1 to 3: the encoder's device is closed with the encoder, all rights stay
+#   c2   c1, but the counters in /proc/cvitek/vi_dbg are opened once and read only after the start
+#   d1   c2, but the encoder's device is open from the start; one encoder only          d2  with a second encoder
+#   d3   d2, but the device stays open until the process ends, also while the memory pools go away
 #   f1   d2 with the own user     f2  and the own folder            f3  and the filter: as the server does it
 #
 # Each step is in steps.txt, on the disk, before it is done, and in the kernel log in short. The output is also in result-<step>.txt.
@@ -36,8 +40,16 @@ mark() {
 attempts() { ./gluur test-roles --board "$board" --state "$state" --steps "$steps" --only "$1"; }
 video() { ./gluur test-video 5 --board "$board" --state "$state" --steps "$steps" --trial "$step"; }
 crypto() { ./gluur test-crypto "$1" --board "$board" --state "$state" --steps "$steps"; }
+capture() { ./gluur test-capture "$1" --board "$board" --state "$state" --steps "$steps"; }
 work() {
     case $step in
+    1) ./gluur test-roles --board "$board" --state "$state" --steps "$steps" ;;
+    3a) capture orderly ;;
+    3b) capture killed ;;
+    4a) capture held-orderly ;;
+    4b) capture held-killed ;;
+    5) capture encoder-killed ;;
+    6) capture hasty ;;
     a) STEPS=$steps BOARD=sim sh card-live.sh 10 30 ;;
     b1) attempts files ;;
     b2) attempts network ;;
@@ -46,7 +58,7 @@ work() {
     b5) attempts devices ;;
     b6) attempts works ;;
     b7) attempts user ;;
-    c1 | c2 | d1 | d2 | d3 | f1 | f2 | f3) video ;;
+    2 | c1 | c2 | d1 | d2 | d3 | f1 | f2 | f3) video ;;
     e1) crypto new ;;
     e2) crypto reuse ;;
     e3) crypto together ;;
@@ -54,9 +66,9 @@ work() {
     esac
 }
 case $step in
-a | b[1-7] | c[12] | d[123] | e[1-4] | f[123]) ;;
+[1256] | [34][ab] | a | b[1-7] | c[12] | d[123] | e[1-4] | f[123]) ;;
 *)
-    sed -n '2,/^here=/s/^# \{0,1\}//p' "$0"
+    sed -n '2,/^here=/s/^# \{0,1\}//p' "$here/${0##*/}"
     exit 2
     ;;
 esac

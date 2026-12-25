@@ -10,7 +10,8 @@ ARCH=${1:-x86_64}
 B=$M; [ $ARCH = riscv64 ] && B=$NK/machine/riscv64/root
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,tmp/test}
+mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,tmp/test,usr/share/fw_vcodec}
+head -c 253952 /dev/urandom > "$W/disk/usr/share/fw_vcodec/coda980.bin"
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
 cp out/$ARCH/gluur out/$ARCH/gluur-watch tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
 cat > "$W/disk/init" <<'INIT'
@@ -44,7 +45,7 @@ echo "== the setup code is always there"
 for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || echo "FAIL  no code $i"; done
 echo "== the steps, one by one"
 export BOARD=sim
-for s in a b1 b2 b3 b4 b5 b6 b7 c1 d1 f3; do sh card-steps.sh $s; done
+for s in a 1 2 3a 3b 4a 4b 5 6 c1 f3; do sh card-steps.sh $s; done
 sh card-steps.sh e1 | sed 's/^FAIL/no engine here:/'
 echo "== the reader of the output goes away"
 sh card-steps.sh c1 | head -n 2

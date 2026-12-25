@@ -8,21 +8,23 @@ use crate::sandbox::Layers;
 pub struct Plan {
     pub board: Trial,
     pub layers: Layers,
-    /// Stop the encoder and start it again.
-    pub again: bool,
+    /// How often to stop the encoder and start it again.
+    pub again: u32,
 }
 
-pub const NAMES: &str = "c1, c2, d1, d2, d3, f1, f2 or f3";
+pub const NAMES: &str = "2, c1, c2, d1, d2, d3, f1, f2 or f3";
 
 pub fn plan(name: &str) -> Option<Plan> {
     use EncoderNode::{Keep, KeepToExit, Reopen};
     let (node, hold_counters, layers, again) = match name {
         // As in the card tests 1 to 3.
-        "c1" => (Reopen, false, Layers::NONE, true),
-        "c2" => (Reopen, true, Layers::NONE, true),
-        "d1" => (Keep, true, Layers::NONE, false),
-        "d2" => (Keep, true, Layers::NONE, true),
-        "d3" => (KeepToExit, true, Layers::NONE, true),
+        "c1" => (Reopen, false, Layers::NONE, 1),
+        "c2" => (Reopen, true, Layers::NONE, 1),
+        "d1" => (Keep, true, Layers::NONE, 0),
+        "d2" => (Keep, true, Layers::NONE, 1),
+        // Only this, many times.
+        "2" => (Keep, true, Layers::NONE, 10),
+        "d3" => (KeepToExit, true, Layers::NONE, 1),
         "f1" => (
             Keep,
             true,
@@ -30,7 +32,7 @@ pub fn plan(name: &str) -> Option<Plan> {
                 user: true,
                 ..Layers::NONE
             },
-            true,
+            1,
         ),
         "f2" => (
             Keep,
@@ -39,16 +41,18 @@ pub fn plan(name: &str) -> Option<Plan> {
                 filter: false,
                 ..Layers::ALL
             },
-            true,
+            1,
         ),
         // Everything, as the server does it.
-        "f3" => (Keep, true, Layers::ALL, true),
+        "f3" => (Keep, true, Layers::ALL, 1),
         _ => return None,
     };
     Some(Plan {
         board: Trial {
             node,
             hold_counters,
+            shared: false,
+            hasty: false,
         },
         layers,
         again,

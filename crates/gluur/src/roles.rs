@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gluur_core::board::{InputSink, VideoSource};
 use gluur_core::handoff::{self, ToRole};
@@ -49,6 +49,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             web.run()
         }
         "video" => {
+            sandbox::ignore_signals()?;
             let mut source = video_source(options)?;
             sandbox::enter(&Place::new(Role::Video, options), layers)?;
             source.confined();
@@ -159,14 +160,19 @@ fn next<M: Message>(link: &mut Option<Link<M>>, role: &str) -> Option<M> {
     }
 }
 
+const RETRY: Duration = Duration::from_secs(2);
+
 fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let mut link: Option<Link<ToVideo>> = None;
     let (mut watched, mut complete) = (false, false);
     let mut told = None;
+    // After an error, wait before the next try, longer each time. Capture goes on: to start and stop it again and again is a risk.
+    let (mut next_try, mut pause_after_error) = (Instant::now(), RETRY);
     loop {
         let had_link = link.is_some();
         // While somebody watches, the wait is inside `next_picture`.
-        let pause = if watched {
+        let try_now = watched && Instant::now() >= next_try;
+        let pause = if try_now {
             Duration::ZERO
         } else {
             Duration::from_millis(500)
@@ -198,12 +204,22 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
             told = Some(signal);
             sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
         }
-        if watched
-            && sent.is_ok()
-            && let Some(p) = source.next_picture(complete, Duration::from_millis(100))?
-        {
-            complete = false;
-            sent = link::send(&mut l.socket, &FromVideo::Picture(p));
+        if watched && sent.is_ok() && Instant::now() >= next_try {
+            match source.next_picture(complete, Duration::from_millis(100)) {
+                Ok(Some(p)) => {
+                    complete = false;
+                    pause_after_error = RETRY;
+                    sent = link::send(&mut l.socket, &FromVideo::Picture(p));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("video: {e}; next try in {} s", pause_after_error.as_secs());
+                    source.pause();
+                    complete = true;
+                    next_try = Instant::now() + pause_after_error;
+                    pause_after_error = (2 * pause_after_error).min(16 * RETRY);
+                }
+            }
         }
         if sent.is_err() {
             link = None;

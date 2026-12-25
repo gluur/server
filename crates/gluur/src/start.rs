@@ -84,6 +84,9 @@ pub fn folders(options: &Options) -> io::Result<()> {
         eprintln!("start: not root, so all roles are the same user and see all files");
         return Ok(());
     }
+    if !sim {
+        encoder_firmware(&state.join("video"))?;
+    }
     let id = Role::Web.id();
     if std::fs::metadata(&web)?.uid() != id {
         // Only while the folder is not its own yet: what is in there is not from the web role, so it cannot trick us.
@@ -100,6 +103,32 @@ pub fn folders(options: &Options) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Makes the folder of the video role, with a copy of the encoder's firmware. The role can read it, and only root can change it.
+fn encoder_firmware(root: &Path) -> io::Result<()> {
+    use std::fs::{Permissions, set_permissions};
+    let file = root.join(sandbox::FIRMWARE.trim_start_matches('/'));
+    let folder = file.parent().unwrap_or(root);
+    std::fs::create_dir_all(folder)?;
+    for f in folder.ancestors().take_while(|f| f.starts_with(root)) {
+        set_permissions(f, Permissions::from_mode(0o755))?;
+    }
+    match std::fs::read(sandbox::FIRMWARE) {
+        Ok(new) => {
+            if std::fs::read(&file).ok().as_ref() != Some(&new) {
+                std::fs::write(&file, new)?;
+            }
+            set_permissions(&file, Permissions::from_mode(0o644))
+        }
+        Err(e) => {
+            eprintln!(
+                "start: the encoder will not work: {}: {e}",
+                sandbox::FIRMWARE
+            );
+            Ok(())
+        }
+    }
 }
 
 fn connect(web: &Running, other: &Running) -> io::Result<()> {

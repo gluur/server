@@ -145,6 +145,7 @@ fn attempt(what: &str, own: &Path, parent: usize, options: &Options) -> io::Resu
             call(libc::SYS_mmap, [0, 4096, libc::PROT_EXEC as usize, how])
         }
         // What must work.
+        "read the firmware of the encoder" => read(sandbox::FIRMWARE),
         "start a thread" => std::thread::spawn(|| vec![1u8; 1 << 20].len())
             .join()
             .map(|_| ())
@@ -173,6 +174,14 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
     let place = Place::new(role, options);
     let entered = sandbox::begin().and_then(|()| match layers {
         "user" => sandbox::become_user(role),
+        // The filter does not count for files that a driver opens.
+        "driver" => sandbox::enter(
+            &place,
+            Layers {
+                filter: false,
+                ..Layers::ALL
+            },
+        ),
         _ => sandbox::enter(
             &place,
             Layers {
@@ -198,6 +207,9 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
         Ok(()) => ExitCode::from(WORKED),
         Err(e) => {
             eprint!("{e}");
+            if role == Role::Video && e.raw_os_error() == Some(sandbox::REFUSED_ERROR) {
+                return ExitCode::from(REFUSED as u8);
+            }
             let not_there = [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound];
             if not_there.contains(&e.kind()) {
                 ExitCode::SUCCESS
@@ -227,6 +239,7 @@ fn ask(role: Role, layers: &str, what: &str, options: &Options) -> io::Result<Re
     let text = text.lines().last().unwrap_or("").to_owned();
     Ok(match out.status.code() {
         Some(0) => Result::Refused(text),
+        Some(REFUSED) if role == Role::Video => Result::Refused("by the filter".into()),
         Some(REFUSED) if text == format!("refused system call {:04}", expected(what)) => {
             Result::Refused("by the filter".into())
         }
@@ -288,6 +301,20 @@ pub fn test(options: &Options) -> io::Result<bool> {
                 Result::Worked => line(true, format!("{name} can still {what}")),
                 Result::Refused(why) | Result::Broken(why) => {
                     line(false, format!("{name} cannot {what}: {why}"));
+                }
+            }
+        }
+        if role == Role::Video
+            && root
+            && wanted("works")
+            && options.board != "sim"
+            && Path::new(sandbox::FIRMWARE).exists()
+        {
+            let what = "read the firmware of the encoder";
+            match ask(role, "driver", what, options)? {
+                Result::Worked => line(true, format!("a driver can {what} for {name}")),
+                Result::Refused(why) | Result::Broken(why) => {
+                    line(false, format!("a driver cannot {what} for {name}: {why}"));
                 }
             }
         }

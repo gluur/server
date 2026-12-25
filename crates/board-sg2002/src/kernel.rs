@@ -281,6 +281,12 @@ pub struct Logged<K> {
     pictures: u32,
 }
 
+impl<K> Drop for Logged<K> {
+    fn drop(&mut self) {
+        steps::note("close what is still open");
+    }
+}
+
 impl<K: Kernel> Logged<K> {
     pub fn new(kernel: K) -> Self {
         Logged {
