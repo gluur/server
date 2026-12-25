@@ -1,0 +1,276 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::*;
+use crate::board;
+
+/// Drivers that keep the few facts that matter and complain about a wrong order.
+#[derive(Default)]
+struct State {
+    calls: Vec<String>,
+    /// How often the pools were set up.
+    pools: u32,
+    config: Vec<u8>,
+    scaler: bool,
+    encoder: bool,
+    running: bool,
+    held: bool,
+    pins: bool,
+    /// Pictures that wait: kind of the unit and its size.
+    pictures: Vec<(u32, usize)>,
+    /// Fail this request.
+    broken: Option<&'static str>,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<State>>);
+
+const MEMORY: u64 = 0x8c00_0000;
+
+impl Kernel for Fake {
+    fn open(&mut self, _: Node) -> Done {
+        Ok(())
+    }
+    fn close(&mut self, _: Node) {}
+    fn call(&mut self, r: Request, parts: &mut [Part<'_>]) -> Done {
+        let mut s = self.0.borrow_mut();
+        assert_eq!(
+            parts.first().map_or(0, |p| p.bytes.len()),
+            r.size,
+            "{}",
+            r.name
+        );
+        for i in 1..parts.len() {
+            assert!(parts[i].at + 8 <= parts[i - 1].bytes.len());
+        }
+        let fail = |n| Err(Fail::Status(r.name, 0xc007_8000 | n));
+        s.calls.push(r.name.into());
+        if s.broken == Some(r.name) {
+            return fail(9);
+        }
+        match r {
+            POOLS => match get32(parts[0].bytes, 0) {
+                POOL_CONFIG if s.pools == 0 => s.config = parts[1].bytes.to_vec(),
+                POOL_READ_CONFIG => parts[1].bytes.copy_from_slice(&s.config),
+                POOL_INIT => s.pools += 1,
+                POOL_RELEASE_ALL => {
+                    assert!(!s.encoder && !s.scaler, "memory freed while in use");
+                    s.pools = s
+                        .pools
+                        .checked_sub(1)
+                        .expect("released more often than set up");
+                }
+                POOL_CREATE => {
+                    assert!(s.pools > 0);
+                    put32(parts[1].bytes, 44, 3);
+                    put64(parts[1].bytes, 48, MEMORY);
+                }
+                _ => {}
+            },
+            GROUP_CREATE if s.scaler => return fail(EXISTS),
+            GROUP_CREATE => s.scaler = true,
+            GROUP_DESTROY => s.scaler = false,
+            VI_SET if get32(parts[0].bytes, 4) == VI_CREATE_PIPE.0 => {
+                assert!(s.pins, "pins come first")
+            }
+            ENC_CREATE => s.encoder = true,
+            _ if r.node == Node::Encoder && !s.encoder => return fail(NO_OBJECT),
+            ENC_DESTROY => (s.encoder, s.running, s.held) = (false, false, false),
+            ENC_SET_RATE => assert!(!s.running, "too late for this"),
+            ENC_GET_RATE => {
+                put32(parts[0].bytes, 228, 51);
+                put32(parts[0].bytes, 236, 51);
+            }
+            ENC_START => s.running = true,
+            ENC_GET_PICTURE => {
+                assert!(s.running && !s.held, "the picture before was not released");
+                if s.pictures.is_empty() {
+                    return fail(NOTHING_YET);
+                }
+                let (kind, size) = s.pictures.remove(0);
+                s.held = true;
+                put32(parts[1].bytes, 8, 2);
+                for (i, (kind, size)) in [(7, size.min(10)), (kind, size)].into_iter().enumerate() {
+                    let b = &mut parts[2].bytes[i * PACK..];
+                    put64(b, 0, MEMORY);
+                    put32(b, 16, if size == 0 { 0 } else { size as u32 + 4 });
+                    put32(b, 40, if size == 0 { 0 } else { 4 });
+                    put32(b, 36, kind);
+                }
+            }
+            ENC_RELEASE_PICTURE => {
+                assert!(s.held);
+                s.held = false;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn copy(&mut self, address: u64, length: usize, to: &mut Vec<u8>) -> Done {
+        assert_eq!(address, MEMORY + 4);
+        assert!(self.0.borrow().held, "read after the release");
+        to.resize(to.len() + length, 7);
+        Ok(())
+    }
+    fn fill(&mut self, address: u64, length: usize, byte: u8) -> Done {
+        let at = address - MEMORY;
+        assert!(
+            [3_110_400, 3_133_440 + 3_110_400].contains(&at) && length == 23_040 && byte == 0x80
+        );
+        Ok(())
+    }
+    fn set_pins(&mut self) -> Done {
+        assert!(
+            self.0.borrow().calls.iter().any(|c| c == MIPI[4].name),
+            "receiver first"
+        );
+        self.0.borrow_mut().pins = true;
+        Ok(())
+    }
+    fn has_pools(&self) -> Option<bool> {
+        Some(self.0.borrow().pools > 0)
+    }
+}
+
+const WAIT: Duration = Duration::from_millis(20);
+
+fn start(fake: &Fake) -> (Result<Video, Fail>, Counters) {
+    let counters = Counters::default();
+    let settings = Settings {
+        receiver: board("nanokvm-pcie").unwrap(),
+        fps: 30,
+        kbps: 3000,
+        group: 60,
+    };
+    (
+        Video::new(Box::new(fake.clone()), settings, counters.clone()),
+        counters,
+    )
+}
+
+fn is_clean(fake: &Fake) -> bool {
+    let s = fake.0.borrow();
+    s.pools == 0 && !s.scaler && !s.encoder
+}
+
+#[test]
+fn pictures_come_and_everything_is_taken_down() {
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    assert_eq!(v.signal(), Signal::None);
+    counters.set(60);
+    assert_eq!(
+        v.signal(),
+        Signal::Active {
+            width: 1920,
+            height: 1080,
+            fps: 30
+        }
+    );
+
+    fake.0.borrow_mut().pictures = vec![(1, 50), (5, 1000), (1, 60)];
+    // The one that depends on an earlier picture is left out.
+    let p = v.next_picture(true, WAIT).unwrap().unwrap();
+    assert_eq!((p.complete, p.data.len()), (true, 1010));
+    let p = v.next_picture(false, WAIT).unwrap().unwrap();
+    assert_eq!((p.complete, p.data.len()), (false, 70));
+    assert!(v.next_picture(false, WAIT).unwrap().is_none());
+
+    v.pause();
+    assert!(!fake.0.borrow().encoder);
+    fake.0.borrow_mut().pictures = vec![(5, 5)];
+    assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
+    drop(v);
+    assert!(is_clean(&fake));
+}
+
+#[test]
+fn a_complete_picture_is_waited_for() {
+    let fake = Fake::default();
+    let mut v = start(&fake).0.unwrap();
+    fake.0.borrow_mut().pictures = vec![(5, 5), (1, 5), (1, 5)];
+    assert!(v.next_picture(true, WAIT).unwrap().is_some());
+    assert!(v.next_picture(true, WAIT).unwrap().is_none());
+    // Still wanted, also without asking again.
+    fake.0.borrow_mut().pictures = vec![(1, 5), (5, 5)];
+    assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
+}
+
+#[test]
+fn a_new_picture_rate_sets_up_the_encoder_again() {
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    fake.0.borrow_mut().pictures = vec![(5, 5), (5, 5), (1, 5)];
+    v.next_picture(true, WAIT).unwrap().unwrap();
+    counters.set(30);
+    v.next_picture(false, WAIT).unwrap().unwrap();
+    v.next_picture(false, WAIT).unwrap().unwrap();
+    let created = fake
+        .0
+        .borrow()
+        .calls
+        .iter()
+        .filter(|c| *c == ENC_CREATE.name)
+        .count();
+    assert_eq!(created, 2);
+}
+
+#[test]
+fn leftovers_of_a_killed_process_are_removed() {
+    let fake = Fake::default();
+    let mut v = start(&fake).0.unwrap();
+    let _ = v.next_picture(true, WAIT);
+    std::mem::forget(v);
+    let mut v = start(&fake).0.unwrap();
+    assert_eq!(fake.0.borrow().pools, 1);
+    fake.0.borrow_mut().pictures = vec![(5, 5)];
+    assert!(v.next_picture(true, WAIT).unwrap().is_some());
+    drop(v);
+    assert!(is_clean(&fake));
+}
+
+#[test]
+fn a_failure_at_any_step_leaves_nothing_behind() {
+    let fake = Fake::default();
+    let mut v = start(&fake).0.unwrap();
+    let _ = v.next_picture(true, WAIT);
+    let mut steps = fake.0.borrow().calls.clone();
+    drop(v);
+    steps.sort();
+    steps.dedup();
+    // Requests that taking down needs too, and those whose failure is no error.
+    steps.retain(|s| {
+        ![POOLS.name, SYS_BIND.name, VI_SET.name, ENC_GET_PICTURE.name].contains(&s.as_str())
+    });
+    assert!(steps.len() > 15);
+    for step in steps {
+        let fake = Fake::default();
+        fake.0.borrow_mut().broken = Some(step.clone().leak());
+        let failed = match start(&fake).0 {
+            Ok(mut v) => v.next_picture(true, WAIT).is_err(),
+            Err(_) => true,
+        };
+        assert!(failed, "{step} was ignored");
+        assert!(is_clean(&fake), "{step} left something behind");
+    }
+}
+
+#[test]
+fn an_empty_picture_and_a_lost_encoder_are_recovered() {
+    let fake = Fake::default();
+    let mut v = start(&fake).0.unwrap();
+    fake.0.borrow_mut().pictures = vec![(5, 5), (1, 0), (1, 5), (5, 6)];
+    v.next_picture(true, WAIT).unwrap().unwrap();
+    // The picture after the empty one depends on it.
+    let p = v.next_picture(false, WAIT).unwrap().unwrap();
+    assert_eq!((p.complete, p.data.len()), (true, 12));
+    {
+        let mut s = fake.0.borrow_mut();
+        (s.encoder, s.running) = (false, false);
+    }
+    assert!(v.next_picture(false, WAIT).unwrap().is_none());
+    fake.0.borrow_mut().pictures = vec![(1, 5), (5, 5)];
+    assert!(v.next_picture(false, WAIT).unwrap().unwrap().complete);
+}

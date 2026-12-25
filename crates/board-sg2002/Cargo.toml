@@ -1,0 +1,16 @@
+[package]
+name = "board-sg2002"
+description = "Boards with the SG2002 chip for the Gluur server: video capture and H.264"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause AND MIT"
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+libc = "0.2"
+rustix = { workspace = true, features = ["mm"] }
+
+[lints]
+workspace = true

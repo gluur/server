@@ -226,6 +226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-sg2002"
+version = "0.1.0"
+dependencies = [
+ "gluur-core",
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "board-sim"
 version = "0.1.0"
 dependencies = [
@@ -779,6 +788,7 @@ dependencies = [
 name = "gluur"
 version = "0.1.0"
 dependencies = [
+ "board-sg2002",
  "board-sim",
  "futures-util",
  "gluur-core",

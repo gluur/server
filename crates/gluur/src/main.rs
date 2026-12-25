@@ -3,6 +3,7 @@
 mod roles;
 mod sandbox;
 mod start;
+mod test_video;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -11,11 +12,16 @@ use std::process::ExitCode;
 const HELP: &str = "\
 Gluur: see and control a computer from a browser.
 
-Usage: gluur run --board sim --state <folder> [--listen <address:port>]
+Usage: gluur run --board <name> --state <folder> [options]
+       gluur test-video <seconds> --board <name> --state <folder> [options]
 
-  --board   the hardware; `sim` is a simulated device that runs on any Linux PC
+  --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443
+  --fps     pictures per second, at most; normally 30
+  --kbps    size of the video; normally 3000
+
+`test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
 
 /// What the command line asks for.
@@ -24,11 +30,14 @@ pub struct Options {
     pub board: String,
     pub state: PathBuf,
     pub listen: SocketAddr,
+    pub fps: u32,
+    pub kbps: u32,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
+    let (mut fps, mut kbps) = (30, 3000);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -40,18 +49,27 @@ fn options(args: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| format!("{value} is not an address with a port"))?
             }
+            "--fps" => fps = number(name, value, 1, 60)?,
+            "--kbps" => kbps = number(name, value, 100, 50_000)?,
             _ => return Err(format!("unknown option {name}")),
         }
     }
     let board = board.ok_or("--board is missing")?;
-    if board != "sim" {
-        return Err(format!("unknown board {board}; known: sim"));
+    if board != "sim" && board_sg2002::board(&board).is_none() {
+        return Err(format!("unknown board {board}"));
     }
     Ok(Options {
         board,
         state: state.ok_or("--state is missing")?,
         listen,
+        fps,
+        kbps,
     })
+}
+
+fn number(name: &str, value: &str, least: u32, most: u32) -> Result<u32, String> {
+    let n = value.parse().ok().filter(|n| (least..=most).contains(n));
+    n.ok_or_else(|| format!("{name} must be a number from {least} to {most}"))
 }
 
 fn main() -> ExitCode {
@@ -60,6 +78,13 @@ fn main() -> ExitCode {
         Some("run") => options(&args[1..]).map(|o| start::run(&o)),
         // Used by `run` for the processes it starts.
         Some("role") if args.len() > 1 => options(&args[2..]).map(|o| roles::run(&args[1], &o)),
+        Some("test-video") if args.len() > 1 => {
+            let seconds = number("the time", &args[1], 1, 600);
+            match seconds.and_then(|s| Ok(test_video::run(&options(&args[2..])?, s.into()))) {
+                Ok(Ok(false)) => return ExitCode::FAILURE,
+                r => r.map(|r| r.map(|_| ())),
+            }
+        }
         Some("--version") => {
             println!("gluur {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -103,6 +128,8 @@ mod tests {
             "--board x --state y",
             "--board sim --state",
             "--board sim --state x --listen 1",
+            "--board sim --state x --fps 0",
+            "--board sim --state x --kbps x",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

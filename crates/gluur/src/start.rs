@@ -17,6 +17,22 @@ const WEB: usize = 0;
 /// Wait this long before a role is started again.
 const PAUSE: Duration = Duration::from_secs(1);
 
+/// Starts a role. It ends when the returned socket closes.
+pub fn spawn(name: &str, options: &Options) -> io::Result<(Child, OwnedFd)> {
+    let (ours, theirs) = handoff::pair()?;
+    let child = Command::new(std::env::current_exe()?)
+        .args(["role", name, "--board", &options.board])
+        .args(["--listen", &options.listen.to_string()])
+        .args(["--fps", &options.fps.to_string()])
+        .args(["--kbps", &options.kbps.to_string()])
+        .arg("--state")
+        .arg(&options.state)
+        .env_clear()
+        .stdin(Stdio::from(theirs))
+        .spawn()?;
+    Ok((child, ours))
+}
+
 struct Role {
     name: &'static str,
     running: Option<(Child, OwnedFd)>,
@@ -26,22 +42,7 @@ struct Role {
 
 impl Role {
     fn spawn(&mut self, options: &Options) -> io::Result<()> {
-        let (ours, theirs) = handoff::pair()?;
-        let child = Command::new(std::env::current_exe()?)
-            .args([
-                "role",
-                self.name,
-                "--board",
-                &options.board,
-                "--listen",
-                &options.listen.to_string(),
-            ])
-            .arg("--state")
-            .arg(&options.state)
-            .env_clear()
-            .stdin(Stdio::from(theirs))
-            .spawn()?;
-        self.running = Some((child, ours));
+        self.running = Some(spawn(self.name, options)?);
         Ok(())
     }
 

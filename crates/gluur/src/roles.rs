@@ -3,7 +3,6 @@
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::Duration;
 
 use gluur_core::board::{InputSink, VideoSource};
@@ -24,9 +23,38 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             state: options.state.join("web"),
             control,
         }),
-        "video" => video(&control, &mut board_sim::video(&options.state.join("sim"))?),
-        "input" => input(&control, &options.state.join("sim")),
+        "video" => video(&control, &mut *video_source(options)?),
+        "input" => input(&control, &mut *input_sink(options)?),
         _ => Err(io::Error::other("unknown role")),
+    }
+}
+
+fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
+    let Some(receiver) = board_sg2002::board(&options.board) else {
+        return Ok(Box::new(board_sim::video(&options.state.join("sim"))?));
+    };
+    Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
+        receiver,
+        fps: options.fps,
+        kbps: options.kbps,
+        // Every two seconds, so that a stream recovers even if nobody asks.
+        group: 2 * options.fps,
+    })?))
+}
+
+fn input_sink(options: &Options) -> io::Result<Box<dyn InputSink>> {
+    if options.board == "sim" {
+        return Ok(Box::new(board_sim::input(&options.state.join("sim"))?));
+    }
+    eprintln!("input: this board has no keyboard and mouse yet");
+    Ok(Box::new(Nothing))
+}
+
+struct Nothing;
+
+impl InputSink for Nothing {
+    fn send(&mut self, _: &ToInput) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -141,8 +169,7 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     }
 }
 
-fn input(control: &OwnedFd, state: &Path) -> io::Result<()> {
-    let mut sink = board_sim::input(state)?;
+fn input(control: &OwnedFd, sink: &mut dyn InputSink) -> io::Result<()> {
     let mut link: Option<Link<ToInput>> = None;
     loop {
         let had_link = link.is_some();
