@@ -1,4 +1,6 @@
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::unix::fs::FileExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
@@ -14,6 +16,20 @@ use crate::mit::h264::H264Encoder;
 use crate::screen::{HEIGHT, Screen, WIDTH};
 
 const FPS: u16 = 30;
+/// Bytes that each picture gets on top when the screen is busy: together about 2.5 Mbit/s.
+const BUSY: usize = 10_000;
+
+/// Puts data that means nothing in front of the picture itself. H.264, 7.3.2.3 and D.1.6: "user data unregistered".
+fn pad(data: &mut Vec<u8>) {
+    let starts = data.windows(4).rposition(|w| w == [0, 0, 0, 1]);
+    let mut extra = vec![0, 0, 0, 1, 6, 5];
+    extra.extend(std::iter::repeat_n(0xff, BUSY / 255));
+    extra.push(0);
+    extra.extend(std::iter::repeat_n(0x55, BUSY / 255 * 255));
+    extra.push(0x80);
+    let at = starts.unwrap_or(0);
+    data.splice(at..at, extra);
+}
 
 /// Draws and encodes the simulated screen.
 pub struct SimVideo {
@@ -26,10 +42,12 @@ pub struct SimVideo {
     /// Pictures from one complete picture to the next, and since the last one.
     every: u32,
     since: u32,
+    /// A file that a test can write, see `screen_file`. The role may not open it later.
+    kind: File,
 }
 
 impl SimVideo {
-    pub(crate) fn new(socket: &Path, every: u32) -> io::Result<Self> {
+    pub(crate) fn new(socket: &Path, kind: &Path, every: u32) -> io::Result<Self> {
         match std::fs::remove_file(socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -38,6 +56,11 @@ impl SimVideo {
         input.set_nonblocking(true)?;
         // The input role may be another user.
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
+        let kind = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(kind)?;
         Ok(SimVideo {
             start: Instant::now(),
             tick: 0,
@@ -46,6 +69,7 @@ impl SimVideo {
             input,
             every,
             since: 0,
+            kind,
         })
     }
 }
@@ -72,6 +96,12 @@ impl VideoSource for SimVideo {
         }
         std::thread::sleep(wait);
 
+        let mut kind = [0; 5];
+        let length = self.kind.read_at(&mut kind, 0)?;
+        let kind = &kind[..length];
+        if kind == b"stuck" {
+            return Ok(None);
+        }
         let mut buf = [0; 32];
         while let Ok(n) = self.input.recv(&mut buf) {
             if let Ok(event) = ToInput::read(&mut Fields(&buf[..n])) {
@@ -81,9 +111,12 @@ impl VideoSource for SimVideo {
         let time = self.start.elapsed();
         self.since += 1;
         let complete = complete || self.since >= self.every;
-        let (data, complete) = self.encoder.encode(self.screen.draw(time), complete);
+        let (mut data, complete) = self.encoder.encode(self.screen.draw(time), complete);
         if complete {
             self.since = 0;
+        }
+        if kind == b"busy" {
+            pad(&mut data);
         }
         Ok(Some(Picture {
             complete,

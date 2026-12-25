@@ -58,6 +58,9 @@ impl Role {
                 .map_err(|e| io::Error::other(e.to_string()))?
             {
                 Some(FromVideo::Picture(p)) => return Ok(Some(p)),
+                Some(FromVideo::Only { width, height }) => {
+                    say!("info  only for a screen of {width}x{height}");
+                }
                 Some(FromVideo::Signal(s)) => {
                     say!("info  signal: {s:?}");
                     self.signal = s;

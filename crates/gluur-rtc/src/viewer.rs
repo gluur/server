@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::crypto::{self, Open};
+use crate::flow::Flow;
 use gluur_core::board::{OpenPacketCrypto, PACKETS, PacketCrypto, PacketKeys, PlainPacket};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
@@ -19,6 +20,8 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 const QUEUE: Duration = Duration::from_millis(500);
 /// A browser that did not connect by then will not connect at all.
 const CONNECT: Duration = Duration::from_secs(20);
+/// How often to look for a new report of the browser, which sends about one per second.
+const REPORTS: Duration = Duration::from_millis(100);
 
 /// The offer cannot be used.
 #[derive(Debug)]
@@ -70,6 +73,11 @@ pub struct Protected {
     pub software: u64,
 }
 
+/// The messages that agree on the keys. RFC 7983, 7.
+fn is_dtls(data: &[u8]) -> bool {
+    matches!(data.first(), Some(20..=63))
+}
+
 /// One WebRTC connection that sends the screen.
 pub struct Viewer {
     rtc: Rtc,
@@ -86,6 +94,12 @@ pub struct Viewer {
     queue: VecDeque<Packet>,
     /// Packets that were thrown away because they waited too long.
     dropped: u64,
+    flow: Flow,
+    /// When the first message to agree on keys went out, until its answer comes.
+    first_message: Option<Instant>,
+    round_trip: Option<Duration>,
+    /// Pictures that were not sent because the network is too slow.
+    skipped: u64,
     protection: Protection,
     protected: Protected,
 }
@@ -107,7 +121,7 @@ impl Viewer {
             .clear_codecs()
             .enable_h264(true)
             .set_extension(5, Extension::PlayoutDelay)
-            .set_stats_interval(None)
+            .set_stats_interval(Some(REPORTS))
             .set_crypto_provider(Arc::new(crypto::deferred_provider()))
             .build(now);
         rtc.add_local_candidate(Candidate::host(local, "udp").map_err(error)?);
@@ -128,6 +142,10 @@ impl Viewer {
             next: now,
             queue: VecDeque::new(),
             dropped: 0,
+            flow: Flow::new(now),
+            first_message: None,
+            round_trip: None,
+            skipped: 0,
             protection: Protection::New(chip),
             protected: Protected::default(),
         };
@@ -143,6 +161,11 @@ impl Viewer {
 
     /// Handles a packet for which [`Viewer::accepts`] was true.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        if let (Some(t), None, true) = (self.first_message, self.round_trip, is_dtls(data)) {
+            let time = now.saturating_duration_since(t);
+            self.round_trip = Some(time);
+            self.flow.round_trip(time);
+        }
         if let Ok(r) = Receive::new(Protocol::Udp, from, self.local, data) {
             self.input(Input::Receive(now, r), now);
         }
@@ -170,8 +193,12 @@ impl Viewer {
             self.queue.clear();
             self.need_complete = true;
         }
-        if self.need_complete && !complete {
-            self.asked = true;
+        let takes = self.flow.takes(complete, data.len(), now);
+        if !takes || (self.need_complete && !complete) {
+            self.need_complete = true;
+            self.skipped += u64::from(self.flow.is_limited());
+            // A complete picture is larger, so ask for it only when there is room.
+            self.asked = self.flow.is_empty(now);
             return;
         }
         let Some((mid, pt)) = self.video else { return };
@@ -282,6 +309,15 @@ impl Viewer {
         self.dropped
     }
 
+    pub fn skipped(&self) -> u64 {
+        self.skipped
+    }
+
+    /// Whether the network of this viewer is too slow for all pictures.
+    pub fn is_slow(&self) -> bool {
+        self.flow.is_limited()
+    }
+
     fn input(&mut self, input: Input<'_>, now: Instant) {
         if self.rtc.handle_input(input).is_err() {
             self.gone = true;
@@ -304,6 +340,12 @@ impl Viewer {
                         self.next = now + QUEUE;
                         return;
                     };
+                    if is_dtls(&data) {
+                        self.first_message.get_or_insert(now);
+                    }
+                    if let Some(number) = self.video_number(&data) {
+                        self.flow.packet(number, data.len(), now);
+                    }
                     self.queue.push_back(Packet {
                         queued: now,
                         to: t.destination,
@@ -311,7 +353,7 @@ impl Viewer {
                         open,
                     });
                 }
-                Ok(Output::Event(e)) => self.event(&e),
+                Ok(Output::Event(e)) => self.event(&e, now),
                 Err(_) => {
                     self.gone = true;
                     self.next = now + QUEUE;
@@ -321,7 +363,21 @@ impl Viewer {
         }
     }
 
-    fn event(&mut self, event: &Event) {
+    /// Whether this is a packet with video, and its number if it is sent for the first time. The header is readable in any case.
+    #[allow(clippy::option_option)]
+    fn video_number(&self, data: &[u8]) -> Option<Option<u16>> {
+        let (_, pt) = self.video?;
+        let [first, kind, a, b, ..] = *data else {
+            return None;
+        };
+        // The types 64 to 95 are messages about the video.
+        if first >> 6 != 2 || (64..96).contains(&(kind & 0x7f)) {
+            return None;
+        }
+        Some((kind & 0x7f == *pt).then(|| u16::from_be_bytes([a, b])))
+    }
+
+    fn event(&mut self, event: &Event, now: Instant) {
         match event {
             Event::Connected => {
                 self.connected = true;
@@ -330,7 +386,14 @@ impl Viewer {
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => {
                 self.gone = true;
             }
-            Event::KeyframeRequest(_) => self.asked = true,
+            // On a slow network the browser gets one anyway when there is room.
+            Event::KeyframeRequest(_) => self.asked |= !self.need_complete,
+            Event::MediaEgressStats(s) => {
+                if let Some(r) = &s.remote {
+                    let number = *r.maximum_sequence_number as u16;
+                    self.flow.report(number, r.packets_lost, now);
+                }
+            }
             Event::MediaAdded(m) if self.video.is_none() => {
                 // Packetization mode 1 allows pictures larger than one packet.
                 let pt = self.rtc.writer(m.mid).and_then(|w| {

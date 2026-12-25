@@ -4,6 +4,7 @@
 //! test, and leaves room to send packets in groups and to let a crypto engine protect them.
 
 pub mod crypto;
+mod flow;
 mod viewer;
 
 pub use viewer::{Error, Protected, Viewer};

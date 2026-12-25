@@ -17,6 +17,7 @@ use crate::kernel::{
 use crate::layout::*;
 use crate::{EncoderNode, Settings, Size};
 
+/// Fixed for now: other sizes have not worked yet, and we do not guess the size of the computer.
 const SIZE: Size = Size {
     width: 1920,
     height: 1080,
@@ -549,6 +550,10 @@ impl VideoSource for Video {
                 fps: fps.min(self.settings.fps) as u16,
             },
         }
+    }
+
+    fn only_size(&self) -> Option<(u16, u16)> {
+        Some((SIZE.width as u16, SIZE.height as u16))
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {

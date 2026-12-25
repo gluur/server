@@ -75,6 +75,11 @@ impl std::fmt::Debug for Picture {
 /// From the video role to the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromVideo {
+    /// The board can only show a computer that uses this screen size.
+    Only {
+        width: u16,
+        height: u16,
+    },
     Signal(Signal),
     Picture(Picture),
 }
@@ -91,6 +96,11 @@ impl Message for FromVideo {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
             }
+            FromVideo::Only { width, height } => {
+                out.push(4);
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+            }
             FromVideo::Picture(p) => {
                 out.reserve(p.data.len() + 10);
                 out.extend_from_slice(&[3, u8::from(p.complete)]);
@@ -104,10 +114,8 @@ impl Message for FromVideo {
         Ok(match f.u8()? {
             1 => FromVideo::Signal(Signal::None),
             2 => {
-                let (width, height, fps) = (f.u16()?, f.u16()?, f.u16()?);
-                if !(16..=MAX_SIDE).contains(&width) || !(16..=MAX_SIDE).contains(&height) {
-                    return Err(Bad::Value("picture size"));
-                }
+                let (width, height) = size(f)?;
+                let fps = f.u16()?;
                 if !(1..=MAX_FPS).contains(&fps) {
                     return Err(Bad::Value("picture rate"));
                 }
@@ -126,8 +134,22 @@ impl Message for FromVideo {
                     data: data.to_vec(),
                 })
             }
+            4 => {
+                let (width, height) = size(f)?;
+                FromVideo::Only { width, height }
+            }
             k => return Err(Bad::Kind(k)),
         })
+    }
+}
+
+fn size(f: &mut Fields<'_>) -> Result<(u16, u16), Bad> {
+    let (width, height) = (f.u16()?, f.u16()?);
+    let fits = |side| (16..=MAX_SIDE).contains(&side);
+    if fits(width) && fits(height) {
+        Ok((width, height))
+    } else {
+        Err(Bad::Value("picture size"))
     }
 }
 
@@ -147,6 +169,10 @@ mod tests {
     #[test]
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
+        round(FromVideo::Only {
+            width: 1920,
+            height: 1080,
+        });
         round(FromVideo::Signal(Signal::Active {
             width: 1920,
             height: 1080,

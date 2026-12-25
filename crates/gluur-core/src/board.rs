@@ -13,6 +13,11 @@ pub trait VideoSource {
 
     fn signal(&mut self) -> Signal;
 
+    /// The only screen size, width and height, that this board can capture, if there is only one.
+    fn only_size(&self) -> Option<(u16, u16)> {
+        None
+    }
+
     /// The next picture. Waits at most about `timeout` and returns `None` if there was no new one.
     /// With `complete` the picture must not depend on earlier ones.
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>>;

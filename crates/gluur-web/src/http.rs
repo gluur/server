@@ -354,6 +354,9 @@ async fn live_connection(
         .on_upgrade(move |socket| live::run(app, who, ends.local, socket))
 }
 
+/// Bytes of one connection that the kernel takes before the network has room for them.
+const UNSENT: u32 = 32 * 1024;
+
 /// Accepts connections for ever.
 pub async fn serve(listener: TcpListener, tls: TlsAcceptor, router: Router) -> io::Result<()> {
     let places = Arc::new(Semaphore::new(CONNECTIONS));
@@ -384,6 +387,8 @@ async fn connection(socket: TcpStream, remote: SocketAddr, tls: TlsAcceptor, rou
         return;
     };
     let _ = socket.set_nodelay(true);
+    // Data for a slow page waits with us, where old pictures can still be thrown away, and not in the kernel.
+    let _ = socket2::SockRef::from(&socket).set_tcp_notsent_lowat(UNSENT);
     let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else {
         return;
     };

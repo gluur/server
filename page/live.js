@@ -5,7 +5,7 @@
 /** Give WebRTC this long to show a picture. */
 const PATIENCE = 6000;
 
-/** @typedef {"connecting" | "live" | "no-signal" | "lost" | "full" | "login" | "unsupported"} State */
+/** @typedef {"connecting" | "live" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
 
 export class Live {
   /**
@@ -19,7 +19,8 @@ export class Live {
     this.onstate = onstate;
     /** @type {State} */
     this.state = "connecting";
-    this.signal = { width: 0, height: 0, fps: 0 };
+    /** @type {{ width: number, height: number, fps: number, only: [number, number] | null, missing: boolean }} */
+    this.signal = { width: 0, height: 0, fps: 0, only: null, missing: false };
     /** @type {"" | "webrtc" | "direct"} */
     this.way = "";
     this.tries = 0;
@@ -103,6 +104,7 @@ export class Live {
 
   show() {
     if (!this.signal.width) this.set("no-signal");
+    else if (this.signal.missing) this.set("no-picture");
     else if (this.shown) this.set("live");
     else this.set("connecting");
   }
@@ -163,7 +165,8 @@ export class Live {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (this.shown || this.stopped) return;
-      if (this.signal.width) then();
+      // When the device has no pictures, another way does not help.
+      if (this.signal.width && !this.signal.missing) then();
       else this.wait(then);
     }, PATIENCE);
   }

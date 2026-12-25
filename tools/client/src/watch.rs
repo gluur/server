@@ -1,6 +1,7 @@
 //! Watching the video, over WebRTC or directly, and what can be seen from the outside while doing so.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,8 +30,10 @@ pub fn parts(data: &[u8]) -> Vec<u8> {
 
 /// The next message of this kind from the server.
 pub async fn text(page: &mut Page, kind: &str) -> Value {
+    // Pictures may come all the time, so a limit for each message is not enough.
+    let end = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let m = tokio::time::timeout(Duration::from_secs(10), page.next())
+        let m = tokio::time::timeout_at(end, page.next())
             .await
             .unwrap()
             .unwrap()
@@ -130,6 +133,11 @@ impl Numbers {
 
 /// Watches over WebRTC like a browser. It ends after `enough` pictures or after `limit`.
 pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
+    watch_slowly(page, enough, limit, f64::INFINITY).await
+}
+
+/// The same behind a network that takes only so many bytes per second and lets everything else wait.
+pub async fn watch_slowly(page: &mut Page, enough: usize, limit: Duration, rate: f64) -> Pictures {
     let server = page.get_ref().get_ref().0.peer_addr().unwrap();
     let probe = std::net::UdpSocket::bind(if server.is_ipv4() {
         "0.0.0.0:0"
@@ -159,6 +167,8 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
     let mut got = Pictures::default();
     let mut streams: HashMap<[u8; 4], Numbers> = HashMap::new();
     let mut buf = vec![0; 2000];
+    let mut on_the_way: VecDeque<(Instant, SocketAddr, Vec<u8>)> = VecDeque::new();
+    let mut free = Instant::now();
     while got.at.len() < enough && start.elapsed() < limit {
         let next = loop {
             match rtc.poll_output().unwrap() {
@@ -173,7 +183,16 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
                 Output::Event(_) => {}
             }
         };
+        let arrives = on_the_way.front().map(|p| p.0);
+        if arrives.is_some_and(|t| t <= Instant::now())
+            && let Some((_, from, data)) = on_the_way.pop_front()
+        {
+            let r = Receive::new(Protocol::Udp, from, me, &data[..]).unwrap();
+            rtc.handle_input(Input::Receive(Instant::now(), r)).unwrap();
+            continue;
+        }
         let wait = next
+            .min(arrives.unwrap_or(next))
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(50));
         match tokio::time::timeout(wait, udp.recv_from(&mut buf)).await {
@@ -186,8 +205,8 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
                     let number = u16::from_be_bytes([data[2], data[3]]);
                     streams.entry(stream).or_default().add(number);
                 }
-                let r = Receive::new(Protocol::Udp, from, me, data).unwrap();
-                rtc.handle_input(Input::Receive(Instant::now(), r)).unwrap();
+                free = free.max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate);
+                on_the_way.push_back((free, from, data.to_vec()));
             }
             Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).unwrap(),
         }
@@ -201,13 +220,24 @@ pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures 
 
 /// Asks for the pictures without WebRTC. It ends after `enough` pictures or after `limit`.
 pub async fn direct(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
+    direct_slowly(page, enough, limit, f64::INFINITY).await
+}
+
+/// The same, but takes only so many bytes per second.
+pub async fn direct_slowly(page: &mut Page, enough: usize, limit: Duration, rate: f64) -> Pictures {
+    if rate.is_finite() {
+        let tcp = page.get_ref().get_ref().0;
+        socket2::SockRef::from(tcp)
+            .set_recv_buffer_size(16 * 1024)
+            .unwrap();
+    }
     let start = Instant::now();
     page.send(Message::text(r#"{"type":"direct"}"#))
         .await
         .unwrap();
     let mut got = Pictures::default();
     let mut last = 0;
-    while got.at.len() < enough {
+    while got.at.len() < enough && start.elapsed() < limit {
         let left = limit.saturating_sub(start.elapsed());
         let Ok(m) = tokio::time::timeout(left, page.next()).await else {
             break;
@@ -222,6 +252,7 @@ pub async fn direct(page: &mut Page, enough: usize, limit: Duration) -> Pictures
             let time = u64::from_le_bytes(b[1..9].try_into().unwrap());
             assert!(time > last, "time must move on");
             last = time;
+            tokio::time::sleep(Duration::from_secs_f64(b.len() as f64 / rate)).await;
             got.add(start.elapsed(), time as f64 / 1e6, &b[9..]);
         }
     }

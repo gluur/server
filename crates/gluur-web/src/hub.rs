@@ -23,20 +23,45 @@ use crate::send;
 
 /// Pages that can be open at the same time.
 pub const PAGES_MAX: usize = 8;
-/// Pictures that may wait for a page without WebRTC: about half a second.
-pub const PICTURES_WAITING: usize = 15;
+/// Pictures that may wait for a page without WebRTC: about a second, or half of that. See also `live::LATE`.
+pub const PICTURES_WAITING: usize = 30;
 /// A page repeats held keys every second. When that stops, for example because its network is gone, let go of them:
 /// otherwise the attached computer would see a key that is held forever.
 const HOLD: Duration = Duration::from_secs(3);
 /// Do not ask the video role for complete pictures more often than this.
 const REQUEST: Duration = Duration::from_millis(250);
+/// All viewers get a complete picture when one asks for it, and it is large. So one that asks again and again, because its network is
+/// slow, has to wait until the last one is this old.
+const AGAIN: Duration = Duration::from_secs(2);
+/// A page that did not ask for so long has a good reason and does not wait.
+const FORGET: Duration = Duration::from_secs(10);
+/// Somebody watches and there is a signal, but no picture for so long: tell the pages.
+const MISSING: Duration = Duration::from_secs(3);
 
 pub type PageId = u64;
+
+/// What the pages show about the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub signal: Signal,
+    /// The only size that the board can capture.
+    pub only: Option<(u16, u16)>,
+    /// There is a signal, but no picture comes.
+    pub missing: bool,
+}
+
+/// A picture for a page without WebRTC.
+pub struct Direct {
+    pub complete: bool,
+    pub made: Instant,
+    /// As the page gets it.
+    pub message: Bytes,
+}
 
 pub enum ToHub {
     Join {
         page: PageId,
-        pictures: mpsc::Sender<Bytes>,
+        pictures: mpsc::Sender<Direct>,
         accepted: oneshot::Sender<bool>,
     },
     Leave {
@@ -53,6 +78,10 @@ pub enum ToHub {
     Direct {
         page: PageId,
     },
+    /// The page's own connection is too slow. It skips pictures until a complete one.
+    Late {
+        page: PageId,
+    },
     Input {
         page: PageId,
         event: ToInput,
@@ -62,11 +91,13 @@ pub enum ToHub {
 }
 
 struct Page {
-    pictures: mpsc::Sender<Bytes>,
+    pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
     direct: bool,
     /// The direct connection lost a picture and waits for a complete one.
     need_complete: bool,
+    /// When it last asked for a complete picture and did not have to wait.
+    asked: Option<Instant>,
     /// When a key or button that is held was last confirmed.
     held: Option<Instant>,
 }
@@ -75,6 +106,24 @@ impl Page {
     fn watches(&self) -> bool {
         self.direct || self.viewer.as_ref().is_some_and(Viewer::is_connected)
     }
+
+    /// It needs a complete picture.
+    fn ask(&mut self, wanted: &mut Wanted, now: Instant) {
+        if self.asked.is_none_or(|t| now >= t + FORGET) {
+            self.asked = Some(now);
+            *wanted = Wanted::Soon;
+        } else if *wanted == Wanted::No {
+            *wanted = Wanted::Later;
+        }
+    }
+}
+
+/// A complete picture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    No,
+    Later,
+    Soon,
 }
 
 /// Sends messages to a role from a task of its own, so that a slow role does not hold up the hub.
@@ -115,14 +164,17 @@ pub struct Hub {
     /// The socket takes IPv6 addresses, also for IPv4.
     v6: bool,
     port: u16,
-    signal: watch::Sender<Signal>,
+    screen: watch::Sender<Screen>,
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
     input: Option<RoleSender<ToInput>>,
     /// The socket is full; wait until it takes packets again.
     blocked: bool,
-    want_complete: bool,
+    wanted: Wanted,
     last_request: Option<Instant>,
+    last_complete: Option<Instant>,
+    /// When the last picture came, or when the video role was asked to begin.
+    last_picture: Instant,
     crypto: Option<OpenPacketCrypto>,
     /// Packets for one call at most.
     group: usize,
@@ -142,7 +194,7 @@ impl Hub {
     pub fn new(
         commands: mpsc::Receiver<ToHub>,
         udp: UdpSocket,
-        signal: watch::Sender<Signal>,
+        screen: watch::Sender<Screen>,
         crypto: Option<OpenPacketCrypto>,
         groups: bool,
     ) -> io::Result<Self> {
@@ -152,13 +204,15 @@ impl Hub {
             v6: local.is_ipv6(),
             port: local.port(),
             udp,
-            signal,
+            screen,
             pages: HashMap::new(),
             video: None,
             input: None,
             blocked: false,
-            want_complete: false,
+            wanted: Wanted::No,
             last_request: None,
+            last_complete: None,
+            last_picture: Instant::now(),
             crypto,
             group: if groups { PACKETS } else { 1 },
             watching: 0,
@@ -214,10 +268,22 @@ impl Hub {
                 next = next.min(t + HOLD);
             }
         }
-        if let (true, Some(t)) = (self.want_complete, self.last_request) {
-            next = next.min(t + REQUEST);
+        if self.wanted != Wanted::No {
+            next = next.min(self.next_request().unwrap_or(next));
+        }
+        if self.video.as_ref().is_some_and(|v| v.started) && !self.screen.borrow().missing {
+            next = next.min(self.last_picture + MISSING);
         }
         next
+    }
+
+    /// When the video role may be asked for the complete picture that is wanted. `None`: at once.
+    fn next_request(&self) -> Option<Instant> {
+        let soon = self.last_request.map(|t| t + REQUEST);
+        match self.wanted {
+            Wanted::Later => soon.max(self.last_complete.map(|t| t + AGAIN)),
+            _ => soon,
+        }
     }
 
     fn command(&mut self, c: ToHub, now: Instant) {
@@ -234,6 +300,7 @@ impl Hub {
                         viewer: None,
                         direct: false,
                         need_complete: true,
+                        asked: None,
                         held: None,
                     };
                     self.pages.insert(page, p);
@@ -270,7 +337,13 @@ impl Hub {
                     p.viewer = None;
                     p.direct = true;
                     p.need_complete = true;
-                    self.want_complete = true;
+                    p.ask(&mut self.wanted, now);
+                }
+            }
+            ToHub::Late { page } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.need_complete = true;
+                    p.ask(&mut self.wanted, now);
                 }
             }
             ToHub::Input { page, event } => {
@@ -330,8 +403,10 @@ impl Hub {
                 let Some(v) = &mut self.video else { return };
                 match v.inbox.next() {
                     Ok(Some(FromVideo::Signal(s))) => {
-                        self.signal
-                            .send_if_modified(|old| std::mem::replace(old, s) != s);
+                        self.show(|screen| screen.signal = s);
+                    }
+                    Ok(Some(FromVideo::Only { width, height })) => {
+                        self.show(|screen| screen.only = Some((width, height)));
                     }
                     Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
                     Ok(None) => return,
@@ -343,14 +418,28 @@ impl Hub {
             }
         }
         self.video = None;
-        self.signal
-            .send_if_modified(|old| std::mem::take(old) != Signal::None);
+        self.show(|screen| *screen = Screen::default());
+    }
+
+    fn show(&self, change: impl FnOnce(&mut Screen)) {
+        self.screen.send_if_modified(|screen| {
+            let old = *screen;
+            change(screen);
+            *screen != old
+        });
     }
 
     fn picture(&mut self, p: Picture, now: Instant) {
+        self.last_picture = now;
+        if p.complete {
+            self.last_complete = Some(now);
+            // Who still needs one asks again.
+            self.wanted = Wanted::No;
+        }
         let mut direct = None;
         for page in self.pages.values_mut().filter(|page| page.direct) {
             if page.need_complete && !p.complete {
+                page.ask(&mut self.wanted, now);
                 continue;
             }
             let bytes = direct.get_or_insert_with(|| {
@@ -360,8 +449,12 @@ impl Hub {
                 b.extend_from_slice(&p.data);
                 Bytes::from(b)
             });
-            page.need_complete = page.pictures.try_send(bytes.clone()).is_err();
-            self.want_complete |= page.need_complete;
+            let picture = Direct {
+                complete: p.complete,
+                made: now,
+                message: bytes.clone(),
+            };
+            page.need_complete = page.pictures.try_send(picture).is_err();
         }
         let data: Arc<[u8]> = p.data.into();
         for v in self
@@ -381,10 +474,13 @@ impl Hub {
                 if now >= v.next_wake() {
                     v.wake(now);
                 }
-                self.want_complete |= v.take_request();
+                let asks = v.take_request();
                 if v.is_gone() {
                     ended(v);
                     p.viewer = None;
+                }
+                if asks {
+                    p.ask(&mut self.wanted, now);
                 }
             }
             if p.held.is_some_and(|t| now >= t + HOLD) {
@@ -406,6 +502,7 @@ impl Hub {
             crate::log(&format!("{watching} watching"));
         }
         let watched = watching > 0;
+        let may_request = self.next_request().is_none_or(|t| now >= t);
         let Some(v) = &mut self.video else { return };
         let mut ok = true;
         if watched != v.started {
@@ -416,17 +513,20 @@ impl Hub {
                 ToVideo::Stop
             });
             self.last_request = Some(now);
-            self.want_complete = false;
+            self.last_picture = now;
+            self.wanted = Wanted::No;
         } else if !watched {
-            self.want_complete = false;
-        } else if self.want_complete && self.last_request.is_none_or(|t| now >= t + REQUEST) {
+            self.wanted = Wanted::No;
+        } else if self.wanted != Wanted::No && may_request {
             ok = v.to.send(ToVideo::Keyframe);
             self.last_request = Some(now);
-            self.want_complete = false;
+            self.wanted = Wanted::No;
         }
         if !ok {
             self.video = None;
         }
+        let missing = ok && watched && now >= self.last_picture + MISSING;
+        self.show(|screen| screen.missing = missing && screen.signal != Signal::None);
     }
 
     fn send_packets(&mut self) {
@@ -477,9 +577,10 @@ fn cannot_group(e: &io::Error) -> bool {
 fn ended(v: &Viewer) {
     let p = v.protected();
     crate::log(&format!(
-        "a viewer ended; packets protected by the chip: {}, in software: {}, thrown away: {}",
+        "a viewer ended; packets protected by the chip: {}, in software: {}, thrown away: {}; pictures skipped for a slow network: {}",
         p.chip,
         p.software,
-        v.dropped()
+        v.dropped(),
+        v.skipped()
     ));
 }

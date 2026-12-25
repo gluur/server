@@ -408,3 +408,17 @@ async fn a_phone_fits_and_touch_works() {
     t.picture("phone-settings-dark").await;
     t.no_errors(&[]);
 }
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_missing_picture_is_explained() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    server.screen("stuck");
+    t.sees("sends a signal, but no picture arrives").await;
+    t.picture("no-picture").await;
+    server.screen("");
+    t.sees("1280 \u{d7} 720").await;
+    t.no_errors(&[]);
+}

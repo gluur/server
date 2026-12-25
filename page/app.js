@@ -115,12 +115,14 @@ keysPanel.addEventListener("toggle", (e) => {
 
 /** @param {import("./live.js").State} state */
 function showState(state) {
-  const { width, height, fps } = live.signal;
+  const { width, height, fps, only } = live.signal;
+  const size = only ? ` Gluur can only show a screen of ${only[0]} \u00d7 ${only[1]}, so set the computer to that size.` : "";
   /** @type {Record<typeof state, string>} */
   const texts = {
     connecting: "Connecting\u2026",
     live: "",
-    "no-signal": "No signal. The computer is off or not connected.",
+    "no-signal": `No signal. The computer is off or not connected.${size}`,
+    "no-picture": `The computer sends a signal, but no picture arrives.${size}`,
     lost: "Connection lost. Trying again\u2026",
     full: "Too many pages are open. Close one and try again.",
     login: "",

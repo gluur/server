@@ -89,7 +89,8 @@ The engine and groups are on by default; `--engine off` and `--groups off` switc
 
 Today the web role then reads slower from the video role, whose write waits, so the encoder makes fewer pictures for everybody. The
 delay is limited by what fits in the socket between them. A viewer whose packets wait for more than 500 ms loses them and gets a new
-complete picture. Planned: lower the bit rate of the encoder first, for all viewers.
+complete picture. This is about the processor; for one slow network see "A viewer with a slow network". Planned: lower the bit rate of
+the encoder, for all viewers.
 
 `gluur-watch` writes the "extra delay": how much longer a picture was on its way than the fastest picture of the same test. The real
 delay cannot be measured that way, because the clocks of the card and the PC have nothing in common.
@@ -161,6 +162,37 @@ the encoder's device before the memory pools go away, as the spec says (6.2). Wh
 - A new size means to stop and start capture, and that waits for the result of the split test.
 
 We leave out one optional write that the stock software does (register 0x10, "watchdog" of the bridge). Whether that matters is open.
+
+## A viewer with a slow network
+
+All viewers share one encoder, and each picture builds on the one before. So a slow viewer gets fewer pictures: once one is skipped,
+nothing helps until the next complete one. The encoder's settings do not change; a lower bit rate for all is a later step.
+
+- Over WebRTC (`crates/gluur-rtc/src/flow.rs`): the browser reports about once a second which packet arrived last. From when that
+  packet was sent follow the delay and the speed of the network. Only when packets wait longer than 0.3 s, or more than 10% get lost,
+  is there a limit: 0.4 s of data may wait, and a complete picture on top. With good reports the limit rises and then goes away. When
+  no report comes for 3 s, one complete picture every 3 s tries whether the network is back.
+- Without WebRTC (`crates/gluur-web/src/live.rs`): pictures older than 0.5 s are skipped, plus the time that the last complete picture
+  took. The kernel keeps at most 32 kB for the page beyond what the network takes, so the rest waits where we can still drop it.
+- Complete pictures are large and go to everybody. A viewer that asks again within 10 s waits until the last one is 2 s old, so a slow
+  viewer causes at most one every 2 s, for all slow viewers together.
+
+We do not use the estimator of `str0m`: it always comes with a pacer and extra packets to try the network, which cost time on the chip.
+
+Simulated, 20 s, a busy screen with 2.6 Mbit/s, one viewer with 0.8 Mbit/s and two fast ones (`tests/live.rs`):
+
+| | slow viewer | fast viewers |
+|---|---|---|
+| WebRTC | 84 pictures, at most 2.2 s late | all pictures, at most 32 ms late, 12 complete ones |
+| without WebRTC | 76 pictures, at most 1.2 s late | all pictures, at most 21 ms late, 12 complete ones |
+| WebRTC, limit switched off | 13.5 s late after 20 s | not measured |
+
+Late means later than the fastest picture. Not solved: a network that has room for less than one complete picture and throws the rest
+away. For that, packets of one picture would have to be spread over time. Nothing of this was tried on the card or on a real slow network.
+
+When there is a signal but no picture for 3 s while somebody watches, the page says so, and names the only size that the board can show
+(1920x1080 for now, a constant in `board-sg2002/src/video.rs`). The same hint is in the message for a missing signal, because the
+picture rate that we read from the video input is 0 in both cases (seen with 1280x960 on the Cube, video-interface.md, 5.8).
 
 ## What each role needs
 

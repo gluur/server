@@ -832,6 +832,7 @@ dependencies = [
  "hyper-util",
  "rustls",
  "serde_json",
+ "socket2",
  "str0m",
  "tokio",
  "tokio-rustls",

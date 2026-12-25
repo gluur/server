@@ -200,9 +200,14 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
         let Some(l) = &mut link else { continue };
         let signal = source.signal();
         let mut sent = Ok(());
+        if told.is_none()
+            && let Some((width, height)) = source.only_size()
+        {
+            sent = link::send(&mut l.socket, &FromVideo::Only { width, height });
+        }
         if told != Some(signal) {
             told = Some(signal);
-            sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
+            sent = sent.and_then(|()| link::send(&mut l.socket, &FromVideo::Signal(signal)));
         }
         if watched && sent.is_ok() && Instant::now() >= next_try {
             match source.next_picture(complete, Duration::from_millis(100)) {

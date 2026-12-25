@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use gluur_core::board::OpenPacketCrypto;
 use gluur_core::handoff::{self, FromWeb, ToRole};
-use gluur_core::video::Signal;
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -45,7 +44,7 @@ pub struct Config {
 struct App {
     auth: Auth,
     hub: mpsc::Sender<ToHub>,
-    signal: watch::Receiver<Signal>,
+    screen: watch::Receiver<hub::Screen>,
     control: Arc<UnixStream>,
 }
 
@@ -138,12 +137,12 @@ async fn web(
     log(&format!("certificate SHA-256 {fingerprint}"));
 
     let (to_hub, commands) = mpsc::channel(256);
-    let (signal_in, signal) = watch::channel(Signal::None);
-    tokio::spawn(Hub::new(commands, udp, signal_in, config.crypto, config.groups)?.run());
+    let (screen_in, screen) = watch::channel(hub::Screen::default());
+    tokio::spawn(Hub::new(commands, udp, screen_in, config.crypto, config.groups)?.run());
     let app = Arc::new(App {
         auth,
         hub: to_hub.clone(),
-        signal,
+        screen,
         control: control.clone(),
     });
     let router = http::router(app);

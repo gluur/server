@@ -18,7 +18,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-pub use watch::{Pictures, direct, parts, text, watch};
+pub use watch::{Pictures, direct, direct_slowly, parts, text, watch, watch_slowly};
 
 #[derive(Clone)]
 pub struct Client {

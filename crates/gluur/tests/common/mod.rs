@@ -119,6 +119,11 @@ impl Server {
         self.output.wait("Setup code: ")
     }
 
+    /// What the simulated screen does, see `board_sim::screen_file`.
+    pub fn screen(&self, kind: &str) {
+        std::fs::write(self.dir.0.join("sim/sim-screen"), kind).unwrap();
+    }
+
     /// What the simulated keyboard and mouse received.
     pub fn record(&self) -> String {
         std::fs::read_to_string(self.dir.0.join("sim/sim-input.log")).unwrap_or_default()

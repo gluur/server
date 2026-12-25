@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use common::{Server, eventually};
 use futures_util::SinkExt;
-use gluur_client::{direct, text, watch};
+use gluur_client::{Pictures, direct, direct_slowly, text, watch, watch_slowly};
 use tokio_tungstenite::tungstenite::Message;
 
 const LIMIT: Duration = Duration::from_secs(15);
@@ -116,4 +116,100 @@ async fn a_role_that_stops_comes_back() {
         page.send(Message::binary(vec![3])).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Bytes per second. The busy screen makes about 330 000.
+const SLOW: f64 = 100_000.0;
+
+fn slow_but_live(who: &str, p: &Pictures) {
+    let delays = p.delays();
+    let longest = delays.last().unwrap();
+    println!(
+        "{who}: {} pictures, {} complete, {} breaks, longest delay {longest:?}",
+        p.at.len(),
+        p.complete,
+        p.breaks
+    );
+    assert!(p.at.len() > 25, "{who}: only {} pictures", p.at.len());
+    // Otherwise it was not slow at all, and this shows nothing.
+    assert!(p.at.len() < 400, "{who}: {} pictures", p.at.len());
+    // The largest picture alone takes 0.6 s.
+    assert!(
+        *longest < Duration::from_millis(2500),
+        "{who}: {longest:?} late"
+    );
+}
+
+fn fast(who: &str, p: &Pictures, seconds: u64) {
+    let (gaps, delays) = (p.gaps(), p.delays());
+    println!(
+        "{who}: {} pictures, {} complete, {} breaks, longest gap {:?}, longest delay {:?}",
+        p.at.len(),
+        p.complete,
+        p.breaks,
+        gaps.last().unwrap(),
+        delays.last().unwrap()
+    );
+    assert!(
+        p.at.len() as u64 > seconds * 27,
+        "{who}: only {} pictures",
+        p.at.len()
+    );
+    assert_eq!(p.breaks, 0, "{who}");
+    assert!(*delays.last().unwrap() < Duration::from_millis(300));
+    // A slow viewer must not make many large pictures for everybody.
+    assert!(
+        p.complete as u64 <= seconds / 2 + 4,
+        "{who}: {} complete",
+        p.complete
+    );
+}
+
+#[tokio::test]
+async fn a_slow_viewer_does_not_disturb_two_fast_ones() {
+    let server = Server::start();
+    server.screen("busy");
+    let c = server.owner().await;
+    let time = Duration::from_secs(20);
+    let (mut a, mut b, mut s) = (c.page().await, c.page().await, c.page().await);
+    let (a, b, s) = tokio::join!(
+        watch(&mut a, usize::MAX, time),
+        watch(&mut b, usize::MAX, time),
+        watch_slowly(&mut s, usize::MAX, time, SLOW),
+    );
+    slow_but_live("slow", &s);
+    fast("fast 1", &a, 20);
+    fast("fast 2", &b, 20);
+}
+
+#[tokio::test]
+async fn a_slow_viewer_without_webrtc_does_not_disturb_two_fast_ones() {
+    let server = Server::start();
+    server.screen("busy");
+    let c = server.owner().await;
+    let time = Duration::from_secs(20);
+    let (mut a, mut b, mut s) = (c.page().await, c.page().await, c.page().await);
+    let (a, b, s) = tokio::join!(
+        watch(&mut a, usize::MAX, time),
+        direct(&mut b, usize::MAX, time),
+        direct_slowly(&mut s, usize::MAX, time, SLOW),
+    );
+    slow_but_live("slow", &s);
+    fast("fast", &a, 20);
+    fast("fast, direct", &b, 20);
+}
+
+#[tokio::test]
+async fn the_page_hears_when_no_picture_comes() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    assert_eq!(text(&mut page, "signal").await["missing"], false);
+    assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
+    server.screen("stuck");
+    let s = text(&mut page, "signal").await;
+    assert_eq!((&s["missing"], &s["width"]), (&true.into(), &1280.into()));
+    server.screen("");
+    assert_eq!(text(&mut page, "signal").await["missing"], false);
+    assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
 }

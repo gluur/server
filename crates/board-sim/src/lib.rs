@@ -23,9 +23,14 @@ pub fn record_file(state: &Path) -> PathBuf {
     state.join("sim-input.log")
 }
 
+/// A test can write what the screen does: `busy`, much changes, or `stuck`, no pictures come although there is a signal.
+pub fn screen_file(state: &Path) -> PathBuf {
+    state.join("sim-screen")
+}
+
 /// Opens the simulated video input. A complete picture comes at least every `every` pictures.
 pub fn video(state: &Path, every: u32) -> io::Result<SimVideo> {
-    SimVideo::new(&screen_socket(state), every)
+    SimVideo::new(&screen_socket(state), &screen_file(state), every)
 }
 
 /// Opens the simulated keyboard and mouse.

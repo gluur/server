@@ -16,7 +16,7 @@ use tokio::time::{Instant, interval, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::hub::{PICTURES_WAITING, ToHub};
+use crate::hub::{Direct, PICTURES_WAITING, Screen, ToHub};
 
 /// The largest message from a page. An offer is a few kilobytes.
 pub const MESSAGE_MAX: usize = 32 * 1024;
@@ -24,6 +24,10 @@ const PING: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(35);
 /// A page that does not take a message for this long is gone.
 const SEND: Duration = Duration::from_secs(10);
+
+/// A picture without WebRTC may wait this long, and what the last complete picture needed on top. Then pictures are skipped until the
+/// next complete one.
+const LATE: Duration = Duration::from_millis(500);
 
 /// Close codes that the page knows.
 const CLOSE_SESSION: u16 = 4001;
@@ -49,6 +53,10 @@ enum ToPage {
         width: u16,
         height: u16,
         fps: u16,
+        /// The only size that the board can show.
+        only: Option<(u16, u16)>,
+        /// There is a signal, but no picture comes.
+        missing: bool,
     },
 }
 
@@ -56,12 +64,18 @@ fn text(m: &ToPage) -> Message {
     Message::Text(serde_json::to_string(m).unwrap_or_default().into())
 }
 
-fn signal(s: Signal) -> Message {
-    let (width, height, fps) = match s {
+fn screen(s: Screen) -> Message {
+    let (width, height, fps) = match s.signal {
         Signal::None => (0, 0, 0),
         Signal::Active { width, height, fps } => (width, height, fps),
     };
-    text(&ToPage::Signal { width, height, fps })
+    text(&ToPage::Signal {
+        width,
+        height,
+        fps,
+        only: s.only,
+        missing: s.missing,
+    })
 }
 
 /// The same layout as between the roles.
@@ -73,11 +87,27 @@ fn event(data: &[u8]) -> Option<ToInput> {
     Some(event)
 }
 
+/// Which pictures are too old for a page without WebRTC.
+#[derive(Default)]
+struct Late {
+    /// Pictures are skipped until a complete one.
+    behind: bool,
+    /// How long the last complete picture took.
+    needed: Duration,
+}
+
+impl Late {
+    fn takes(&mut self, complete: bool, age: Duration) -> bool {
+        self.behind = !complete && (self.behind || age > LATE + self.needed);
+        !self.behind
+    }
+}
+
 pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSocket) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let page = NEXT.fetch_add(1, Ordering::Relaxed);
     let (mut out, mut incoming) = socket.split();
-    let (pictures_in, mut pictures) = mpsc::channel::<Bytes>(PICTURES_WAITING);
+    let (pictures_in, mut pictures) = mpsc::channel::<Direct>(PICTURES_WAITING);
     let (replies_in, mut replies) = mpsc::channel::<Message>(4);
     let (accepted_in, accepted) = oneshot::channel();
     let join = ToHub::Join {
@@ -91,21 +121,38 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
     let mut code = CLOSE_FULL;
     if accepted.await == Ok(true) {
         let mut alive = who.alive.clone();
-        let mut signals = app.signal.clone();
+        let mut signals = app.screen.clone();
         signals.mark_changed();
 
         let send = async {
             let mut ping = interval(PING);
+            let mut late = Late::default();
             loop {
                 let m = tokio::select! {
                     biased;
                     Some(m) = replies.recv() => m,
                     Ok(()) = signals.changed() => {
                         let s = *signals.borrow_and_update();
-                        signal(s)
+                        screen(s)
                     }
                     _ = ping.tick() => Message::Ping(Bytes::new()),
-                    Some(p) = pictures.recv() => Message::Binary(p),
+                    Some(p) = pictures.recv() => {
+                        let made = Instant::from_std(p.made);
+                        let was_behind = late.behind;
+                        if !late.takes(p.complete, made.elapsed()) {
+                            if !was_behind && app.hub.send(ToHub::Late { page }).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if !matches!(timeout(SEND, out.send(Message::Binary(p.message))).await, Ok(Ok(()))) {
+                            return;
+                        }
+                        if p.complete {
+                            late.needed = made.elapsed();
+                        }
+                        continue;
+                    }
                     else => return,
                 };
                 if !matches!(timeout(SEND, out.send(m)).await, Ok(Ok(()))) {
@@ -179,6 +226,18 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_pictures_are_skipped_until_a_complete_one() {
+        let ms = Duration::from_millis;
+        let mut l = Late::default();
+        assert!(l.takes(true, ms(900)) && l.takes(false, ms(400)));
+        assert!(!l.takes(false, ms(600)) && !l.takes(false, ms(0)));
+        assert!(l.takes(true, ms(0)) && l.takes(false, ms(0)));
+        // What follows a complete picture had to wait for it.
+        l.needed = ms(800);
+        assert!(l.takes(false, ms(1200)) && !l.takes(false, ms(1400)));
+    }
 
     #[test]
     fn only_known_messages_are_accepted() {
