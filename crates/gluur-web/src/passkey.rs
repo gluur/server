@@ -104,6 +104,12 @@ impl Questions {
         (fresh && new).then_some(*number)
     }
 
+    /// Whether this is the answer to a question for this purpose. It counts once.
+    pub fn redeem(&mut self, question: &str, purpose: &str, now: Instant) -> bool {
+        let number = self.check(question, purpose, now);
+        number.map(|n| self.done(n, now)).is_some()
+    }
+
     fn done(&mut self, number: [u8; 16], now: Instant) {
         self.used.retain(|(_, end)| now < *end);
         self.used.push((number, now + TIME));

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/bench", "tools/client"]
+members = ["crates/*", "tools/bench", "tools/client", "tools/sign"]
 default-members = ["crates/*"]
 exclude = ["vendor/dimpl"]
 
@@ -17,6 +17,7 @@ board-sim = { path = "crates/board-sim" }
 gluur-core = { path = "crates/gluur-core" }
 gluur-web = { path = "crates/gluur-web" }
 gluur-rtc = { path = "crates/gluur-rtc" }
+gluur-update = { path = "crates/gluur-update" }
 gluur-usb = { path = "crates/gluur-usb" }
 
 aes = "0.9"

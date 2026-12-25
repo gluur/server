@@ -29,6 +29,7 @@ use crate::auth::{Denied, PasskeyInfo, SessionInfo, SignedIn};
 use crate::cert::{self, Certificate};
 use crate::media::{NewImage, Problem, Received};
 use crate::passkey::{Answer, New, Site};
+use crate::update::Failed;
 use crate::{App, files, live};
 
 /// Open connections, over all browsers.
@@ -78,6 +79,27 @@ impl From<Problem> for Refusal {
             Problem::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
         };
         Refusal(code, word, None)
+    }
+}
+
+impl From<Failed> for Refusal {
+    fn from(f: Failed) -> Self {
+        use gluur_update::package::Problem as P;
+        let word = match f {
+            Failed::Busy => return Denied::Busy.into(),
+            Failed::Never => "no-updates",
+            Failed::Problem(p) => match p {
+                P::Form => "form",
+                P::Signature => "signature",
+                P::Board => "board",
+                P::Old => "old",
+                P::Damaged => "damaged",
+                P::Cut => "cut",
+                P::Full => "full",
+                P::Storage => return Denied::Storage.into(),
+            },
+        };
+        Refusal(StatusCode::CONFLICT, word, None)
     }
 }
 
@@ -241,6 +263,7 @@ const ASSETS: &[Asset] = assets! {
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
+    "/update.js" "update.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
     "/wordmark.svg" "wordmark.svg" "image/svg+xml",
 };
@@ -280,6 +303,9 @@ pub fn router(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(2 * cert::SIZE)),
         )
         .route("/api/certificate/reset", post(reset_certificate))
+        .route("/api/update", get(version).put(update))
+        .route("/api/update/permit", post(update_permit))
+        .route("/api/update/back", post(go_back))
         .route("/api/images", get(images).post(new_image))
         .route("/api/images/{name}", put(image_part).delete(delete_image))
         .route("/api/live", get(live_connection));
@@ -505,6 +531,56 @@ async fn reset_certificate(
     let storage = |_| Refusal::from(Denied::Storage);
     app.certificate.reset().map_err(storage)?;
     crate::log("back to the certificate that this device made");
+    Ok(Json(json!({})).into_response())
+}
+
+async fn version(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    let i = &app.updates.info;
+    let name = |v: Option<gluur_update::Version>| v.map(|v| v.to_string());
+    let info = json!({
+        "version": i.version.to_string(),
+        "before": name(i.before),
+        "failed": name(i.failed),
+        "possible": i.possible,
+    });
+    Json(info).into_response()
+}
+
+async fn update_permit(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Json(b): Json<Password>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip();
+    let permit = app.auth.permit(ip, b.password, &who.id).await?;
+    Ok(Json(json!({ "permit": permit })).into_response())
+}
+
+async fn update(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, Refusal> {
+    let permit = headers.get("update-permit").and_then(|v| v.to_str().ok());
+    if !permit.is_some_and(|p| app.auth.is_permitted(p, &who.id)) {
+        return Err(Denied::Wrong.into());
+    }
+    let version = app.updates.install(body, who.alive).await?;
+    crate::log(&format!("version {version} is installed and starts now"));
+    Ok(Json(json!({ "version": version.to_string() })).into_response())
+}
+
+async fn go_back(
+    State(app): State<Arc<App>>,
+    _: SignedIn,
+    ends: Ends,
+    Json(b): Json<Password>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), b.password).await?;
+    app.updates.back()?;
+    crate::log("back to the version before");
     Ok(Json(json!({})).into_response())
 }
 

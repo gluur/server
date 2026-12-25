@@ -5,6 +5,7 @@ macro_rules! say {
     ($($text:tt)*) => { crate::say(format!($($text)*)) };
 }
 
+mod launcher;
 mod probe;
 mod roles;
 #[allow(unsafe_code)]
@@ -21,6 +22,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gluur_core::steps;
+use gluur_update::link::{self, Info};
+use gluur_update::package::{KEYS, PublicKey};
+use gluur_update::versions::TRIAL;
 
 const HELP: &str = "\
 Gluur: see and control a computer from a browser.
@@ -43,7 +47,11 @@ Usage: gluur run --board <name> --state <folder> [options]
   --key-pace <ms>            time from one key report to the next; normally 10
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
+  --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
+
   For tests:
+  --update-key <key>         also accept updates that are signed with this key: 64 hexadecimal digits. It can be given more than once
+  --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
@@ -53,7 +61,8 @@ Usage: gluur run --board <name> --state <folder> [options]
   --only <group>    test-roles: only this group of attempts
   --groups          `off`: hand each video packet to the kernel on its own
 
-As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104.
+As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104. The one that installs an update stays root, but
+without the special rights of root, and sees only the folder of the versions.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
 ";
@@ -76,6 +85,13 @@ pub struct Options {
     pub key_pace: Duration,
     pub large_cd: bool,
     pub buttons_at: Option<PathBuf>,
+    /// The folder with the installed versions.
+    pub versions: Option<PathBuf>,
+    /// Whose signatures count for updates.
+    pub update_keys: Vec<PublicKey>,
+    pub trial_time: Duration,
+    /// What the starting process says about this version. Only for the roles.
+    pub info: Info,
     /// Filter the system calls of the roles.
     pub filter: bool,
     /// Write each step of a test to this file.
@@ -97,6 +113,8 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 10, false, None);
+    let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
+    let mut info = Info::default();
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -123,6 +141,15 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--key-pace" => key_pace = number(name, value, 0, 1000)?,
             "--large-cd" => large_cd = switch(name, value)?,
             "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
+            "--versions" => versions = Some(PathBuf::from(value)),
+            "--update-key" => {
+                let key = public_key(value);
+                keys.push(key.ok_or_else(|| format!("{name} must be 64 hexadecimal digits"))?);
+            }
+            "--trial-time" => {
+                trial_time = Duration::from_secs(number(name, value, 1, 86_400)?.into());
+            }
+            "--info" => info = Info::read(value).ok_or("bad --info")?,
             "--steps" => steps = Some(PathBuf::from(value)),
             "--only" => only = Some(value.clone()),
             "--trial" => {
@@ -152,6 +179,10 @@ fn options(args: &[String]) -> Result<Options, String> {
         key_pace: Duration::from_millis(key_pace.into()),
         large_cd,
         buttons_at,
+        versions,
+        update_keys: keys,
+        trial_time,
+        info,
         filter,
         steps,
         trial,
@@ -174,6 +205,27 @@ fn say(text: String) {
     println!("{text}");
 }
 
+fn public_key(text: &str) -> Option<PublicKey> {
+    let mut key = PublicKey::default();
+    if text.len() != 2 * key.len() || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (i, b) in key.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
+/// One of the installed versions, started by [`launcher`]. Standard input is the link to it.
+fn serve(options: &Options) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    let launcher = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let text = link::receive(&launcher)?;
+    let info = text.as_deref().and_then(Info::read);
+    let info = info.ok_or_else(|| std::io::Error::other("no information about this version"))?;
+    start::run(options, info, Some(launcher))
+}
+
 fn switch(name: &str, value: &str) -> Result<bool, String> {
     match value {
         "on" => Ok(true),
@@ -192,8 +244,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("run") => options(&args[1..]).and_then(|o| match o.trial {
             Some(_) => Err("--trial is only for test-video".into()),
-            None => Ok(start::run(&o)),
+            None => Ok(match &o.versions {
+                Some(folder) => launcher::run(folder, &o),
+                None => start::run(&o, Info::default(), None),
+            }),
         }),
+        Some("serve") => options(&args[1..]).map(|o| serve(&o)),
         // Used by `run` for the processes it starts.
         Some("role") if args.len() > 1 => options(&args[2..]).map(|o| roles::run(&args[1], &o)),
         Some("probe") if args.len() > 3 => {
@@ -299,6 +355,8 @@ mod tests {
             "--board sim --state x --engine 1",
             "--board sim --state x --usb-id 1",
             "--board sim --state x --usb-id 0000:0001",
+            "--board sim --state x --update-key 12",
+            "--board sim --state x --trial-time 0",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

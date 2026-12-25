@@ -3,6 +3,8 @@
 //! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
 
 mod common;
+#[path = "common/updates.rs"]
+mod updates;
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -201,6 +203,19 @@ impl Tab {
         self.call("Input.dispatchMouseEvent", p).await;
     }
 
+    /// Opens a folded part of the settings, as a person does.
+    async fn unfold(&mut self, inside: &str) {
+        let s = json!(inside);
+        self.js(&format!(
+            "document.querySelector({s}).closest('details').querySelector('summary').id = 'unfold'"
+        ))
+        .await;
+        self.click("#unfold").await;
+        self.js("document.querySelector('#unfold').id = ''").await;
+        self.until(&format!("document.querySelector({s}).checkVisibility()"))
+            .await;
+    }
+
     async fn write(&mut self, selector: &str, text: &str) {
         self.click(selector).await;
         self.call("Input.insertText", json!({ "text": text })).await;
@@ -342,6 +357,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.click("#settings-open").await;
     t.sees("this browser").await;
     t.picture("settings-light").await;
+    t.unfold("#password").await;
     t.write("#password-old", "not my password").await;
     t.write("#password-new", "another password").await;
     t.write("#password-again", "another password").await;
@@ -658,6 +674,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     std::fs::write(&cert_file, cert).unwrap();
     std::fs::write(&key_file, key).unwrap();
     t.sees("so browsers show a warning").await;
+    t.unfold("#certificate").await;
     t.choose("#certificate-files", &cert_file).await;
     t.write("#certificate-password", PASSWORD).await;
     t.click("#certificate button").await;
@@ -680,6 +697,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.sees("1280 \u{d7} 720").await;
     t.click("#settings-open").await;
     t.sees("the certificate that you gave it").await;
+    t.unfold("#passkey").await;
     t.write("#passkey-name", "My phone").await;
     t.write("#passkey-password", "not my password").await;
     t.click("#passkey button").await;
@@ -733,6 +751,64 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
         "403 (Forbidden)",
         "422 (Unprocessable",
         "401 (Unauthorized)",
+    ]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_installs_an_update_and_goes_back() {
+    let d = updates::Device::start("60");
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup(&d.server).await;
+    t.click("#settings-open").await;
+    t.sees("This device runs version 0.1.0.").await;
+    t.until("!document.querySelector('#back-part').checkVisibility()")
+        .await;
+    let folder = Dir::new();
+    let (good, bad) = (
+        folder.0.join("gluur-9.0.1.update"),
+        folder.0.join("other.update"),
+    );
+    std::fs::write(&good, updates::update("9.0.1")).unwrap();
+    std::fs::write(&bad, updates::signed("9.0.1", "sim", b"x", 2)).unwrap();
+    t.unfold("#update").await;
+    t.choose("#update-file", &bad).await;
+    t.write("#update-password", PASSWORD).await;
+    t.click("#update button").await;
+    t.sees("This update is not signed by the makers of Gluur")
+        .await;
+    t.js("document.querySelector('#update').scrollIntoView()")
+        .await;
+    t.picture("update-light").await;
+    t.choose("#update-file", &good).await;
+    t.click("#update button").await;
+    t.sees("Starting the new version").await;
+    t.picture("update-restart-light").await;
+    t.sees("Log in").await;
+    t.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    d.says("start: version 9.0.1 works and stays", 1);
+    t.click("#settings-open").await;
+    t.sees("This device runs version 9.0.1.").await;
+    t.unfold("#back").await;
+    t.sees("Go back to version 0.1.0").await;
+    t.write("#back-password", PASSWORD).await;
+    t.click("#back button").await;
+    t.sees("Starting the version before").await;
+    t.until("document.querySelector('#login')?.checkVisibility() === true")
+        .await;
+    d.says("start: version 0.1.0", 2);
+    // While it restarts, the page cannot reach it.
+    t.no_errors(&[
+        "409 (Conflict)",
+        "401 (Unauthorized)",
+        "ERR_CONNECTION",
+        "WebSocket",
+        "ERR_EMPTY_RESPONSE",
     ]);
 }
 

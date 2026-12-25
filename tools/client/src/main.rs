@@ -1,6 +1,7 @@
 //! `gluur-watch`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
 mod hands;
+mod update;
 mod writes;
 
 use std::net::SocketAddr;
@@ -19,6 +20,8 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
        gluur-watch <address:port> <setup code> drive [MB]
        gluur-watch <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
+       gluur-watch <address:port> <setup code or -> update <file>
+       gluur-watch <address:port> <setup code or -> visit <version expected>
        gluur-watch writes <seconds> [wake]
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
@@ -30,6 +33,9 @@ With `drive` it uploads an image of 32 MB, or of another size, while somebody wa
 
 With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
 others are steps of tools/card-hands.sh.
+
+With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
+setup, which is in the file gluur-watch.password.
 
 With `writes` it uses no server and writes to the USB device on this board.
 ";
@@ -316,6 +322,17 @@ fn main() -> ExitCode {
     }
     let megabytes = args.get(3).map_or(Some(32), |s| s.parse::<usize>().ok());
     let with_drive = matches!(args.len(), 3 | 4) && args[2] == "drive";
+    if let [address, code, what @ ("update" | "visit"), rest] =
+        args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+    {
+        return end(runtime().block_on(async {
+            match what {
+                "update" => update::update(address, code, rest).await,
+                _ => update::visit(address, code, rest).await,
+            }
+        }));
+    }
     if args.len() == 5 && args[2] == "hands" {
         let Ok(address) = args[0].parse() else {
             eprint!("{HELP}");

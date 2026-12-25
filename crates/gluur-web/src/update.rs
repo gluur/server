@@ -1,0 +1,150 @@
+//! Hands an update from the browser to the update role, which checks it. This role only passes it on.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::body::Body;
+use futures_util::StreamExt;
+use gluur_core::handoff::{self, FromWeb};
+use gluur_update::Version;
+use gluur_update::link::Info;
+use gluur_update::package::{Problem, SIZE_MAX};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::{oneshot, watch};
+use tokio::time::timeout;
+
+/// Nothing comes from the browser for this long.
+const QUIET: Duration = Duration::from_secs(20);
+/// For the start of the role.
+const START: Duration = Duration::from_secs(10);
+/// For the role to store what it has. A slow memory card may need a while.
+const LAST: Duration = Duration::from_secs(60);
+
+pub struct Updates {
+    pub info: Info,
+    control: Arc<UnixStream>,
+    one: tokio::sync::Mutex<()>,
+    role: Mutex<Option<oneshot::Sender<UnixStream>>>,
+    used: AtomicBool,
+}
+
+/// Why there is no new version.
+pub enum Failed {
+    /// The answer of the role.
+    Problem(Problem),
+    /// Another update is going on, or the role did not start.
+    Busy,
+    /// Updates are not set up.
+    Never,
+}
+
+impl Updates {
+    pub fn new(info: Info, control: Arc<UnixStream>) -> Self {
+        Updates {
+            info,
+            control,
+            one: tokio::sync::Mutex::new(()),
+            role: Mutex::new(None),
+            used: AtomicBool::new(false),
+        }
+    }
+
+    fn tell(&self, message: &FromWeb) -> io::Result<()> {
+        handoff::send_from_web(&*self.control, message)
+    }
+
+    /// Somebody who is logged in has the page open, so this version works.
+    pub fn used(&self) {
+        if self.info.trial && !self.used.swap(true, Ordering::Relaxed) {
+            crate::log("somebody uses this version, so it stays");
+            let _ = self.tell(&FromWeb::Keep);
+        }
+    }
+
+    /// Goes back to the version before. Everything ends a moment later.
+    pub fn back(&self) -> Result<(), Failed> {
+        if self.info.before.is_none() {
+            return Err(Failed::Never);
+        }
+        self.tell(&FromWeb::Back).map_err(|_| Failed::Busy)
+    }
+
+    /// The connection to the role that we asked for.
+    pub fn connected(&self, role: UnixStream) {
+        let waiting = self
+            .role
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(w) = waiting {
+            let _ = w.send(role);
+        }
+    }
+
+    async fn role(&self) -> Option<UnixStream> {
+        let (tx, rx) = oneshot::channel();
+        *self.role.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        self.tell(&FromWeb::Update).ok()?;
+        timeout(START, rx).await.ok()?.ok()
+    }
+
+    /// Installs an update. It runs a moment later, and then everything here ends.
+    pub async fn install(
+        &self,
+        body: Body,
+        mut alive: watch::Receiver<()>,
+    ) -> Result<Version, Failed> {
+        let one = self.one.try_lock();
+        let mut role = match one {
+            Ok(_) if self.info.possible => self.role().await,
+            _ => None,
+        };
+        let mut body = body.into_data_stream();
+        let (mut total, mut refused) = (0, false);
+        // Also when nobody takes it: the browser sends everything, and only then it hears the answer.
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = alive.changed() => None,
+                r = timeout(QUIET, body.next()) => r.ok(),
+            };
+            match next {
+                Some(Some(Ok(b))) => {
+                    total += b.len() as u64;
+                    if total > 2 * SIZE_MAX {
+                        return Err(Failed::Problem(Problem::Form));
+                    }
+                    // The role may have refused already. Its answer is still there.
+                    if let Some(r) = role.as_mut().filter(|_| !refused) {
+                        let sent = timeout(LAST, r.write_all(&b)).await;
+                        refused = !matches!(sent, Ok(Ok(())));
+                    }
+                }
+                Some(None) => break,
+                // Without the end of the data the role knows that something is missing.
+                _ => return Err(Failed::Problem(Problem::Cut)),
+            }
+        }
+        if !self.info.possible {
+            return Err(Failed::Never);
+        }
+        let mut role = role.ok_or(Failed::Busy)?;
+        let _ = role.shutdown().await;
+        let mut answer = Vec::new();
+        let _ = timeout(LAST, role.take(32).read_to_end(&mut answer)).await;
+        match answer.split_first() {
+            Some((0, v)) => {
+                let v = std::str::from_utf8(v).ok().and_then(|v| v.parse().ok());
+                v.ok_or(Failed::Busy)
+            }
+            Some((n, _)) => {
+                let p = Problem::ALL.into_iter().find(|p| *p as u8 == *n);
+                Err(p.map_or(Failed::Busy, Failed::Problem))
+            }
+            None => Err(Failed::Busy),
+        }
+    }
+}

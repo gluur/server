@@ -434,6 +434,25 @@ impl Auth {
         Ok(inner.questions.ask(&purpose, Instant::now()))
     }
 
+    /// A permit for one update, for somebody who is logged in and knows the password.
+    pub async fn permit(
+        &self,
+        ip: IpAddr,
+        password: String,
+        session: &str,
+    ) -> Result<String, Denied> {
+        self.check(ip, password).await?;
+        let purpose = format!("update {session}");
+        Ok(self.inner().questions.ask(&purpose, Instant::now()))
+    }
+
+    /// Whether the permit is for this session. It counts once.
+    pub fn is_permitted(&self, permit: &str, session: &str) -> bool {
+        let purpose = format!("update {session}");
+        let mut inner = self.inner();
+        inner.questions.redeem(permit, &purpose, Instant::now())
+    }
+
     pub fn add_passkey(&self, new: &New, session: &str, site: &Site) -> Result<(), Denied> {
         let mut inner = self.inner();
         let purpose = format!("new {session}");

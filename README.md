@@ -28,8 +28,10 @@ Delete the state folder to start again from the setup.
 | `crates/gluur-core` | Messages between the roles, the rules for images, the limits for the power buttons, and what a board must offer |
 | `crates/board-sim` | The simulated board |
 | `crates/gluur-usb` | Keyboard, mice and drive on the USB port, through the gadget framework of Linux |
+| `crates/gluur-update` | Signed updates, the installed versions, and the way back |
 | `crates/board-sg2002` | Boards with the SG2002 chip: capture, H.264, crypto and the power buttons |
 | `tools/client` | Test client, and `gluur-watch`, which measures the video from another computer |
+| `tools/sign` | `gluur-sign`, which makes signed updates. There is no key for real releases yet |
 | `page` | The web page, built into the program |
 | `tools/bench` | Measures what a board can do |
 | `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |

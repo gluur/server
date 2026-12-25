@@ -794,12 +794,14 @@ dependencies = [
  "gluur-client",
  "gluur-core",
  "gluur-rtc",
+ "gluur-update",
  "gluur-usb",
  "gluur-web",
  "http-body-util",
  "hyper",
  "libc",
  "rcgen",
+ "ring",
  "rustix",
  "seccompiler",
  "serde_json",
@@ -865,6 +867,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "gluur-sign"
+version = "0.1.0"
+dependencies = [
+ "gluur-update",
+ "ring",
+ "rustix",
+]
+
+[[package]]
+name = "gluur-update"
+version = "0.1.0"
+dependencies = [
+ "gluur-core",
+ "ring",
+ "rustix",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "gluur-usb"
 version = "0.1.0"
 dependencies = [
@@ -883,6 +906,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gluur-core",
  "gluur-rtc",
+ "gluur-update",
  "hyper",
  "hyper-util",
  "rcgen",

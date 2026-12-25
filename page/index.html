@@ -40,6 +40,13 @@
     <button id="passkey-login" type="button" hidden>Log in with a passkey</button>
   </form>
 
+  <div id="restart" hidden>
+    <h1 id="restart-title" role="status"></h1>
+    <p id="restart-text"></p>
+    <progress id="restart-bar" aria-labelledby="restart-title"></progress>
+    <button id="restart-button" class="main" type="button" hidden>Try again</button>
+  </div>
+
   <div id="offline" hidden>
     <h1>The device does not answer</h1>
     <p>Check that it has power and that you are on the same network.</p>
@@ -125,7 +132,9 @@
   </section>
 
   <section>
-    <h2>Change password</h2>
+    <h2>Password</h2>
+    <details>
+    <summary>Change password</summary>
     <p>All other browsers will have to log in again.</p>
     <form id="password">
       <input type="text" name="username" value="gluur" autocomplete="username" hidden>
@@ -139,6 +148,7 @@
       <p class="problem" role="alert"></p>
       <button class="main">Change password</button>
     </form>
+    </details>
   </section>
 
   <section>
@@ -147,6 +157,8 @@
     <ul id="passkeys" class="sessions"></ul>
     <p id="passkeys-problem" class="problem" role="alert"></p>
     <p id="passkeys-obstacle" class="hint" hidden></p>
+    <details id="passkey-part">
+    <summary>Add a passkey</summary>
     <form id="passkey">
       <input type="text" name="username" value="gluur" autocomplete="username" hidden>
       <label for="passkey-name">Name for the new passkey</label>
@@ -156,12 +168,15 @@
       <p class="problem" role="alert"></p>
       <button class="main">Add a passkey</button>
     </form>
+    </details>
   </section>
 
   <section>
     <h2>Certificate</h2>
     <p id="certificate-state"></p>
     <p class="hint">SHA-256 <span id="certificate-print" class="print"></span></p>
+    <details>
+    <summary>Use your own certificate</summary>
     <form id="certificate">
       <input type="text" name="username" value="gluur" autocomplete="username" hidden>
       <label for="certificate-files">Certificate and key</label>
@@ -172,13 +187,47 @@
       <p class="problem" role="alert"></p>
       <button class="main">Use this certificate</button>
     </form>
-    <form id="certificate-reset" hidden>
+    </details>
+    <details id="certificate-reset-part" hidden>
+    <summary>Go back to the certificate of this device</summary>
+    <form id="certificate-reset">
       <input type="text" name="username" value="gluur" autocomplete="username" hidden>
       <label for="certificate-reset-password">Password</label>
       <input id="certificate-reset-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Go back to the certificate of this device</button>
+      <button class="main">Go back</button>
     </form>
+    </details>
+  </section>
+
+  <section>
+    <h2>Version</h2>
+    <p id="update-version"></p>
+    <p id="update-failed" hidden></p>
+    <p id="update-never" class="hint" hidden>Updates are not set up on this device.</p>
+    <details id="update-part" hidden>
+      <summary>Install an update</summary>
+      <form id="update">
+        <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+        <label for="update-file">Update file</label>
+        <input id="update-file" type="file" accept=".update" required aria-describedby="update-hint">
+        <p id="update-hint" class="hint">The device restarts, and the picture is gone for a moment. The computer keeps running. Log in within 10 minutes afterwards, or the old version comes back.</p>
+        <label for="update-password">Password</label>
+        <input id="update-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <button class="main">Install</button>
+      </form>
+    </details>
+    <details id="back-part" hidden>
+      <summary>Go back to the version before</summary>
+      <form id="back">
+        <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+        <label for="back-password">Password</label>
+        <input id="back-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <button id="back-button" class="main"></button>
+      </form>
+    </details>
   </section>
 
   <section>

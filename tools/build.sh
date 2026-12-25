@@ -22,6 +22,7 @@ for b in gluur gluur-bench; do
     [ -f "$T/release/$b" ] && cp "$T/release/$b" out/x86_64/
 done
 cp "$T/watch/$PC/release/gluur-watch" "$T/watch/$PC/release/gluur" out/x86_64/
+cp "$T/release/gluur-sign" out/x86_64/
 for f in out/riscv64/*; do
     file "$f" 2>/dev/null || true
     if "$X/bin/riscv64-linux-gnu-readelf" -l "$f" | grep -q INTERP; then echo "$f is not static" >&2; exit 1; fi

@@ -14,6 +14,14 @@ mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,tmp/test,usr/share/fw_vcodec}
 head -c 253952 /dev/urandom > "$W/disk/usr/share/fw_vcodec/coda980.bin"
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
 cp out/$ARCH/gluur out/$ARCH/gluur-watch tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
+# Updates that are signed with a key for this test only. The new versions are the same program with another number.
+S=out/x86_64/gluur-sign
+"$S" test-key "$W/key"
+"$S" public "$W/key" > "$W/disk/tmp/test/update.pub"
+printf '#!/bin/sh\nexit 1\n' > "$W/broken"
+"$S" pack "$W/key" 9.0.1 sim "$W/disk/tmp/test/good.update" out/$ARCH/gluur
+"$S" pack "$W/key" 9.0.2 sim "$W/disk/tmp/test/broken.update" "$W/broken"
+"$S" pack "$W/key" 9.0.3 sim "$W/disk/tmp/test/next.update" out/$ARCH/gluur
 cat > "$W/disk/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -42,7 +50,7 @@ n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1
 wait
 cat live.txt
 echo "== the setup code is always there"
-for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || echo "FAIL  no code $i"; done
+for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || { echo "FAIL  no code $i"; cat code.txt; }; done
 echo "== the steps, one by one"
 export BOARD=sim
 for s in a 1 2 3a 3b 4a 4b 5 6a 6b c1 f3; do sh card-steps.sh $s; done
@@ -66,6 +74,23 @@ if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the f
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi
 mkdir foreign; echo x >foreign/file
 if ./gluur run --board sim --state drive --images /tmp/test/foreign --listen 127.0.0.1:8445 2>&1 | grep 'used for something else'; then echo "ok    no folder of somebody else"; else echo "FAIL  it takes a folder of somebody else"; fi
+echo "== updates"
+A=127.0.0.1:8446
+begin() { ./gluur run --board sim --state up --versions /tmp/test/versions --update-key "$(cat update.pub)" --trial-time 60 --listen $A >>up.txt 2>&1 & P=$!; }
+# Waits until a line is there so often.
+says() { n=0; until [ "$(grep -c "$2" up.txt)" -ge "$1" ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; if [ $n -lt 60 ]; then echo "ok    $1 times: $2"; else echo "FAIL  not $1 times: $2"; fi; }
+none() { n=0; while ps | grep -q '[v]ersions'; do [ $n = 20 ] && break; sleep 1; n=$((n + 1)); done; if [ $n -lt 20 ]; then echo "ok    no process is left"; else echo "FAIL  left:"; ps | grep '[v]ersions'; fi; }
+: >up.txt; begin; says 1 '^Setup code'
+./gluur-watch $A "$(sed -n 's/^Setup code: //p' up.txt)" update good.update
+says 2 'web: listening'; ./gluur-watch $A - visit 9.0.1; says 1 'version 9.0.1 works and stays'
+if [ "$(stat -c '%u:%g %a' versions/9.0.1/gluur)" = "0:0 755" ]; then echo "ok    the new program belongs to root"; else echo "FAIL  $(stat -c '%u:%g %a' versions/9.0.1/gluur)"; fi
+./gluur-watch $A - update broken.update
+says 3 'web: listening'; ./gluur-watch $A - visit 9.0.1
+./gluur-watch $A - update next.update; says 4 'web: listening'
+# As in a power cut, twice before anybody could look.
+for i in 5 6; do kill -9 $P; none; begin; says $i 'web: listening'; done
+says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-watch $A - visit 9.0.1
+kill $P; none; cat up.txt; ls -ln versions versions/*
 echo "== end"
 poweroff -f
 INIT
@@ -81,6 +106,6 @@ else
     [ -w /dev/kvm ] && MACHINE="$MACHINE -enable-kvm -cpu host"
 fi
 # shellcheck disable=SC2086
-timeout 560 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 512 -smp 1 -nographic -no-reboot -nic none \
+timeout 800 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 512 -smp 1 -nographic -no-reboot -nic none \
     -kernel "$KERNEL" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | tee "out/root-$ARCH.txt"
 grep -q '^== end' "out/root-$ARCH.txt" && ! grep -q '^FAIL' "out/root-$ARCH.txt"

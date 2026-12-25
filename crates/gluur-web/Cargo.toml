@@ -15,6 +15,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 getrandom = "0.3"
 gluur-core.workspace = true
 gluur-rtc.workspace = true
+gluur-update.workspace = true
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rcgen.workspace = true

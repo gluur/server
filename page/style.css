@@ -50,7 +50,10 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .door button { width: 100%; }
 #passkey-login { margin-top: .75rem; }
 .print { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
-#offline .main { margin-top: 1.5rem; }
+#offline .main, #restart .main { margin-top: 1.5rem; }
+#restart progress { width: 100%; margin-top: 1.5rem; }
+details { margin-top: .75rem; }
+summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: pointer; }
 .brand { display: flex; align-items: center; gap: .75rem; margin-bottom: 2.5rem; }
 .brand img { display: block; }
 .wordmark {
@@ -99,7 +102,8 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 #drive .sessions div { overflow-wrap: anywhere; }
 .upload { display: grid; gap: .5rem; margin-bottom: 1rem; }
 .upload p { overflow-wrap: anywhere; }
-.upload progress { width: 100%; accent-color: var(--yellow); }
+.upload progress { width: 100%; }
+progress { accent-color: var(--yellow); }
 button[aria-pressed="true"] { background: var(--yellow); color: var(--ink); border-color: var(--yellow); }
 
 /* Settings */

@@ -243,6 +243,7 @@ pub async fn run(
     }
     let mut code = CLOSE_FULL;
     if accepted.await == Ok(true) {
+        app.updates.used();
         let mut alive = who.alive.clone();
         let mut signals = app.screen.clone();
         signals.mark_changed();

@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_update::link::{self, Info, Wish};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
@@ -292,11 +293,93 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(options: &Options) -> io::Result<()> {
+/// The process that installs an update, and what follows from that.
+struct Updating<'a> {
+    launcher: Option<&'a OwnedFd>,
+    role: Option<(Child, OwnedFd)>,
+    /// What to tell the launcher, and when: the browser should hear first how it went.
+    wish: Option<(Wish, Instant)>,
+}
+
+const ANSWER: Duration = Duration::from_secs(1);
+
+impl Updating<'_> {
+    fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
+        if self.launcher.is_none() || self.role.is_some() || self.wish.is_some() {
+            return Ok(());
+        }
+        let role = spawn("update", options)?;
+        let (a, b) = handoff::stream_pair()?;
+        handoff::send_to_role(&role.1, ToRole::Update(a))?;
+        web.give(ToRole::Update(b));
+        self.role = Some(role);
+        Ok(())
+    }
+
+    fn soon(&mut self, wish: Wish) {
+        self.wish = Some((wish, Instant::now() + ANSWER));
+    }
+
+    fn work(&mut self) -> io::Result<()> {
+        if let Some((child, control)) = &mut self.role
+            && child.try_wait()?.is_some()
+        {
+            // Only this role says that something is installed, and never the web role.
+            if let Ok(Some(text)) = link::receive(control)
+                && let Some(Wish::Try(v)) = Wish::read(&text)
+            {
+                self.soon(Wish::Try(v));
+            }
+            self.role = None;
+        }
+        if let Some((wish, at)) = self.wish
+            && Instant::now() >= at
+        {
+            self.wish = None;
+            self.tell(wish);
+        }
+        Ok(())
+    }
+
+    fn tell(&self, wish: Wish) {
+        if let Some(l) = self.launcher {
+            // If this fails it is gone, and then we end.
+            let _ = link::send(l, &wish.text());
+        }
+    }
+}
+
+/// Ends all roles in order: they do that by themselves when their links close.
+fn end(roles: &mut [Running], watch: &mut Watch) {
+    let children: Vec<Child> = roles
+        .iter_mut()
+        .filter_map(|r| r.running.take())
+        .map(|(child, _)| child)
+        .collect();
+    // Now, and not only when all have ended: that can take a while.
+    watch.release();
+    for mut c in children {
+        // If one does not end, the launcher kills all of them after a while.
+        let _ = c.wait();
+    }
+    watch.release();
+}
+
+/// Runs until the launcher goes away or wants something else. Without a launcher it runs for ever.
+pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Result<()> {
+    let mut options = options.clone();
+    options.info = info;
+    options.given.extend(["--info".into(), info.text()]);
+    let options = &options;
     crate::record("start", options)?;
     folders(options)?;
     prepare(options)?;
     let mut watch = Watch::new(options);
+    let mut updating = Updating {
+        launcher: launcher.as_ref(),
+        role: None,
+        wish: None,
+    };
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
         name,
@@ -305,6 +388,7 @@ pub fn run(options: &Options) -> io::Result<()> {
     });
     loop {
         let mut new = [false; NAMES.len()];
+        updating.work()?;
         if watch.too_long() {
             gluur_core::log!("start: a power button is down for too long");
             watch.release();
@@ -336,6 +420,8 @@ pub fn run(options: &Options) -> io::Result<()> {
         for (c, flags) in controls.iter().zip([PollFlags::IN, PollFlags::empty()]) {
             fds.extend(c.map(|c| PollFd::new(c, flags)));
         }
+        // The launcher says nothing more, but it can go away.
+        fds.extend(launcher.iter().map(|l| PollFd::new(l, PollFlags::IN)));
         let timeout = Timespec {
             tv_sec: 0,
             tv_nsec: wait.subsec_nanos().into(),
@@ -344,7 +430,11 @@ pub fn run(options: &Options) -> io::Result<()> {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             r => r?,
         };
-        let ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
+        let mut ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
+        if launcher.is_some() && ready.pop() == Some(true) {
+            end(&mut roles, &mut watch);
+            return Ok(());
+        }
         if controls[1].is_some() && ready.last() == Some(&true) {
             watch.release();
             // The process is gone in a moment, and then `check` sees it.
@@ -357,6 +447,14 @@ pub fn run(options: &Options) -> io::Result<()> {
             // On a device this goes to the small screen.
             Ok(Some(FromWeb::ShowCode(code))) => println!("Setup code: {code}"),
             Ok(Some(FromWeb::HideCode)) => println!("The setup code is no longer needed."),
+            Ok(Some(FromWeb::Update)) => {
+                // Perhaps there is not enough memory. Everything else goes on, and the web role gives up after a while.
+                if let Err(e) = updating.start(&roles[WEB], options) {
+                    gluur_core::log!("start: no update: {e}");
+                }
+            }
+            Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),
+            Ok(Some(FromWeb::Back)) => updating.soon(Wish::Back),
             // It ended; `check` sees that next time.
             Ok(None) => std::thread::sleep(wait),
             Err(e) => {

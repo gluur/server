@@ -12,6 +12,7 @@ mod live;
 mod media;
 mod passkey;
 mod send;
+mod update;
 
 use std::io;
 use std::net::SocketAddr;
@@ -39,6 +40,8 @@ pub struct Config {
     pub images: PathBuf,
     /// The link to the process that started us.
     pub control: OwnedFd,
+    /// What the starting process says about this version.
+    pub info: gluur_update::link::Info,
     /// Protects video packets, if the board has something for that.
     pub crypto: Option<OpenPacketCrypto>,
     /// Hand several video packets to the kernel at once, if it can do that.
@@ -52,6 +55,7 @@ struct App {
     screen: watch::Receiver<hub::Screen>,
     desk: watch::Receiver<hub::Desk>,
     control: Arc<UnixStream>,
+    updates: Arc<update::Updates>,
     images: media::Images,
 }
 
@@ -149,6 +153,7 @@ async fn web(
     let (desk_in, desk) = watch::channel(hub::Desk::default());
     let (crypto, groups) = (config.crypto, config.groups);
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
+    let updates = Arc::new(update::Updates::new(config.info, control.clone()));
     let app = Arc::new(App {
         auth,
         certificate: certificate.clone(),
@@ -156,12 +161,13 @@ async fn web(
         screen,
         desk,
         control: control.clone(),
+        updates: updates.clone(),
         images,
     });
     let router = http::router(app);
     tokio::select! {
         r = http::serve(listener, certificate, router) => r,
-        r = links(control, to_hub) => r,
+        r = links(control, to_hub, updates) => r,
     }
 }
 
@@ -172,7 +178,11 @@ fn stream(fd: OwnedFd) -> io::Result<UnixStream> {
 }
 
 /// Takes the connections to the other roles.
-async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>) -> io::Result<()> {
+async fn links(
+    control: Arc<UnixStream>,
+    hub: mpsc::Sender<ToHub>,
+    updates: Arc<update::Updates>,
+) -> io::Result<()> {
     loop {
         control.readable().await?;
         let message =
@@ -185,6 +195,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>) -> io::Result
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
+            Some(ToRole::Update(fd)) => {
+                updates.connected(stream(fd)?);
+                continue;
+            }
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }

@@ -23,6 +23,8 @@ pub enum ToRole {
     Input(OwnedFd),
     /// The other end is the drive role, or for the drive role the web role, for the messages in [`crate::media`].
     Drive(OwnedFd),
+    /// For the update role: an update comes from here. For the web role: send it there.
+    Update(OwnedFd),
 }
 
 /// From the web role.
@@ -32,6 +34,12 @@ pub enum FromWeb {
     ShowCode(String),
     /// The setup is done.
     HideCode,
+    /// Start the update role and connect it with us.
+    Update,
+    /// Somebody uses this version, so it stays.
+    Keep,
+    /// Go back to the version before.
+    Back,
 }
 
 /// Two connected sockets for this link.
@@ -55,6 +63,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Video(fd) => (1, fd),
         ToRole::Input(fd) => (2, fd),
         ToRole::Drive(fd) => (3, fd),
+        ToRole::Update(fd) => (4, fd),
     };
     let fds = [fd.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -101,6 +110,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (1, Some(fd)) => Ok(Some(ToRole::Video(fd))),
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
+        (4, Some(fd)) => Ok(Some(ToRole::Update(fd))),
         _ => bad("unknown message or no socket"),
     }
 }
@@ -113,6 +123,9 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.extend_from_slice(code.as_bytes());
         }
         FromWeb::HideCode => data.push(2),
+        FromWeb::Update => data.push(3),
+        FromWeb::Keep => data.push(4),
+        FromWeb::Back => data.push(5),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -141,6 +154,9 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             )))
         }
         [2] => Ok(Some(FromWeb::HideCode)),
+        [3] => Ok(Some(FromWeb::Update)),
+        [4] => Ok(Some(FromWeb::Keep)),
+        [5] => Ok(Some(FromWeb::Back)),
         _ => Err(bad()),
     }
 }
@@ -170,11 +186,20 @@ mod tests {
     #[test]
     fn only_clean_codes_are_shown() {
         let (starter, web) = pair().unwrap();
-        for m in [FromWeb::ShowCode("ABCD-2345".into()), FromWeb::HideCode] {
+        let plain = [
+            FromWeb::HideCode,
+            FromWeb::Update,
+            FromWeb::Keep,
+            FromWeb::Back,
+        ];
+        for m in plain
+            .into_iter()
+            .chain([FromWeb::ShowCode("ABCD-2345".into())])
+        {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
         }
-        for bad in [&b"\x01AB\x1b[2J"[..], b"\x01", b"\x03", &[1; 200]] {
+        for bad in [&b"\x01AB\x1b[2J"[..], b"\x01", b"\x06", b"\x03x", &[1; 200]] {
             rustix::net::send(&web, bad, SendFlags::empty()).unwrap();
             assert!(receive_from_web(&starter).is_err(), "{bad:?}");
         }

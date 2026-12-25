@@ -34,10 +34,18 @@ pub enum Role {
     Input,
     /// Changes the image in the virtual drive. That can wait for the computer, so the input role cannot do it.
     Drive,
+    /// Checks and installs one update, and ends.
+    Update,
 }
 
 impl Role {
-    pub const ALL: [Role; 4] = [Role::Web, Role::Video, Role::Input, Role::Drive];
+    pub const ALL: [Role; 5] = [
+        Role::Web,
+        Role::Video,
+        Role::Input,
+        Role::Drive,
+        Role::Update,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -45,6 +53,7 @@ impl Role {
             Role::Video => "video",
             Role::Input => "input",
             Role::Drive => "drive",
+            Role::Update => "update",
         }
     }
 
@@ -55,6 +64,8 @@ impl Role {
             Role::Video => 8102,
             Role::Input => 8103,
             Role::Drive => 8104,
+            // What it installs is started by root, so it must belong to root. See `without_rights`.
+            Role::Update => 0,
         }
     }
 }
@@ -75,9 +86,13 @@ impl Place {
             Role::Video => options.state.join("video"),
             Role::Input => options.state.join(NOTHING),
             Role::Drive => options.state.join(DRIVE),
+            Role::Update => match &options.versions {
+                Some(f) => f.clone(),
+                None => options.state.join(NOTHING),
+            },
         };
         // The simulated input finds the simulated screen by name, so these two must see it.
-        let sees_all = options.board == "sim" && role != Role::Web;
+        let sees_all = options.board == "sim" && !matches!(role, Role::Web | Role::Update);
         if sees_all || !is_root() {
             return Place {
                 role,
@@ -223,12 +238,33 @@ pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives up all special rights of root for good. What is left is a user that owns the files of root.
+fn without_rights() -> io::Result<()> {
+    use rustix::thread::{CapabilitySet as Set, CapabilitySets, capabilities, set_capabilities};
+    rustix::thread::set_thread_groups(&[])?;
+    let none = CapabilitySets {
+        effective: Set::empty(),
+        permitted: Set::empty(),
+        inheritable: Set::empty(),
+    };
+    set_capabilities(None, none)?;
+    // The filter and `no_new_privs` keep it from getting them back with another program.
+    if !capabilities(None)?.permitted.is_empty() {
+        return Err(io::Error::other("root rights are still there"));
+    }
+    rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    Ok(())
+}
+
 /// Changes the user for good.
 pub fn become_user(role: Role) -> io::Result<()> {
     // These change one thread only, so there must not be others that keep the old rights.
     let threads = rustix::thread::gettid() == rustix::process::getpid();
     if !threads {
         return Err(io::Error::other("only the first thread can do this"));
+    }
+    if role == Role::Update {
+        return without_rights();
     }
     let (user, group) = (Uid::from_raw(role.id()), Gid::from_raw(role.id()));
     rustix::thread::set_thread_groups(&[])?;
@@ -335,6 +371,27 @@ const DRIVE_CALLS: Calls = &[
     libc::SYS_statx,
 ];
 
+/// Files in its own folder.
+const UPDATE: Calls = &[
+    libc::SYS_fstat,
+    libc::SYS_fsync,
+    libc::SYS_getdents64,
+    libc::SYS_mkdirat,
+    libc::SYS_newfstatat,
+    libc::SYS_openat,
+    libc::SYS_renameat2,
+    libc::SYS_statx,
+    libc::SYS_unlinkat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_mkdir,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_rename,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_rmdir,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_unlink,
+];
+
 const NON_BLOCKING: u32 = 0x5421;
 
 fn install(role: Role) -> io::Result<()> {
@@ -342,6 +399,7 @@ fn install(role: Role) -> io::Result<()> {
     let own: Calls = match role {
         Role::Web => WEB,
         Role::Drive => DRIVE_CALLS,
+        Role::Update => UPDATE,
         Role::Video | Role::Input => &[],
     };
     for c in COMMON.iter().chain(own) {
@@ -363,7 +421,7 @@ fn install(role: Role) -> io::Result<()> {
     let requests: &[u32] = match role {
         Role::Web => &board_sg2002::PACKET_REQUESTS,
         Role::Video => &board_sg2002::VIDEO_REQUESTS,
-        Role::Input | Role::Drive => &[],
+        Role::Input | Role::Drive | Role::Update => &[],
     };
     let requests = requests.iter().chain([&NON_BLOCKING]);
     calls.insert(

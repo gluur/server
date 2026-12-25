@@ -92,6 +92,11 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
+        Self::with(&[])
+    }
+
+    /// With more options.
+    pub fn with(options: &[&str]) -> Self {
         let dir = Dir::new();
         let mut child = Command::new(PROGRAM)
             .args([
@@ -103,6 +108,7 @@ impl Server {
                 "--state",
             ])
             .arg(&dir.0)
+            .args(options)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

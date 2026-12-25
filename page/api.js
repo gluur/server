@@ -67,10 +67,17 @@ export function problem(reply, wrong) {
     case "inserted": return "The computer uses this image. Eject it first.";
     case "uploading": return "An upload is going on. Try again in a moment.";
     case "gone": return "This image is no longer there.";
-    case "full": return "There is not enough room on the device. Delete an image first.";
+    case "full": return "There is not enough room on the device.";
     case "address": return "Passkeys do not work under this address.";
     case "passkeys": return "There are too many passkeys. Remove one first.";
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
+    case "no-updates": return "This is not possible on this device.";
+    case "form": return "This file is not an update for Gluur.";
+    case "signature": return "This update is not signed by the makers of Gluur, so it was not installed.";
+    case "board": return "This update is for another device.";
+    case "old": return "This version is not newer than the one that runs.";
+    case "damaged": return "This file is damaged. Download it again.";
+    case "cut": return "The upload stopped too early. Try again.";
     case "offline": return "The device does not answer. Check the network.";
     default: return "Something went wrong. Reload the page and try again.";
   }

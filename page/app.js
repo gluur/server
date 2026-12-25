@@ -8,11 +8,13 @@ import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
+import { goBack, install, restarted, showVersion } from "./update.js";
 
 const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
 const login = get("login", HTMLFormElement);
 const offline = get("offline", HTMLElement);
+const restart = get("restart", HTMLElement);
 const livePage = get("live", HTMLElement);
 const stage = get("stage", HTMLElement);
 const statusLine = get("status", HTMLElement);
@@ -32,7 +34,7 @@ const value = (id) => get(id, HTMLInputElement).value;
 
 /** @param {HTMLElement} screen */
 function show(screen) {
-  for (const e of [setup, login, offline]) e.hidden = e !== screen;
+  for (const e of [setup, login, offline, restart]) e.hidden = e !== screen;
   door.hidden = screen === livePage;
   livePage.hidden = screen !== livePage;
   if (screen !== livePage) {
@@ -41,7 +43,7 @@ function show(screen) {
     keysPanel.hidePopover();
     powerPanel.hidePopover();
     drivePanel.hidePopover();
-    /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button"))?.focus();
+    /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button:not([hidden])"))?.focus();
   }
 }
 
@@ -324,6 +326,8 @@ get("settings-open", HTMLButtonElement).addEventListener("click", () => {
   listSessions();
   listPasskeys();
   showCertificate();
+  showVersion();
+  for (const d of settings.querySelectorAll("details")) d.open = false;
 });
 
 /** A short name for a browser, from what it says about itself. @param {string} agent */
@@ -386,7 +390,7 @@ async function listPasskeys() {
   const no = obstacle();
   get("passkeys-obstacle", HTMLElement).textContent = no;
   get("passkeys-obstacle", HTMLElement).hidden = !no;
-  get("passkey", HTMLFormElement).hidden = Boolean(no);
+  get("passkey-part", HTMLElement).hidden = Boolean(no);
   const r = await call("GET", "/api/passkeys");
   if (r.error === "login") return show(login);
   text.textContent = r.ok ? "" : problem(r, "");
@@ -431,7 +435,7 @@ async function showCertificate() {
     ? "This device uses the certificate that you gave it."
     : "This device made its own certificate, so browsers show a warning. If you have one for the name of this device, choose it here.";
   get("certificate-print", HTMLElement).textContent = r.data.fingerprint;
-  get("certificate-reset", HTMLFormElement).hidden = !r.data.own;
+  get("certificate-reset-part", HTMLElement).hidden = !r.data.own;
 }
 
 /** After another certificate the browser must connect again, and it may show a warning first. @param {import("./api.js").Reply} r */
@@ -451,6 +455,36 @@ onSubmit(get("certificate", HTMLFormElement), async () => {
 
 onSubmit(get("certificate-reset", HTMLFormElement), async () =>
   newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));
+
+/** The device starts another version. @param {string} title @param {string} text */
+async function restarting(title, text) {
+  get("restart-title", HTMLElement).textContent = title;
+  get("restart-text", HTMLElement).textContent = text;
+  get("restart-bar", HTMLElement).hidden = false;
+  get("restart-button", HTMLElement).hidden = true;
+  show(restart);
+  // The other version has another page too.
+  if (await restarted()) return location.reload();
+  get("restart-title", HTMLElement).textContent = "The device does not answer yet";
+  get("restart-text", HTMLElement).textContent = "If the new version does not work, the old one comes back by itself. That can take 10 minutes.";
+  get("restart-bar", HTMLElement).hidden = true;
+  get("restart-button", HTMLElement).hidden = false;
+}
+get("restart-button", HTMLButtonElement).addEventListener("click", () => location.reload());
+
+onSubmit(get("update", HTMLFormElement), async () => {
+  const file = get("update-file", HTMLInputElement).files?.[0];
+  if (!file) return "Choose a file.";
+  const text = await install(file, value("update-password"));
+  if (!text) restarting("Starting the new version\u2026", "Log in again afterwards. Otherwise the old version comes back after 10 minutes.");
+  return text;
+});
+
+onSubmit(get("back", HTMLFormElement), async () => {
+  const text = await goBack(value("back-password"));
+  if (!text) restarting("Starting the version before\u2026", "Log in again afterwards.");
+  return text;
+});
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {
   await call("POST", "/api/logout", {});

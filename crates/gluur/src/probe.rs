@@ -288,7 +288,8 @@ pub fn test(options: &Options) -> io::Result<bool> {
             // Without root there is no filter that knows files, only one that forbids to open any, which the web role may.
             if !root
                 && (!options.filter
-                    || (matches!(role, Role::Web | Role::Drive) && is_about_files(what)))
+                    || (matches!(role, Role::Web | Role::Drive | Role::Update)
+                        && is_about_files(what)))
             {
                 continue;
             }
@@ -302,7 +303,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
                 Result::Broken(why) => line(false, format!("{name}, {what}: {why}")),
             }
         }
-        let own = (role == Role::Web).then_some("use its own folder");
+        let own = matches!(role, Role::Web | Role::Update).then_some("use its own folder");
         for what in own
             .into_iter()
             .chain(["start a thread"])
@@ -330,7 +331,8 @@ pub fn test(options: &Options) -> io::Result<bool> {
             }
         }
         // The user alone, without the other two layers. What the devices allow is set by the system, not by us.
-        if root && wanted("user") {
+        // The update role stays root without the rights of root, so there only the other two layers count.
+        if root && wanted("user") && role != Role::Update {
             let password = (role != Role::Web).then_some("read the password");
             for what in password
                 .into_iter()

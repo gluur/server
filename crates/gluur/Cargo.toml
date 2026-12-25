@@ -12,6 +12,7 @@ board-sg2002.workspace = true
 board-sim.workspace = true
 gluur-core.workspace = true
 gluur-rtc.workspace = true
+gluur-update.workspace = true
 gluur-usb.workspace = true
 gluur-web.workspace = true
 libc = "0.2"
@@ -27,6 +28,7 @@ gluur-client = { path = "../../tools/client" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 rcgen.workspace = true
+ring.workspace = true
 serde_json = "1"
 tokio.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

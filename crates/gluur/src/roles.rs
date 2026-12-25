@@ -51,6 +51,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                     _ => place.inside.join("images"),
                 },
                 control,
+                info: options.info,
                 crypto: engine.then_some(board_sg2002::packet_crypto),
                 groups: options.groups,
             })?;
@@ -91,7 +92,62 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 None => idle(&control),
             }
         }
+        "update" => {
+            let place = Place::new(Role::Update, options);
+            // Root starts these files, so nobody else may write them.
+            rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+            sandbox::enter(&place, layers)?;
+            update(&control, options, &place)
+        }
         _ => Err(io::Error::other("unknown role")),
+    }
+}
+
+/// A sender that says nothing for so long is gone.
+const SILENT: Timespec = Timespec {
+    tv_sec: 30,
+    tv_nsec: 0,
+};
+
+/// Reads from the web role, but not for ever.
+struct Patient(File);
+
+impl io::Read for Patient {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let mut fds = [PollFd::new(&self.0, PollFlags::IN)];
+        if poll(&mut fds, Some(&SILENT))? == 0 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.read(to)
+    }
+}
+
+/// Checks and installs one update.
+fn update(control: &OwnedFd, options: &Options, place: &Place) -> io::Result<()> {
+    use gluur_update::link::{self, Wish};
+    let Some(ToRole::Update(from)) = handoff::receive_in_role(control)? else {
+        return Ok(());
+    };
+    let mut from = Patient(from.into());
+    let running = options.info.version;
+    let keys = &options.update_keys;
+    let done =
+        gluur_update::package::install(&mut from, keys, &options.board, running, &place.inside);
+    let answer = match done {
+        Ok(v) => [&[0], v.to_string().as_bytes()].concat(),
+        Err(p) => vec![p as u8],
+    };
+    // The browser may be gone. That changes nothing.
+    let _ = rustix::net::send(&from.0, &answer, SendFlags::NOSIGNAL);
+    match done {
+        Ok(v) => {
+            gluur_core::log!("update: version {v} is installed");
+            link::send(control, &Wish::Try(v).text())
+        }
+        Err(p) => {
+            gluur_core::log!("update: refused: {p:?}");
+            Ok(())
+        }
     }
 }
 
@@ -251,7 +307,7 @@ fn wait<M: Message>(
     if ready[0] {
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
-            Some(ToRole::Drive(_)) => {}
+            Some(ToRole::Drive(_) | ToRole::Update(_)) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),
