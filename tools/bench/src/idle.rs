@@ -85,6 +85,9 @@ fn measure(child: &mut std::process::Child) -> Result<()> {
         s.read_exact(&mut [0; 5])?;
         open.push(s);
     }
-    println!("idle with {CONNECTIONS} open TLS connections: {}", memory(child.id())?);
+    println!(
+        "idle with {CONNECTIONS} open TLS connections: {}",
+        memory(child.id())?
+    );
     Ok(())
 }

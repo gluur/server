@@ -12,6 +12,12 @@ pub fn enter() -> io::Result<()> {
     rustix::thread::set_no_new_privs(true)?;
     // No memory dumps with keys in them, and other processes of the same user cannot look into this one.
     rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
-    rustix::process::setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) })?;
+    rustix::process::setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    )?;
     Ok(())
 }

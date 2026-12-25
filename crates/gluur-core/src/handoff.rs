@@ -59,7 +59,12 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
     if !extra.push(SendAncillaryMessage::ScmRights(&fds)) {
         return Err(io::Error::other("no room for a socket"));
     }
-    rustix::net::sendmsg(to, &[IoSlice::new(&[kind])], &mut extra, SendFlags::NOSIGNAL)?;
+    rustix::net::sendmsg(
+        to,
+        &[IoSlice::new(&[kind])],
+        &mut extra,
+        SendFlags::NOSIGNAL,
+    )?;
     Ok(())
 }
 
@@ -82,7 +87,11 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         _ => None,
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    if got.bytes != 1 || got.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    if got.bytes != 1
+        || got
+            .flags
+            .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
         return bad("bad message");
     }
     match (data[0], fd) {
@@ -117,10 +126,15 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
     let data = data.get(..n).ok_or_else(bad)?;
     match data {
         [1, code @ ..] if (4..=16).contains(&code.len()) => {
-            if !code.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'-') {
+            if !code
+                .iter()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'-')
+            {
                 return Err(bad());
             }
-            Ok(Some(FromWeb::ShowCode(String::from_utf8_lossy(code).into_owned())))
+            Ok(Some(FromWeb::ShowCode(
+                String::from_utf8_lossy(code).into_owned(),
+            )))
         }
         [2] => Ok(Some(FromWeb::HideCode)),
         _ => Err(bad()),

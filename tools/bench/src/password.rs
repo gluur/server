@@ -7,7 +7,17 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use crate::Result;
 
 /// Memory in MiB and passes.
-const SETTINGS: &[(u32, u32)] = &[(8, 1), (8, 4), (12, 3), (19, 2), (32, 1), (32, 3), (46, 1), (64, 1), (64, 3)];
+const SETTINGS: &[(u32, u32)] = &[
+    (8, 1),
+    (8, 4),
+    (12, 3),
+    (19, 2),
+    (32, 1),
+    (32, 3),
+    (46, 1),
+    (64, 1),
+    (64, 3),
+];
 /// Stop when one setting takes longer than this, because the next takes longer still.
 const LONGEST: f64 = 6.0;
 
@@ -31,7 +41,11 @@ pub fn run() -> Result<()> {
         let mut out = [0; 32];
         let start = Instant::now();
         argon
-            .hash_password_into(b"correct horse battery staple", b"0123456789abcdef", &mut out)
+            .hash_password_into(
+                b"correct horse battery staple",
+                b"0123456789abcdef",
+                &mut out,
+            )
             .map_err(|e| e.to_string())?;
         let t = start.elapsed().as_secs_f64();
         println!("password Argon2id {mib} MB, {passes} passes: {t:.2} s");

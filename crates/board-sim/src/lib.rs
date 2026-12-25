@@ -1,8 +1,8 @@
 //! A simulated board: a drawn screen that shows the keys and the mouse it receives. It runs on any Linux PC.
 
+mod input;
 #[allow(dead_code)]
 mod mit;
-mod input;
 mod screen;
 mod video;
 

@@ -28,7 +28,14 @@ impl Role {
     fn spawn(&mut self, options: &Options) -> io::Result<()> {
         let (ours, theirs) = handoff::pair()?;
         let child = Command::new(std::env::current_exe()?)
-            .args(["role", self.name, "--board", &options.board, "--listen", &options.listen.to_string()])
+            .args([
+                "role",
+                self.name,
+                "--board",
+                &options.board,
+                "--listen",
+                &options.listen.to_string(),
+            ])
             .arg("--state")
             .arg(&options.state)
             .env_clear()
@@ -59,11 +66,20 @@ impl Role {
 }
 
 fn folder(path: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
 }
 
 fn connect(web: &Role, other: &Role) -> io::Result<()> {
-    let message = |fd| if other.name == "video" { ToRole::Video(fd) } else { ToRole::Input(fd) };
+    let message = |fd| {
+        if other.name == "video" {
+            ToRole::Video(fd)
+        } else {
+            ToRole::Input(fd)
+        }
+    };
     let (a, b) = handoff::stream_pair()?;
     web.give(message(a));
     other.give(message(b));
@@ -74,7 +90,11 @@ pub fn run(options: &Options) -> io::Result<()> {
     folder(&options.state.join("web"))?;
     folder(&options.state.join("sim"))?;
     let now = Instant::now();
-    let mut roles = NAMES.map(|name| Role { name, running: None, start: now });
+    let mut roles = NAMES.map(|name| Role {
+        name,
+        running: None,
+        start: now,
+    });
     loop {
         let mut new = [false; NAMES.len()];
         for (role, new) in roles.iter_mut().zip(&mut new) {
@@ -96,7 +116,10 @@ pub fn run(options: &Options) -> io::Result<()> {
             continue;
         };
         let mut fds = [PollFd::new(control, PollFlags::IN)];
-        let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos().into() };
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: wait.subsec_nanos().into(),
+        };
         match poll(&mut fds, Some(&timeout)) {
             Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             r => r?,

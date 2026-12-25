@@ -56,7 +56,9 @@ impl From<Denied> for Refusal {
         match d {
             Denied::Wrong => Refusal(StatusCode::FORBIDDEN, "wrong", None),
             // Round up, so that the next try is not too early.
-            Denied::Wait(t) => Refusal(StatusCode::TOO_MANY_REQUESTS, "wait", Some(t.as_secs() + 1)),
+            Denied::Wait(t) => {
+                Refusal(StatusCode::TOO_MANY_REQUESTS, "wait", Some(t.as_secs() + 1))
+            }
             Denied::Busy => Refusal(StatusCode::SERVICE_UNAVAILABLE, "busy", None),
             Denied::Unfit => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "unfit", None),
             Denied::State => Refusal(StatusCode::CONFLICT, "state", None),
@@ -88,7 +90,11 @@ impl<S: Sync> FromRequestParts<S> for Ends {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
-        parts.extensions.get::<Ends>().copied().ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+        parts
+            .extensions
+            .get::<Ends>()
+            .copied()
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 
@@ -99,7 +105,10 @@ impl<S: Sync> FromRequestParts<S> for Browser {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let name = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
+        let name = parts
+            .headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok());
         Ok(Browser(name.unwrap_or_default().to_owned()))
     }
 }
@@ -117,13 +126,16 @@ fn from_our_page(headers: &HeaderMap) -> bool {
         return false;
     };
     let site = headers.get("sec-fetch-site");
-    origin.strip_prefix("https://").is_some_and(|o| o.eq_ignore_ascii_case(host))
+    origin
+        .strip_prefix("https://")
+        .is_some_and(|o| o.eq_ignore_ascii_case(host))
         && site.is_none_or(|s| s == "same-origin")
 }
 
 /// Checks and headers for every request.
 async fn guard(request: Request, next: Next) -> Response {
-    let changes = request.method() != Method::GET || request.headers().contains_key(header::UPGRADE);
+    let changes =
+        request.method() != Method::GET || request.headers().contains_key(header::UPGRADE);
     let mut response = if changes && !from_our_page(request.headers()) {
         Refusal(StatusCode::FORBIDDEN, "origin", None).into_response()
     } else {
@@ -140,8 +152,14 @@ async fn guard(request: Request, next: Next) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (HeaderName::from_static("cross-origin-opener-policy"), "same-origin"),
-        (HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
+        (
+            HeaderName::from_static("cross-origin-opener-policy"),
+            "same-origin",
+        ),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
         (
             HeaderName::from_static("permissions-policy"),
             "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), display-capture=()",
@@ -149,7 +167,8 @@ async fn guard(request: Request, next: Next) -> Response {
     ] {
         h.insert(name, HeaderValue::from_static(value));
     }
-    h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
@@ -187,7 +206,8 @@ fn asset(a: &'static Asset, tag: &HeaderValue, headers: &HeaderMap) -> Response 
     };
     r.headers_mut().insert(header::ETAG, tag.clone());
     // Keep it, but ask each time, so that a new version shows at once.
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r
 }
 
@@ -204,12 +224,21 @@ pub fn router(app: Arc<App>) -> Router {
     for a in ASSETS {
         let tag = format!("\"{}\"", files::hex(&Sha256::digest(a.data)[..8]));
         let tag = HeaderValue::try_from(tag).expect("a quoted number");
-        r = r.route(a.path, get(move |h: HeaderMap| async move { asset(a, &tag, &h) }));
+        r = r.route(
+            a.path,
+            get(move |h: HeaderMap| async move { asset(a, &tag, &h) }),
+        );
     }
-    r.fallback(async || (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, HTML)], "Not found"))
-        .layer(DefaultBodyLimit::max(BODY))
-        .layer(middleware::from_fn(guard))
-        .with_state(app)
+    r.fallback(async || {
+        (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, HTML)],
+            "Not found",
+        )
+    })
+    .layer(DefaultBodyLimit::max(BODY))
+    .layer(middleware::from_fn(guard))
+    .with_state(app)
 }
 
 async fn state(State(app): State<Arc<App>>, who: Result<SignedIn, Refusal>) -> Response {
@@ -235,7 +264,10 @@ async fn setup(
     Browser(browser): Browser,
     Json(b): Json<Setup>,
 ) -> Result<Response, Refusal> {
-    let c = app.auth.setup(ends.remote.ip(), &browser, &b.code, b.password).await?;
+    let c = app
+        .auth
+        .setup(ends.remote.ip(), &browser, &b.code, b.password)
+        .await?;
     app.hide_code();
     crate::log("the setup is done");
     Ok(with_cookie(&c, true))
@@ -287,7 +319,10 @@ async fn password(
     Browser(browser): Browser,
     Json(b): Json<NewPassword>,
 ) -> Result<Response, Refusal> {
-    let c = app.auth.change_password(ends.remote.ip(), &browser, b.old, b.new).await?;
+    let c = app
+        .auth
+        .change_password(ends.remote.ip(), &browser, b.old, b.new)
+        .await?;
     crate::log("the password was changed; all other sessions ended");
     Ok(with_cookie(&c, true))
 }
@@ -323,7 +358,11 @@ async fn live_connection(
 pub async fn serve(listener: TcpListener, tls: TlsAcceptor, router: Router) -> io::Result<()> {
     let places = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
-        let place = places.clone().acquire_owned().await.map_err(io::Error::other)?;
+        let place = places
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
         let (socket, remote) = match listener.accept().await {
             Ok(c) => c,
             Err(_) => {
@@ -341,9 +380,13 @@ pub async fn serve(listener: TcpListener, tls: TlsAcceptor, router: Router) -> i
 }
 
 async fn connection(socket: TcpStream, remote: SocketAddr, tls: TlsAcceptor, router: Router) {
-    let Ok(local) = socket.local_addr() else { return };
+    let Ok(local) = socket.local_addr() else {
+        return;
+    };
     let _ = socket.set_nodelay(true);
-    let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else { return };
+    let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else {
+        return;
+    };
     let ends = Ends { remote, local };
     let service = router.layer(axum::Extension(ends));
     let _ = hyper::server::conn::http1::Builder::new()
@@ -370,8 +413,15 @@ mod tests {
     #[test]
     fn only_our_own_page_may_change_things() {
         let host = ("host", "kvm.local:8443");
-        assert!(from_our_page(&headers(&[host, ("origin", "https://kvm.local:8443")])));
-        assert!(from_our_page(&headers(&[host, ("origin", "https://kvm.local:8443"), ("sec-fetch-site", "same-origin")])));
+        assert!(from_our_page(&headers(&[
+            host,
+            ("origin", "https://kvm.local:8443")
+        ])));
+        assert!(from_our_page(&headers(&[
+            host,
+            ("origin", "https://kvm.local:8443"),
+            ("sec-fetch-site", "same-origin")
+        ])));
         for bad in [
             &[host][..],
             &[("origin", "https://kvm.local:8443")],
@@ -380,8 +430,16 @@ mod tests {
             &[host, ("origin", "https://kvm.local")],
             &[host, ("origin", "https://kvm.local:8443.evil.example")],
             &[host, ("origin", "https://evil.example")],
-            &[host, ("origin", "https://kvm.local:8443"), ("sec-fetch-site", "cross-site")],
-            &[host, ("origin", "https://kvm.local:8443"), ("origin", "https://evil.example")],
+            &[
+                host,
+                ("origin", "https://kvm.local:8443"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            &[
+                host,
+                ("origin", "https://kvm.local:8443"),
+                ("origin", "https://evil.example"),
+            ],
         ] {
             assert!(!from_our_page(&headers(bad)), "{bad:?}");
         }
@@ -389,8 +447,20 @@ mod tests {
 
     #[test]
     fn the_cookie_is_found_among_others() {
-        assert_eq!(cookie(&headers(&[("cookie", "a=b; __Host-gluur=12; c=d")])), Some("12"));
-        assert_eq!(cookie(&headers(&[("cookie", "a=b"), ("cookie", "__Host-gluur=12")])), Some("12"));
-        assert_eq!(cookie(&headers(&[("cookie", "x__Host-gluur=12; __Host-gluur2=3")])), None);
+        assert_eq!(
+            cookie(&headers(&[("cookie", "a=b; __Host-gluur=12; c=d")])),
+            Some("12")
+        );
+        assert_eq!(
+            cookie(&headers(&[
+                ("cookie", "a=b"),
+                ("cookie", "__Host-gluur=12")
+            ])),
+            Some("12")
+        );
+        assert_eq!(
+            cookie(&headers(&[("cookie", "x__Host-gluur=12; __Host-gluur2=3")])),
+            None
+        );
     }
 }

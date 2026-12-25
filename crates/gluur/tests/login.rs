@@ -20,26 +20,49 @@ async fn closed(page: &mut common::Page) -> u16 {
         }
         0
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), end).await.expect("still open")
+    tokio::time::timeout(std::time::Duration::from_secs(10), end)
+        .await
+        .expect("still open")
 }
 
 #[tokio::test]
 async fn from_the_first_start_to_the_end_of_a_session() {
     let server = Server::start();
     let mut c = server.client();
-    assert_eq!(c.call("GET", "/api/state", None).await.1, json!({ "setup": true, "signedIn": false }));
+    assert_eq!(
+        c.call("GET", "/api/state", None).await.1,
+        json!({ "setup": true, "signedIn": false })
+    );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
-    assert_eq!(c.setup("AAAA-AAAA", PASSWORD).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(c.setup(&server.code(), "short").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        c.setup("AAAA-AAAA", PASSWORD).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        c.setup(&server.code(), "short").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     assert_eq!(c.setup(&server.code(), PASSWORD).await.0, StatusCode::OK);
     server.output.wait("The setup code is no longer needed.");
-    assert_eq!(c.call("GET", "/api/state", None).await.1, json!({ "setup": false, "signedIn": true }));
-    assert_eq!(server.client().setup(&server.code(), PASSWORD).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        c.call("GET", "/api/state", None).await.1,
+        json!({ "setup": false, "signedIn": true })
+    );
+    assert_eq!(
+        server.client().setup(&server.code(), PASSWORD).await.0,
+        StatusCode::CONFLICT
+    );
 
     let mut other = server.client();
-    assert_eq!(other.call("GET", "/api/sessions", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        other.call("GET", "/api/sessions", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let (status, body) = other.login("wrong password").await;
-    assert_eq!((status, &body["error"]), (StatusCode::FORBIDDEN, &json!("wrong")));
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::FORBIDDEN, &json!("wrong"))
+    );
     assert_eq!(other.login(PASSWORD).await.0, StatusCode::OK);
 
     // The first browser ends the session of the second; its open page closes too.
@@ -47,20 +70,44 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let (_, list) = c.call("GET", "/api/sessions", None).await;
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 2);
-    let id = list.iter().find(|s| s["current"] == false).unwrap()["id"].as_str().unwrap();
-    assert_eq!(c.call("DELETE", &format!("/api/sessions/{id}"), None).await.0, StatusCode::OK);
+    let id = list.iter().find(|s| s["current"] == false).unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        c.call("DELETE", &format!("/api/sessions/{id}"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
     assert_eq!(closed(&mut page).await, 4001);
-    assert_eq!(other.call("GET", "/api/sessions", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        other.call("GET", "/api/sessions", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
 
     // A new password ends everything else.
     assert_eq!(other.login(PASSWORD).await.0, StatusCode::OK);
     let mut page = other.page().await;
     let change = json!({ "old": PASSWORD, "new": "another password" });
-    assert_eq!(c.call("POST", "/api/password", Some(change)).await.0, StatusCode::OK);
+    assert_eq!(
+        c.call("POST", "/api/password", Some(change)).await.0,
+        StatusCode::OK
+    );
     assert_eq!(closed(&mut page).await, 4001);
-    assert_eq!(c.call("GET", "/api/sessions", None).await.1.as_array().unwrap().len(), 1);
+    assert_eq!(
+        c.call("GET", "/api/sessions", None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
-    assert_eq!(c.call("POST", "/api/logout", Some(json!({}))).await.0, StatusCode::OK);
+    assert_eq!(
+        c.call("POST", "/api/logout", Some(json!({}))).await.0,
+        StatusCode::OK
+    );
     assert!(c.cookie.is_none());
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::FORBIDDEN);
     assert_eq!(c.login("another password").await.0, StatusCode::OK);
@@ -68,7 +115,10 @@ async fn from_the_first_start_to_the_end_of_a_session() {
         c.login("wrong password").await;
     }
     let (status, body) = c.login("another password").await;
-    assert_eq!((status, &body["error"]), (StatusCode::TOO_MANY_REQUESTS, &json!("wait")));
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::TOO_MANY_REQUESTS, &json!("wait"))
+    );
     assert!(body["seconds"].as_u64().unwrap() >= 1);
 }
 
@@ -83,11 +133,27 @@ async fn requests_from_other_sites_are_refused() {
         }
         r.body(Full::from("{}")).unwrap()
     };
-    for origin in [None, Some("null"), Some("https://evil.example"), Some("http://127.0.0.1")] {
-        assert_eq!(c.send(request(origin)).await.status(), StatusCode::FORBIDDEN, "{origin:?}");
-        assert_eq!(c.live(origin).await.err(), Some(StatusCode::FORBIDDEN), "{origin:?}");
+    for origin in [
+        None,
+        Some("null"),
+        Some("https://evil.example"),
+        Some("http://127.0.0.1"),
+    ] {
+        assert_eq!(
+            c.send(request(origin)).await.status(),
+            StatusCode::FORBIDDEN,
+            "{origin:?}"
+        );
+        assert_eq!(
+            c.live(origin).await.err(),
+            Some(StatusCode::FORBIDDEN),
+            "{origin:?}"
+        );
     }
-    assert_eq!(server.client().live(Some(&c.origin())).await.err(), Some(StatusCode::UNAUTHORIZED));
+    assert_eq!(
+        server.client().live(Some(&c.origin())).await.err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
     // The session is still there.
     assert!(c.live(Some(&c.origin())).await.is_ok());
 }
@@ -97,9 +163,14 @@ async fn every_answer_has_the_protecting_headers() {
     let server = Server::start();
     let c = server.client();
     for path in ["/", "/app.js", "/api/state", "/api/sessions", "/nothing"] {
-        let r = c.send(Request::get(path).body(Full::default()).unwrap()).await;
+        let r = c
+            .send(Request::get(path).body(Full::default()).unwrap())
+            .await;
         let csp = r.headers()["content-security-policy"].to_str().unwrap();
-        assert!(csp.contains("default-src 'none'") && !csp.contains("unsafe"), "{path}");
+        assert!(
+            csp.contains("default-src 'none'") && !csp.contains("unsafe"),
+            "{path}"
+        );
         assert_eq!(r.headers()["x-content-type-options"], "nosniff");
         assert_eq!(r.headers()["referrer-policy"], "no-referrer");
         assert!(r.headers().get("access-control-allow-origin").is_none());
@@ -111,7 +182,9 @@ async fn junk_does_not_stop_the_web_role() {
     let server = Server::start();
     let mut c = server.owner().await;
     // Not TLS at all.
-    let mut tcp = tokio::net::TcpStream::connect(server.address).await.unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(server.address)
+        .await
+        .unwrap();
     tcp.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
     let _ = tcp.read_to_end(&mut Vec::new()).await;
     // Not HTTP.
@@ -120,9 +193,20 @@ async fn junk_does_not_stop_the_web_role() {
     let _ = tls.read_to_end(&mut Vec::new()).await;
     // Bodies that are too large, of the wrong kind, or have unknown fields.
     let big = json!({ "password": "x".repeat(10_000) });
-    assert_eq!(c.call("POST", "/api/login", Some(big)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
-    for body in [json!(1), json!({}), json!({ "password": 1 }), json!({ "password": "", "x": 1 })] {
-        assert_eq!(c.call("POST", "/api/login", Some(body)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        c.call("POST", "/api/login", Some(big)).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    for body in [
+        json!(1),
+        json!({}),
+        json!({ "password": 1 }),
+        json!({ "password": "", "x": 1 }),
+    ] {
+        assert_eq!(
+            c.call("POST", "/api/login", Some(body)).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
     let bad = [
         Message::binary(vec![]),
@@ -140,13 +224,19 @@ async fn junk_does_not_stop_the_web_role() {
     }
     // An offer that is no offer is refused, but the page can go on.
     let mut page = c.page().await;
-    page.send(Message::text(r#"{"type":"offer","sdp":"junk"}"#)).await.unwrap();
+    page.send(Message::text(r#"{"type":"offer","sdp":"junk"}"#))
+        .await
+        .unwrap();
     loop {
         let m = page.next().await.unwrap().unwrap();
         if m.is_text() && m.to_text().unwrap().contains("refused") {
             break;
         }
     }
-    assert_eq!(server.record(), "", "nothing may reach the attached computer");
+    assert_eq!(
+        server.record(),
+        "",
+        "nothing may reach the attached computer"
+    );
     assert_eq!(c.call("GET", "/api/sessions", None).await.0, StatusCode::OK);
 }

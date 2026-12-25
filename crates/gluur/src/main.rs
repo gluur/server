@@ -35,7 +35,11 @@ fn options(args: &[String]) -> Result<Options, String> {
         match name.as_str() {
             "--board" => board = Some(value.clone()),
             "--state" => state = Some(PathBuf::from(value)),
-            "--listen" => listen = value.parse().map_err(|_| format!("{value} is not an address with a port"))?,
+            "--listen" => {
+                listen = value
+                    .parse()
+                    .map_err(|_| format!("{value} is not an address with a port"))?
+            }
             _ => return Err(format!("unknown option {name}")),
         }
     }
@@ -43,7 +47,11 @@ fn options(args: &[String]) -> Result<Options, String> {
     if board != "sim" {
         return Err(format!("unknown board {board}; known: sim"));
     }
-    Ok(Options { board, state: state.ok_or("--state is missing")?, listen })
+    Ok(Options {
+        board,
+        state: state.ok_or("--state is missing")?,
+        listen,
+    })
 }
 
 fn main() -> ExitCode {
@@ -65,7 +73,12 @@ fn main() -> ExitCode {
     match result {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(e)) => {
-            eprintln!("gluur {}: {e}", args.get(1).filter(|_| args[0] == "role").map_or("", String::as_str));
+            eprintln!(
+                "gluur {}: {e}",
+                args.get(1)
+                    .filter(|_| args[0] == "role")
+                    .map_or("", String::as_str)
+            );
             ExitCode::FAILURE
         }
         Err(e) => {
@@ -84,7 +97,14 @@ mod tests {
         let parse = |s: &str| options(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
         let o = parse("--board sim --state /tmp/x --listen [::1]:1").unwrap();
         assert_eq!(o.listen, "[::1]:1".parse().unwrap());
-        for bad in ["", "--board sim", "--board x --state y", "--board sim --state", "--board sim --state x --listen 1", "--x y"] {
+        for bad in [
+            "",
+            "--board sim",
+            "--board x --state y",
+            "--board sim --state",
+            "--board sim --state x --listen 1",
+            "--x y",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

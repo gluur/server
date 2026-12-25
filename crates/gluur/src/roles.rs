@@ -66,7 +66,10 @@ fn wait<M: Message>(
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
             Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
-                *link = Some(Link { socket: fd.into(), inbox: Inbox::default() });
+                *link = Some(Link {
+                    socket: fd.into(),
+                    inbox: Inbox::default(),
+                });
             }
         }
     }
@@ -93,7 +96,11 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     loop {
         let had_link = link.is_some();
         // While somebody watches, the wait is inside `next_picture`.
-        let pause = if watched { Duration::ZERO } else { Duration::from_millis(500) };
+        let pause = if watched {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(500)
+        };
         if !wait(control, &mut link, Some(pause))? {
             return Ok(());
         }

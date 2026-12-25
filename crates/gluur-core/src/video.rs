@@ -46,7 +46,11 @@ pub enum Signal {
     /// No computer is connected, or it is off.
     #[default]
     None,
-    Active { width: u16, height: u16, fps: u16 },
+    Active {
+        width: u16,
+        height: u16,
+        fps: u16,
+    },
 }
 
 /// One picture: an H.264 access unit with start codes. A complete picture carries its parameter sets.
@@ -116,7 +120,11 @@ impl Message for FromVideo {
                 if data.len() < 5 || data.len() > MAX_PICTURE || !data.starts_with(&[0, 0, 0, 1]) {
                     return Err(Bad::Value("picture"));
                 }
-                FromVideo::Picture(Picture { complete, time, data: data.to_vec() })
+                FromVideo::Picture(Picture {
+                    complete,
+                    time,
+                    data: data.to_vec(),
+                })
             }
             k => return Err(Bad::Kind(k)),
         })
@@ -139,17 +147,37 @@ mod tests {
     #[test]
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
-        round(FromVideo::Signal(Signal::Active { width: 1920, height: 1080, fps: 60 }));
-        round(FromVideo::Picture(Picture { complete: true, time: 1 << 40, data: vec![0, 0, 0, 1, 9] }));
+        round(FromVideo::Signal(Signal::Active {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+        }));
+        round(FromVideo::Picture(Picture {
+            complete: true,
+            time: 1 << 40,
+            data: vec![0, 0, 0, 1, 9],
+        }));
     }
 
     #[test]
     fn bad_values_are_refused() {
         let read = |b: &[u8]| FromVideo::read(&mut Fields(b));
-        assert_eq!(read(&[2, 0, 0, 0, 1, 60, 0]), Err(Bad::Value("picture size")));
-        assert_eq!(read(&[2, 0, 1, 0, 1, 0, 0]), Err(Bad::Value("picture rate")));
-        assert_eq!(read(&[3, 2, 0, 0, 0, 0, 0, 0, 0, 0]), Err(Bad::Value("flag")));
-        assert_eq!(read(&[3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7]), Err(Bad::Value("picture")));
+        assert_eq!(
+            read(&[2, 0, 0, 0, 1, 60, 0]),
+            Err(Bad::Value("picture size"))
+        );
+        assert_eq!(
+            read(&[2, 0, 1, 0, 1, 0, 0]),
+            Err(Bad::Value("picture rate"))
+        );
+        assert_eq!(
+            read(&[3, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Err(Bad::Value("flag"))
+        );
+        assert_eq!(
+            read(&[3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7]),
+            Err(Bad::Value("picture"))
+        );
         assert_eq!(ToVideo::read(&mut Fields(&[4])), Err(Bad::Kind(4)));
     }
 }

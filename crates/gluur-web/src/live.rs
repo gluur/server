@@ -40,10 +40,16 @@ enum FromPage {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum ToPage {
-    Answer { sdp: String },
+    Answer {
+        sdp: String,
+    },
     /// The offer was no good; the page should ask for a direct connection.
     Refused,
-    Signal { width: u16, height: u16, fps: u16 },
+    Signal {
+        width: u16,
+        height: u16,
+        fps: u16,
+    },
 }
 
 fn text(m: &ToPage) -> Message {
@@ -74,7 +80,11 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
     let (pictures_in, mut pictures) = mpsc::channel::<Bytes>(PICTURES_WAITING);
     let (replies_in, mut replies) = mpsc::channel::<Message>(4);
     let (accepted_in, accepted) = oneshot::channel();
-    let join = ToHub::Join { page, pictures: pictures_in, accepted: accepted_in };
+    let join = ToHub::Join {
+        page,
+        pictures: pictures_in,
+        accepted: accepted_in,
+    };
     if app.hub.send(join).await.is_err() {
         return;
     }
@@ -123,7 +133,12 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
                         Ok(FromPage::Offer { sdp }) => {
                             let (answer_in, answer) = oneshot::channel();
                             let reached = local.ip().to_canonical();
-                            let offer = ToHub::Offer { page, sdp, reached, answer: answer_in };
+                            let offer = ToHub::Offer {
+                                page,
+                                sdp,
+                                reached,
+                                answer: answer_in,
+                            };
                             if app.hub.send(offer).await.is_err() {
                                 return CLOSE_BAD;
                             }
@@ -154,7 +169,10 @@ pub async fn run(app: Arc<App>, who: SignedIn, local: SocketAddr, socket: WebSoc
         };
         let _ = app.hub.send(ToHub::Leave { page }).await;
     }
-    let close = Message::Close(Some(CloseFrame { code, reason: "".into() }));
+    let close = Message::Close(Some(CloseFrame {
+        code,
+        reason: "".into(),
+    }));
     let _ = timeout(Duration::from_secs(1), out.send(close)).await;
 }
 
@@ -166,7 +184,14 @@ mod tests {
     fn only_known_messages_are_accepted() {
         assert!(serde_json::from_str::<FromPage>(r#"{"type":"direct"}"#).is_ok());
         assert!(serde_json::from_str::<FromPage>(r#"{"type":"offer","sdp":"v=0"}"#).is_ok());
-        for bad in ["", "1", "{}", r#"{"type":"x"}"#, r#"{"type":"offer"}"#, r#"{"type":"offer","sdp":"","x":1}"#] {
+        for bad in [
+            "",
+            "1",
+            "{}",
+            r#"{"type":"x"}"#,
+            r#"{"type":"offer"}"#,
+            r#"{"type":"offer","sdp":"","x":1}"#,
+        ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");
         }
         assert_eq!(event(&[3]), Some(ToInput::Release));

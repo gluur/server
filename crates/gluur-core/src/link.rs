@@ -36,7 +36,11 @@ pub struct Inbox<M> {
 
 impl<M> Default for Inbox<M> {
     fn default() -> Self {
-        Inbox { buf: Vec::new(), used: 0, kind: PhantomData }
+        Inbox {
+            buf: Vec::new(),
+            used: 0,
+            kind: PhantomData,
+        }
     }
 }
 
@@ -119,9 +123,17 @@ mod tests {
     #[test]
     fn messages_survive_any_cut() {
         let sent = [
-            ToInput::Keyboard { modifiers: 1, keys: [4, 0, 0, 0, 0, 0] },
+            ToInput::Keyboard {
+                modifiers: 1,
+                keys: [4, 0, 0, 0, 0, 0],
+            },
             ToInput::Release,
-            ToInput::Mouse { buttons: 1, x: 5, y: 32767, wheel: -1 },
+            ToInput::Mouse {
+                buttons: 1,
+                x: 5,
+                y: 32767,
+                wheel: -1,
+            },
         ];
         let mut bytes = Vec::new();
         for m in &sent {

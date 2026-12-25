@@ -8,8 +8,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, ServerConfig,
-    ServerConnection, SignatureScheme,
+    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
+    ServerConfig, ServerConnection, SignatureScheme,
 };
 
 use crate::{Result, mb_per_s, repeat};
@@ -95,7 +95,11 @@ fn handshake(
     let start = Instant::now();
     let mut server = ServerConnection::new(configs.0.clone())?;
     let mut spent = start.elapsed();
-    while client.is_handshaking() || server.is_handshaking() || client.wants_write() || server.wants_write() {
+    while client.is_handshaking()
+        || server.is_handshaking()
+        || client.wants_write()
+        || server.wants_write()
+    {
         let mut wire = Vec::new();
         while client.wants_write() {
             client.write_tls(&mut wire)?;
@@ -133,7 +137,10 @@ fn suite(name: &str, provider: &CryptoProvider, id: CipherSuite) -> Result<()> {
     for _ in 0..5 {
         best = best.min(handshake(&configs)?.2);
     }
-    println!("tls {name} {label}: handshake, server side {:.1} ms", best.as_secs_f64() * 1e3);
+    println!(
+        "tls {name} {label}: handshake, server side {:.1} ms",
+        best.as_secs_f64() * 1e3
+    );
 
     let (mut server, mut client, _) = handshake(&configs)?;
     let plain = vec![0x5a; CHUNK];
@@ -146,7 +153,10 @@ fn suite(name: &str, provider: &CryptoProvider, id: CipherSuite) -> Result<()> {
         }
         Ok(())
     })?;
-    println!("tls {name} {label}: send {:.1} MB/s", mb_per_s(n as usize * CHUNK, t));
+    println!(
+        "tls {name} {label}: send {:.1} MB/s",
+        mb_per_s(n as usize * CHUNK, t)
+    );
 
     // Encrypt a little at a time on the client's side, outside the measured time.
     let mut got = vec![0; CHUNK];
@@ -168,7 +178,10 @@ fn suite(name: &str, provider: &CryptoProvider, id: CipherSuite) -> Result<()> {
         }
         spent += start.elapsed();
     }
-    println!("tls {name} {label}: receive {:.1} MB/s", mb_per_s(bytes, spent));
+    println!(
+        "tls {name} {label}: receive {:.1} MB/s",
+        mb_per_s(bytes, spent)
+    );
     Ok(())
 }
 

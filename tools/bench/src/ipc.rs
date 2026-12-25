@@ -38,7 +38,11 @@ fn map_mut(file: &File) -> Result<MmapMut> {
 pub fn child(mode: &str) -> Result<()> {
     let mut sock = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     let shared = File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-    let mapped = if mode == "mapped" { Some(map(&shared)?) } else { None };
+    let mapped = if mode == "mapped" {
+        Some(map(&shared)?)
+    } else {
+        None
+    };
     let mut buf = vec![0; SHARED];
     let mut head = [0; 4];
     while sock.read_exact(&mut head).is_ok() {
@@ -69,7 +73,10 @@ pub fn child(mode: &str) -> Result<()> {
 
 fn case(mode: &str, label: &str, sizes: &[usize]) -> Result<()> {
     let (mut sock, theirs) = UnixStream::pair()?;
-    let shared = File::from(rustix::fs::memfd_create("gluur-bench", MemfdFlags::CLOEXEC)?);
+    let shared = File::from(rustix::fs::memfd_create(
+        "gluur-bench",
+        MemfdFlags::CLOEXEC,
+    )?);
     shared.set_len(SHARED as u64)?;
     let mut mapped = map_mut(&shared)?;
     let mut child = Command::new(std::env::current_exe()?)
@@ -107,5 +114,9 @@ fn case(mode: &str, label: &str, sizes: &[usize]) -> Result<()> {
 pub fn run() -> Result<()> {
     case("socket", "Unix socket", &[16, 40_000, 200_000])?;
     case("mapped", "shared memory, mapped", &[40_000, 200_000])?;
-    case("file", "shared memory, read and write calls", &[40_000, 200_000])
+    case(
+        "file",
+        "shared memory, read and write calls",
+        &[40_000, 200_000],
+    )
 }

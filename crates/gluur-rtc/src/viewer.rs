@@ -138,15 +138,13 @@ impl Viewer {
         let Some((mid, pt)) = self.video else { return };
         // The time must move on in the connection before new data comes in.
         self.input(Input::Timeout(now), now);
-        let Some(writer) = self.rtc.writer(mid) else { return };
+        let Some(writer) = self.rtc.writer(mid) else {
+            return;
+        };
         // Show each picture as soon as it is there.
         let writer = writer.playout_delay(MediaTime::ZERO, MediaTime::ZERO);
         let time = MediaTime::from_90khz(time.saturating_mul(9) / 100);
-        if writer.write(pt, now, time, data.clone()).is_ok() {
-            self.need_complete = false;
-        } else {
-            self.need_complete = true;
-        }
+        self.need_complete = writer.write(pt, now, time, data.clone()).is_err();
         self.drain(now);
         // The packets are made in the next time step. Take it now, so that they do not wait for the next wake-up.
         self.input(Input::Timeout(now), now);
@@ -236,8 +234,6 @@ impl Viewer {
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,7 +275,11 @@ mod tests {
         rtc.sdp_api()
             .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
             .unwrap();
-        let mut browser = Browser { rtc, got: Vec::new(), out: Vec::new() };
+        let mut browser = Browser {
+            rtc,
+            got: Vec::new(),
+            out: Vec::new(),
+        };
         browser.drain();
         let mut viewer = viewer;
         for _ in 0..400 {
@@ -320,7 +320,10 @@ mod tests {
     fn pictures_arrive_unchanged() {
         let mut now = Instant::now();
         let (mut viewer, mut browser) = connect(&mut now);
-        assert!(viewer.take_request(), "a new viewer needs a complete picture");
+        assert!(
+            viewer.take_request(),
+            "a new viewer needs a complete picture"
+        );
         // Incomplete pictures are useless before the first complete one.
         viewer.send(&picture(9, 100), false, 0, now);
         assert!(viewer.packet().is_none_or(|p| p.0.len() < 100));
@@ -347,7 +350,10 @@ mod tests {
         viewer.take_request();
         viewer.send(&picture(0, 5000), true, 0, now);
         let full = viewer.queue.len();
-        assert!(full >= 5, "the whole picture must be ready to send, not {full} packets");
+        assert!(
+            full >= 5,
+            "the whole picture must be ready to send, not {full} packets"
+        );
         now += Duration::from_millis(600);
         viewer.send(&picture(1, 5000), false, 600_000, now);
         assert!(viewer.queue.len() < full);
@@ -359,7 +365,12 @@ mod tests {
     fn hostile_offers_and_packets_do_no_harm() {
         let now = Instant::now();
         let local = SERVER.parse().unwrap();
-        for offer in ["", "v=0\r\n", "\0\0", "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"] {
+        for offer in [
+            "",
+            "v=0\r\n",
+            "\0\0",
+            "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n",
+        ] {
             assert!(Viewer::new(offer, local, now).is_err(), "{offer:?}");
         }
         let mut now = now;

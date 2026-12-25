@@ -31,13 +31,29 @@ const REQUEST: Duration = Duration::from_millis(250);
 pub type PageId = u64;
 
 pub enum ToHub {
-    Join { page: PageId, pictures: mpsc::Sender<Bytes>, accepted: oneshot::Sender<bool> },
-    Leave { page: PageId },
+    Join {
+        page: PageId,
+        pictures: mpsc::Sender<Bytes>,
+        accepted: oneshot::Sender<bool>,
+    },
+    Leave {
+        page: PageId,
+    },
     /// Start WebRTC. The answer is SDP. `reached` is the address at which the browser reached us.
-    Offer { page: PageId, sdp: String, reached: IpAddr, answer: oneshot::Sender<Option<String>> },
+    Offer {
+        page: PageId,
+        sdp: String,
+        reached: IpAddr,
+        answer: oneshot::Sender<Option<String>>,
+    },
     /// Send pictures over the page's own connection instead of WebRTC.
-    Direct { page: PageId },
-    Input { page: PageId, event: ToInput },
+    Direct {
+        page: PageId,
+    },
+    Input {
+        page: PageId,
+        event: ToInput,
+    },
     VideoRole(UnixStream),
     InputRole(UnixStream),
 }
@@ -193,10 +209,20 @@ impl Hub {
 
     fn command(&mut self, c: ToHub, now: Instant) {
         match c {
-            ToHub::Join { page, pictures, accepted } => {
+            ToHub::Join {
+                page,
+                pictures,
+                accepted,
+            } => {
                 let ok = self.pages.len() < PAGES_MAX;
                 if ok {
-                    let p = Page { pictures, viewer: None, direct: false, need_complete: true, held: None };
+                    let p = Page {
+                        pictures,
+                        viewer: None,
+                        direct: false,
+                        need_complete: true,
+                        held: None,
+                    };
                     self.pages.insert(page, p);
                 }
                 let _ = accepted.send(ok);
@@ -206,7 +232,12 @@ impl Hub {
                     self.release();
                 }
             }
-            ToHub::Offer { page, sdp, reached, answer } => {
+            ToHub::Offer {
+                page,
+                sdp,
+                reached,
+                answer,
+            } => {
                 let result = self.pages.get_mut(&page).and_then(|p| {
                     let local = SocketAddr::new(reached, self.port);
                     let (viewer, sdp) = Viewer::new(&sdp, local, now).ok()?;
@@ -225,7 +256,9 @@ impl Hub {
                 }
             }
             ToHub::Input { page, event } => {
-                let Some(p) = self.pages.get_mut(&page) else { return };
+                let Some(p) = self.pages.get_mut(&page) else {
+                    return;
+                };
                 p.held = event.holds().then_some(now);
                 if self.input.as_ref().is_some_and(|i| !i.send(event)) {
                     self.input = None;
@@ -274,23 +307,26 @@ impl Hub {
     }
 
     fn video_data(&mut self, read: io::Result<usize>, now: Instant) {
-        let gone = !matches!(read, Ok(1..));
-        while !gone {
-            let Some(v) = &mut self.video else { return };
-            match v.inbox.next() {
-                Ok(Some(FromVideo::Signal(s))) => {
-                    self.signal.send_if_modified(|old| std::mem::replace(old, s) != s);
-                }
-                Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
-                Ok(None) => return,
-                Err(e) => {
-                    crate::log(&format!("the video role sent something wrong: {e}"));
-                    break;
+        if matches!(read, Ok(1..)) {
+            loop {
+                let Some(v) = &mut self.video else { return };
+                match v.inbox.next() {
+                    Ok(Some(FromVideo::Signal(s))) => {
+                        self.signal
+                            .send_if_modified(|old| std::mem::replace(old, s) != s);
+                    }
+                    Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
+                    Ok(None) => return,
+                    Err(e) => {
+                        crate::log(&format!("the video role sent something wrong: {e}"));
+                        break;
+                    }
                 }
             }
         }
         self.video = None;
-        self.signal.send_if_modified(|old| std::mem::take(old) != Signal::None);
+        self.signal
+            .send_if_modified(|old| std::mem::take(old) != Signal::None);
     }
 
     fn picture(&mut self, p: Picture, now: Instant) {
@@ -310,7 +346,11 @@ impl Hub {
             self.want_complete |= page.need_complete;
         }
         let data: Arc<[u8]> = p.data.into();
-        for v in self.pages.values_mut().filter_map(|page| page.viewer.as_mut()) {
+        for v in self
+            .pages
+            .values_mut()
+            .filter_map(|page| page.viewer.as_mut())
+        {
             v.send(&data, p.complete, p.time, now);
         }
     }
@@ -346,7 +386,11 @@ impl Hub {
         let mut ok = true;
         if watched != v.started {
             v.started = watched;
-            ok = v.to.send(if watched { ToVideo::Start } else { ToVideo::Stop });
+            ok = v.to.send(if watched {
+                ToVideo::Start
+            } else {
+                ToVideo::Stop
+            });
             self.last_request = Some(now);
             self.want_complete = false;
         } else if !watched {
@@ -368,7 +412,9 @@ impl Hub {
         for v in self.pages.values_mut().filter_map(|p| p.viewer.as_mut()) {
             while let Some((data, to)) = v.packet() {
                 let to = match to.ip() {
-                    IpAddr::V4(ip) if self.v6 => SocketAddr::new(ip.to_ipv6_mapped().into(), to.port()),
+                    IpAddr::V4(ip) if self.v6 => {
+                        SocketAddr::new(ip.to_ipv6_mapped().into(), to.port())
+                    }
                     _ => to,
                 };
                 match self.udp.try_send_to(data, to) {

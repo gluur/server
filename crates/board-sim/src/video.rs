@@ -44,7 +44,11 @@ impl SimVideo {
 
 impl VideoSource for SimVideo {
     fn signal(&mut self) -> Signal {
-        Signal::Active { width: WIDTH as u16, height: HEIGHT as u16, fps: FPS }
+        Signal::Active {
+            width: WIDTH as u16,
+            height: HEIGHT as u16,
+            fps: FPS,
+        }
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
@@ -68,6 +72,10 @@ impl VideoSource for SimVideo {
         }
         let time = self.start.elapsed();
         let (data, complete) = self.encoder.encode(self.screen.draw(time), complete);
-        Ok(Some(Picture { complete, time: time.as_micros() as u64, data }))
+        Ok(Some(Picture {
+            complete,
+            time: time.as_micros() as u64,
+            data,
+        }))
     }
 }

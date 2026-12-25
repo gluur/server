@@ -111,7 +111,6 @@ impl BitWriter {
         debug_assert!(self.is_byte_aligned());
         self.bytes
     }
-
 }
 
 /// Append `rbsp` to `out` with emulation prevention bytes inserted: inside

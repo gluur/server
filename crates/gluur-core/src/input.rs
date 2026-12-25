@@ -16,7 +16,12 @@ pub enum ToInput {
     /// All keys that are down now, as in a USB boot keyboard report. Unused places are 0.
     Keyboard { modifiers: u8, keys: [u8; 6] },
     /// Position on the screen from 0 to [`MOUSE_MAX`], all buttons that are down, and wheel steps.
-    Mouse { buttons: u8, x: u16, y: u16, wheel: i8 },
+    Mouse {
+        buttons: u8,
+        x: u16,
+        y: u16,
+        wheel: i8,
+    },
     /// Let go of all keys and buttons.
     Release,
 }
@@ -25,7 +30,9 @@ impl ToInput {
     /// True if some key or button is held after this message.
     pub fn holds(&self) -> bool {
         match self {
-            ToInput::Keyboard { modifiers, keys } => *modifiers != 0 || keys.iter().any(|k| *k != 0),
+            ToInput::Keyboard { modifiers, keys } => {
+                *modifiers != 0 || keys.iter().any(|k| *k != 0)
+            }
             ToInput::Mouse { buttons, .. } => *buttons != 0,
             ToInput::Release => false,
         }
@@ -41,7 +48,12 @@ impl ToInput {
                     }
                 }
             }
-            ToInput::Mouse { buttons, x, y, wheel } => {
+            ToInput::Mouse {
+                buttons,
+                x,
+                y,
+                wheel,
+            } => {
                 if buttons & !BUTTONS != 0 {
                     return Err(Bad::Value("button"));
                 }
@@ -67,7 +79,12 @@ impl Message for ToInput {
                 out.extend_from_slice(&[1, *modifiers]);
                 out.extend_from_slice(keys);
             }
-            ToInput::Mouse { buttons, x, y, wheel } => {
+            ToInput::Mouse {
+                buttons,
+                x,
+                y,
+                wheel,
+            } => {
                 out.extend_from_slice(&[2, *buttons]);
                 out.extend_from_slice(&x.to_le_bytes());
                 out.extend_from_slice(&y.to_le_bytes());
@@ -85,7 +102,12 @@ impl Message for ToInput {
                 keys.copy_from_slice(f.take(6)?);
                 ToInput::Keyboard { modifiers, keys }
             }
-            2 => ToInput::Mouse { buttons: f.u8()?, x: f.u16()?, y: f.u16()?, wheel: f.i8()? },
+            2 => ToInput::Mouse {
+                buttons: f.u8()?,
+                x: f.u16()?,
+                y: f.u16()?,
+                wheel: f.i8()?,
+            },
             3 => ToInput::Release,
             k => return Err(Bad::Kind(k)),
         };
@@ -112,7 +134,10 @@ mod tests {
         assert_eq!(read(&[1, 0, 1, 0, 0, 0, 0, 0]), Err(Bad::Value("key")));
         assert_eq!(read(&[1, 0, 4, 4, 0, 0, 0, 0]), Err(Bad::Value("key")));
         assert_eq!(read(&[2, 0x20, 0, 0, 0, 0, 0]), Err(Bad::Value("button")));
-        assert_eq!(read(&[2, 0, 0, 0x80, 0, 0, 0]), Err(Bad::Value("mouse position")));
+        assert_eq!(
+            read(&[2, 0, 0, 0x80, 0, 0, 0]),
+            Err(Bad::Value("mouse position"))
+        );
         assert_eq!(read(&[2, 0, 0, 0, 0, 0, 0x80]), Err(Bad::Value("wheel")));
         assert_eq!(read(&[1, 0]), Err(Bad::Short));
         assert_eq!(read(&[3, 0]), Err(Bad::Long));

@@ -53,7 +53,10 @@ pub struct Cost {
 impl Default for Cost {
     /// The smallest setting that OWASP recommends for Argon2id. To be tuned with the measurements on the card.
     fn default() -> Self {
-        Cost { memory_kib: 19 * 1024, passes: 2 }
+        Cost {
+            memory_kib: 19 * 1024,
+            passes: 2,
+        }
     }
 }
 
@@ -82,7 +85,11 @@ fn hash(password: &str, salt: &[u8], cost: Cost) -> Option<[u8; 32]> {
 impl Stored {
     fn new(password: &str, cost: Cost) -> Option<Self> {
         let salt: [u8; 16] = random();
-        Some(Stored { cost, salt: hex(&salt), hash: hex(&hash(password, &salt, cost)?) })
+        Some(Stored {
+            cost,
+            salt: hex(&salt),
+            hash: hex(&hash(password, &salt, cost)?),
+        })
     }
 
     fn matches(&self, password: &str) -> bool {
@@ -129,13 +136,21 @@ impl Throttle {
             return Ok(());
         };
         let end = *last + Self::delay(*wrong);
-        if now < end { Err(Denied::Wait(end - now)) } else { Ok(()) }
+        if now < end {
+            Err(Denied::Wait(end - now))
+        } else {
+            Ok(())
+        }
     }
 
     fn wrong(&mut self, ip: IpAddr, now: Instant) {
         self.tries.retain(|_, (_, last)| now < *last + Self::FORGET);
         if self.tries.len() >= Self::ADDRESSES
-            && let Some(oldest) = self.tries.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| *k)
+            && let Some(oldest) = self
+                .tries
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| *k)
         {
             self.tries.remove(&oldest);
         }
@@ -218,7 +233,11 @@ fn tidy(code: &str) -> String {
 
 fn fit(password: &str) -> Result<(), Denied> {
     let long_enough = password.chars().count() >= PASSWORD_MIN;
-    if long_enough && password.len() <= PASSWORD_MAX { Ok(()) } else { Err(Denied::Unfit) }
+    if long_enough && password.len() <= PASSWORD_MAX {
+        Ok(())
+    } else {
+        Err(Denied::Unfit)
+    }
 }
 
 impl Auth {
@@ -227,7 +246,8 @@ impl Auth {
         let password = match std::fs::read_to_string(&file) {
             // A damaged or empty file must not open the setup to everybody, so this is an error.
             Ok(s) => {
-                let f: AuthFile = toml::from_str(&s).map_err(|_| io::Error::other("auth.toml is damaged"))?;
+                let f: AuthFile =
+                    toml::from_str(&s).map_err(|_| io::Error::other("auth.toml is damaged"))?;
                 Some(f.password)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -254,7 +274,10 @@ impl Auth {
 
     /// The code for the first setup, as shown to the person at the device. `None` once a password is set.
     pub fn code(&self) -> Option<String> {
-        self.inner().code.as_ref().map(|c| format!("{}-{}", &c[..4], &c[4..]))
+        self.inner()
+            .code
+            .as_ref()
+            .map(|c| format!("{}-{}", &c[..4], &c[4..]))
     }
 
     pub fn needs_setup(&self) -> bool {
@@ -271,15 +294,25 @@ impl Auth {
         let _turn = self.checking.acquire().await.map_err(|_| Denied::Busy)?;
         // Tries that came in together must not all get past the delay.
         self.inner().throttle.check(ip, Instant::now())?;
-        tokio::task::spawn_blocking(work).await.map_err(|_| Denied::Busy)
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| Denied::Busy)
     }
 
     /// The first setup. Returns the cookie value of the new session.
-    pub async fn setup(&self, ip: IpAddr, browser: &str, code: &str, password: String) -> Result<String, Denied> {
+    pub async fn setup(
+        &self,
+        ip: IpAddr,
+        browser: &str,
+        code: &str,
+        password: String,
+    ) -> Result<String, Denied> {
         {
             let mut inner = self.inner();
             inner.throttle.check(ip, Instant::now())?;
-            let Some(want) = &inner.code else { return Err(Denied::State) };
+            let Some(want) = &inner.code else {
+                return Err(Denied::State);
+            };
             if !bool::from(tidy(code).as_bytes().ct_eq(want.as_bytes())) {
                 inner.throttle.wrong(ip, Instant::now());
                 return Err(Denied::Wrong);
@@ -329,7 +362,12 @@ impl Auth {
     }
 
     /// Returns the cookie value of the new session.
-    pub async fn login(&self, ip: IpAddr, browser: &str, password: String) -> Result<String, Denied> {
+    pub async fn login(
+        &self,
+        ip: IpAddr,
+        browser: &str,
+        password: String,
+    ) -> Result<String, Denied> {
         self.check(ip, password).await?;
         Ok(self.inner().open(ip, browser))
     }
@@ -360,9 +398,15 @@ impl Auth {
         let token: [u8; 32] = Sha256::digest(unhex::<32>(cookie)?).into();
         let mut inner = self.inner();
         inner.prune(Instant::now());
-        let s = inner.sessions.iter_mut().find(|s| s.token.ct_eq(&token).into())?;
+        let s = inner
+            .sessions
+            .iter_mut()
+            .find(|s| s.token.ct_eq(&token).into())?;
         s.seen = Instant::now();
-        Some(SignedIn { id: s.id.clone(), alive: s.alive.subscribe() })
+        Some(SignedIn {
+            id: s.id.clone(),
+            alive: s.alive.subscribe(),
+        })
     }
 
     /// Notes that a session is in use. `false` if it ended.
@@ -424,7 +468,11 @@ impl Inner {
             created: now,
             seen: now,
             address: ip.to_canonical(),
-            browser: browser.chars().filter(|c| !c.is_control()).take(200).collect(),
+            browser: browser
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect(),
             alive: watch::Sender::new(()),
         });
         hex(&cookie)
@@ -435,7 +483,10 @@ impl Inner {
 mod tests {
     use super::*;
 
-    const CHEAP: Cost = Cost { memory_kib: 64, passes: 1 };
+    const CHEAP: Cost = Cost {
+        memory_kib: 64,
+        passes: 1,
+    };
     const IP: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
     const OTHER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 2));
     const PASSWORD: &str = "a good password";
@@ -466,15 +517,27 @@ mod tests {
         let dir = Dir::new();
         let a = Auth::load(&dir.0, CHEAP).unwrap();
         assert_eq!(a.login(IP, "", PASSWORD.into()).await, Err(Denied::State));
-        assert_eq!(a.setup(IP, "", "AAAA-AAAA", PASSWORD.into()).await, Err(Denied::Wrong));
-        assert_eq!(a.setup(IP, "", "", PASSWORD.into()).await, Err(Denied::Wrong));
+        assert_eq!(
+            a.setup(IP, "", "AAAA-AAAA", PASSWORD.into()).await,
+            Err(Denied::Wrong)
+        );
+        assert_eq!(
+            a.setup(IP, "", "", PASSWORD.into()).await,
+            Err(Denied::Wrong)
+        );
         let code = a.code().unwrap();
-        assert_eq!(a.setup(IP, "", &code, "short".into()).await, Err(Denied::Unfit));
+        assert_eq!(
+            a.setup(IP, "", &code, "short".into()).await,
+            Err(Denied::Unfit)
+        );
         // Typed by hand.
         let typed = code.to_lowercase().replace('-', " ");
         let cookie = a.setup(IP, "", &typed, PASSWORD.into()).await.unwrap();
         assert!(a.session(&cookie).is_some());
-        assert_eq!(a.setup(IP, "", &code, PASSWORD.into()).await, Err(Denied::State));
+        assert_eq!(
+            a.setup(IP, "", &code, PASSWORD.into()).await,
+            Err(Denied::State)
+        );
         assert!(a.code().is_none());
 
         // After a restart the password is still there and no code is given out.
@@ -512,7 +575,10 @@ mod tests {
         ready(&dir).await;
         let file = dir.0.join("auth.toml");
         assert!(!std::fs::read_to_string(&file).unwrap().contains(PASSWORD));
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[tokio::test]
@@ -520,10 +586,16 @@ mod tests {
         let dir = Dir::new();
         let (a, _) = ready(&dir).await;
         for _ in 0..3 {
-            assert_eq!(a.login(OTHER, "", "wrong password".into()).await, Err(Denied::Wrong));
+            assert_eq!(
+                a.login(OTHER, "", "wrong password".into()).await,
+                Err(Denied::Wrong)
+            );
         }
         // Also the right password has to wait now.
-        assert!(matches!(a.login(OTHER, "", PASSWORD.into()).await, Err(Denied::Wait(_))));
+        assert!(matches!(
+            a.login(OTHER, "", PASSWORD.into()).await,
+            Err(Denied::Wait(_))
+        ));
         assert!(a.login(IP, "", PASSWORD.into()).await.is_ok());
     }
 
@@ -560,7 +632,10 @@ mod tests {
     async fn sessions_can_be_ended_and_a_new_password_ends_all() {
         let dir = Dir::new();
         let (a, first) = ready(&dir).await;
-        let second = a.login(IP, "Other\n browser", PASSWORD.into()).await.unwrap();
+        let second = a
+            .login(IP, "Other\n browser", PASSWORD.into())
+            .await
+            .unwrap();
         let (one, two) = (a.session(&first).unwrap(), a.session(&second).unwrap());
         let list = a.list(&one.id);
         assert_eq!(list.len(), 2);
@@ -570,12 +645,18 @@ mod tests {
         let mut alive = two.alive.clone();
         assert!(a.end(&two.id));
         assert!(!a.end(&two.id));
-        assert!(alive.changed().await.is_err(), "open connections must notice it");
+        assert!(
+            alive.changed().await.is_err(),
+            "open connections must notice it"
+        );
         assert!(a.session(&second).is_none());
 
         let wrong = a.change_password(IP, "", "not the old one".into(), "a new password".into());
         assert_eq!(wrong.await, Err(Denied::Wrong));
-        let third = a.change_password(IP, "", PASSWORD.into(), "a new password".into()).await.unwrap();
+        let third = a
+            .change_password(IP, "", PASSWORD.into(), "a new password".into())
+            .await
+            .unwrap();
         assert!(a.session(&first).is_none());
         assert!(a.session(&third).is_some());
         assert_eq!(a.login(IP, "", PASSWORD.into()).await, Err(Denied::Wrong));
@@ -597,7 +678,12 @@ mod tests {
 
     #[test]
     fn old_sessions_end() {
-        let mut inner = Inner { password: None, code: None, sessions: vec![], throttle: Throttle::default() };
+        let mut inner = Inner {
+            password: None,
+            code: None,
+            sessions: vec![],
+            throttle: Throttle::default(),
+        };
         inner.open(IP, "");
         let now = Instant::now();
         inner.prune(now + SESSION_IDLE - Duration::from_secs(5));

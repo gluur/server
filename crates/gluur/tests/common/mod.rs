@@ -68,7 +68,11 @@ impl Output {
     /// The rest of the last line that begins with `start`.
     pub fn wait(&self, start: &str) -> String {
         eventually(&format!("a line \"{start}\""), || {
-            self.text().lines().rev().find_map(|l| l.strip_prefix(start)).map(str::to_owned)
+            self.text()
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix(start))
+                .map(str::to_owned)
         })
     }
 }
@@ -96,7 +100,14 @@ impl Server {
     pub fn start() -> Self {
         let dir = Dir::new();
         let mut child = Command::new(PROGRAM)
-            .args(["run", "--board", "sim", "--listen", "127.0.0.1:0", "--state"])
+            .args([
+                "run",
+                "--board",
+                "sim",
+                "--listen",
+                "127.0.0.1:0",
+                "--state",
+            ])
             .arg(&dir.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -106,7 +117,12 @@ impl Server {
         output.follow(child.stdout.take().unwrap());
         output.follow(child.stderr.take().unwrap());
         let address = output.wait("web: listening on https://").parse().unwrap();
-        Server { child, dir, output, address }
+        Server {
+            child,
+            dir,
+            output,
+            address,
+        }
     }
 
     pub fn code(&self) -> String {
@@ -132,7 +148,10 @@ impl Server {
     }
 
     pub fn client(&self) -> Client {
-        Client { address: self.address, cookie: None }
+        Client {
+            address: self.address,
+            cookie: None,
+        }
     }
 
     /// A client that did the setup.
@@ -170,13 +189,18 @@ impl Client {
     pub async fn connect(&self) -> TlsStream<TcpStream> {
         let tcp = TcpStream::connect(self.address).await.unwrap();
         let name = ServerName::try_from("gluur.local").unwrap();
-        tokio_rustls::TlsConnector::from(trusting()).connect(name, tcp).await.unwrap()
+        tokio_rustls::TlsConnector::from(trusting())
+            .connect(name, tcp)
+            .await
+            .unwrap()
     }
 
     /// Sends a request exactly as given, with only the host and the cookie added.
     pub async fn send(&self, mut r: Request<Full<Bytes>>) -> hyper::Response<Bytes> {
         let (mut sender, connection) =
-            hyper::client::conn::http1::handshake(TokioIo::new(self.connect().await)).await.unwrap();
+            hyper::client::conn::http1::handshake(TokioIo::new(self.connect().await))
+                .await
+                .unwrap();
         tokio::spawn(connection);
         let h = r.headers_mut();
         h.insert("host", self.address.to_string().parse().unwrap());
@@ -189,8 +213,16 @@ impl Client {
     }
 
     /// Calls the API as our page does, and keeps the cookie.
-    pub async fn call(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let mut r = Request::builder().method(method).uri(path).header("origin", self.origin());
+    pub async fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut r = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("origin", self.origin());
         if body.is_some() {
             r = r.header("content-type", "application/json");
         }
@@ -201,10 +233,18 @@ impl Client {
             for part in ["Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
                 assert!(c.split("; ").any(|p| p == part), "{c}");
             }
-            let value = c.strip_prefix("__Host-gluur=").unwrap().split(';').next().unwrap();
+            let value = c
+                .strip_prefix("__Host-gluur=")
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
             self.cookie = (!value.is_empty()).then(|| value.to_owned());
         }
-        (r.status(), serde_json::from_slice(r.body()).unwrap_or(Value::Null))
+        (
+            r.status(),
+            serde_json::from_slice(r.body()).unwrap_or(Value::Null),
+        )
     }
 
     pub async fn setup(&mut self, code: &str, password: &str) -> (StatusCode, Value) {
@@ -213,17 +253,25 @@ impl Client {
     }
 
     pub async fn login(&mut self, password: &str) -> (StatusCode, Value) {
-        self.call("POST", "/api/login", Some(serde_json::json!({ "password": password }))).await
+        self.call(
+            "POST",
+            "/api/login",
+            Some(serde_json::json!({ "password": password })),
+        )
+        .await
     }
 
     /// Opens the live connection. On failure returns the status.
     pub async fn live(&self, origin: Option<&str>) -> Result<Page, StatusCode> {
-        let mut r = format!("wss://{}/api/live", self.address).into_client_request().unwrap();
+        let mut r = format!("wss://{}/api/live", self.address)
+            .into_client_request()
+            .unwrap();
         if let Some(o) = origin {
             r.headers_mut().insert("origin", o.parse().unwrap());
         }
         if let Some(c) = &self.cookie {
-            r.headers_mut().insert("cookie", format!("__Host-gluur={c}").parse().unwrap());
+            r.headers_mut()
+                .insert("cookie", format!("__Host-gluur={c}").parse().unwrap());
         }
         match tokio_tungstenite::client_async(r, self.connect().await).await {
             Ok((ws, _)) => Ok(ws),
@@ -286,5 +334,9 @@ impl ServerCertVerifier for Any {
 }
 
 pub fn lines(file: &Path) -> Vec<String> {
-    std::fs::read_to_string(file).unwrap_or_default().lines().map(str::to_owned).collect()
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }

@@ -18,7 +18,11 @@ impl SimInput {
     pub(crate) fn new(record: &Path, screen: PathBuf) -> io::Result<Self> {
         let socket = UnixDatagram::unbound()?;
         socket.set_nonblocking(true)?;
-        Ok(SimInput { record: File::create(record)?, socket, screen })
+        Ok(SimInput {
+            record: File::create(record)?,
+            socket,
+            screen,
+        })
     }
 }
 
@@ -32,7 +36,12 @@ impl InputSink for SimInput {
                 }
                 writeln!(self.record)?;
             }
-            ToInput::Mouse { buttons, x, y, wheel } => {
+            ToInput::Mouse {
+                buttons,
+                x,
+                y,
+                wheel,
+            } => {
                 writeln!(self.record, "mouse {buttons:02x} {x} {y} {wheel}")?;
             }
             ToInput::Release => writeln!(self.record, "release")?,

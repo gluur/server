@@ -41,7 +41,11 @@ fn letter(key: u8, shift: bool, caps: bool) -> Option<char> {
     match key {
         0x04..=0x1d => {
             let c = char::from(b'a' + key - 0x04);
-            Some(if shift != caps { c.to_ascii_uppercase() } else { c })
+            Some(if shift != caps {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            })
         }
         0x1e..=0x27 => pick("1234567890", "!@#$%^&*()", key - 0x1e),
         0x2c => Some(' '),
@@ -73,10 +77,16 @@ impl Screen {
                     self.press(*k);
                 }
             }
-            ToInput::Mouse { buttons, x, y, wheel } => {
+            ToInput::Mouse {
+                buttons,
+                x,
+                y,
+                wheel,
+            } => {
                 self.buttons = *buttons;
                 self.wheel += i32::from(*wheel);
-                let scale = |v: u16, size: usize| usize::from(v) * (size - 1) / usize::from(MOUSE_MAX);
+                let scale =
+                    |v: u16, size: usize| usize::from(v) * (size - 1) / usize::from(MOUSE_MAX);
                 self.pointer = (scale(*x, WIDTH), scale(*y, HEIGHT));
             }
             ToInput::Release => {
@@ -119,7 +129,9 @@ impl Screen {
     /// Writes text at a column and row of 16-pixel cells.
     fn write(&mut self, column: usize, row: usize, text: &str, front: Colour) {
         for (i, c) in text.chars().enumerate() {
-            let Some(glyph) = font8x8::BASIC_FONTS.get(c) else { continue };
+            let Some(glyph) = font8x8::BASIC_FONTS.get(c) else {
+                continue;
+            };
             for (dy, bits) in glyph.iter().enumerate() {
                 for dx in (0..8).filter(|dx| bits & (1 << dx) != 0) {
                     let (x, y) = ((column + i) * CELL + dx * 2, row * CELL + dy * 2);
@@ -130,7 +142,8 @@ impl Screen {
     }
 
     fn cells(&mut self, x: usize, y: usize, w: usize, h: usize, c: Colour) {
-        self.picture.fill_rect(x * CELL, y * CELL, (x + w) * CELL, (y + h) * CELL, c);
+        self.picture
+            .fill_rect(x * CELL, y * CELL, (x + w) * CELL, (y + h) * CELL, c);
     }
 
     pub fn draw(&mut self, time: Duration) -> &Yuv420 {
@@ -159,25 +172,50 @@ impl Screen {
             .filter(|i| (self.modifiers | self.modifiers >> 4) & (1 << i) != 0)
             .map(|i| names[i].into())
             .collect();
-        held.extend(self.keys.iter().filter(|k| **k != 0).map(|k| format!("{k:02x}")));
-        let held = if held.is_empty() { "-".into() } else { held.join("+") };
-        self.write(10, 33, &format!("Keys held: {held}"), dark);
+        held.extend(
+            self.keys
+                .iter()
+                .filter(|k| **k != 0)
+                .map(|k| format!("{k:02x}")),
+        );
+        let held = if held.is_empty() {
+            "-".into()
+        } else {
+            held.join("+")
+        };
+        self.write(10, 31, &format!("Keys held: {held}"), dark);
         let caps = if self.caps { "on" } else { "off" };
-        self.write(10, 34, &format!("Caps lock: {caps}"), dark);
+        self.write(10, 33, &format!("Caps lock: {caps}"), dark);
         let (x, y) = self.pointer;
-        self.write(10, 35, &format!("Mouse: {x},{y} buttons {} wheel {}", self.buttons, self.wheel), dark);
+        self.write(
+            10,
+            35,
+            &format!(
+                "Mouse: {x},{y} buttons {} wheel {}",
+                self.buttons, self.wheel
+            ),
+            dark,
+        );
 
         // Something that always moves, to see at a glance whether the picture is live.
         let step = (time.as_millis() / 33 % 120) as usize;
         let at = if step < 60 { step } else { 120 - step };
-        self.picture.fill_rect(at * CELL + 160, 40 * CELL, at * CELL + 192, 42 * CELL, yellow);
+        self.picture.fill_rect(
+            at * CELL + 160,
+            40 * CELL,
+            at * CELL + 192,
+            42 * CELL,
+            yellow,
+        );
 
         let (x, y) = (x & !1, y & !1);
         let fill = if self.buttons == 0 { light } else { yellow };
         for i in 0..12 {
-            self.picture.fill_rect(x, y + i * 2, x + i * 2 + 4, y + i * 2 + 2, dark);
+            self.picture
+                .fill_rect(x, y + i * 2, x + i * 2 + 4, y + i * 2 + 2, dark);
             if i > 0 && i < 11 {
-                self.picture.fill_rect(x + 2, y + i * 2, x + i * 2, y + i * 2 + 2, fill);
+                self.picture
+                    .fill_rect(x + 2, y + i * 2, x + i * 2, y + i * 2 + 2, fill);
             }
         }
         &self.picture
@@ -189,14 +227,27 @@ mod tests {
     use super::*;
 
     fn key(s: &mut Screen, modifiers: u8, key: u8) {
-        s.input(&ToInput::Keyboard { modifiers, keys: [key, 0, 0, 0, 0, 0] });
-        s.input(&ToInput::Keyboard { modifiers: 0, keys: [0; 6] });
+        s.input(&ToInput::Keyboard {
+            modifiers,
+            keys: [key, 0, 0, 0, 0, 0],
+        });
+        s.input(&ToInput::Keyboard {
+            modifiers: 0,
+            keys: [0; 6],
+        });
     }
 
     #[test]
     fn typing_shows_text() {
         let mut s = Screen::new();
-        for (m, k) in [(2, 0x0b), (0, 0x0c), (0, 0x28), (2, 0x1e), (0, 0x04), (0, 0x2a)] {
+        for (m, k) in [
+            (2, 0x0b),
+            (0, 0x0c),
+            (0, 0x28),
+            (2, 0x1e),
+            (0, 0x04),
+            (0, 0x2a),
+        ] {
             key(&mut s, m, k);
         }
         assert_eq!(s.text, ["Hi", "!"]);
@@ -212,7 +263,12 @@ mod tests {
         }
         assert!(s.text.len() <= LINES);
         for v in [0, MOUSE_MAX] {
-            s.input(&ToInput::Mouse { buttons: 1, x: v, y: v, wheel: 127 });
+            s.input(&ToInput::Mouse {
+                buttons: 1,
+                x: v,
+                y: v,
+                wheel: 127,
+            });
             s.draw(Duration::from_secs(1 << 40));
         }
     }

@@ -14,13 +14,41 @@ fn main() -> std::io::Result<()> {
     let mut file = std::fs::File::create(out)?;
     let mut sizes = (0, 0, 0);
     for i in 0..60u16 {
-        input.send(&ToInput::Keyboard { modifiers: 0, keys: [if i % 2 == 0 { 4 + (i / 2) as u8 % 26 } else { 0 }, 0, 0, 0, 0, 0] })?;
-        input.send(&ToInput::Mouse { buttons: 0, x: i * 500, y: i * 400, wheel: 0 })?;
+        input.send(&ToInput::Keyboard {
+            modifiers: 0,
+            keys: [
+                if i % 2 == 0 {
+                    4 + (i / 2) as u8 % 26
+                } else {
+                    0
+                },
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        })?;
+        input.send(&ToInput::Mouse {
+            buttons: 0,
+            x: i * 500,
+            y: i * 400,
+            wheel: 0,
+        })?;
         if let Some(p) = video.next_picture(i == 0 || i == 30, Duration::from_secs(1))? {
             file.write_all(&p.data)?;
-            if p.complete { sizes.0 = p.data.len() } else { sizes.1 += p.data.len(); sizes.2 += 1 }
+            if p.complete {
+                sizes.0 = p.data.len()
+            } else {
+                sizes.1 += p.data.len();
+                sizes.2 += 1
+            }
         }
     }
-    println!("complete picture {} bytes, others {} bytes on average", sizes.0, sizes.1 / sizes.2);
+    println!(
+        "complete picture {} bytes, others {} bytes on average",
+        sizes.0,
+        sizes.1 / sizes.2
+    );
     Ok(())
 }

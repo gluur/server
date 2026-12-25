@@ -31,7 +31,15 @@ impl Role {
         }
         let (control, theirs) = handoff::pair().unwrap();
         let mut child = Command::new(PROGRAM)
-            .args(["role", name, "--board", "sim", "--listen", "127.0.0.1:0", "--state"])
+            .args([
+                "role",
+                name,
+                "--board",
+                "sim",
+                "--listen",
+                "127.0.0.1:0",
+                "--state",
+            ])
             .arg(&dir.0)
             .stdin(Stdio::from(theirs))
             .stderr(Stdio::piped())
@@ -39,7 +47,12 @@ impl Role {
             .unwrap();
         let output = Output::default();
         output.follow(child.stderr.take().unwrap());
-        Role { child, control: Some(control), output, dir }
+        Role {
+            child,
+            control: Some(control),
+            output,
+            dir,
+        }
     }
 
     /// Gives the role a new link and returns the other end.
@@ -59,7 +72,11 @@ impl Role {
     fn ends(mut self) {
         self.control = None;
         eventually("the role ends", || (!self.runs()).then_some(()));
-        assert!(self.child.wait().unwrap().success(), "{}", self.output.text());
+        assert!(
+            self.child.wait().unwrap().success(),
+            "{}",
+            self.output.text()
+        );
     }
 }
 
@@ -122,14 +139,26 @@ fn the_input_role_passes_on_valid_input_only() {
     }
     let mut link = role.link(ToRole::Input);
     let mut bytes = Vec::new();
-    encode(&ToInput::Keyboard { modifiers: 0, keys: [4, 0, 0, 0, 0, 0] }, &mut bytes);
+    encode(
+        &ToInput::Keyboard {
+            modifiers: 0,
+            keys: [4, 0, 0, 0, 0, 0],
+        },
+        &mut bytes,
+    );
     link.write_all(&bytes).unwrap();
     eventually("good input still works", || {
-        lines(&record).last().is_some_and(|l| l == "keyboard 00 04").then_some(())
+        lines(&record)
+            .last()
+            .is_some_and(|l| l == "keyboard 00 04")
+            .then_some(())
     });
     drop(link);
     eventually("a closed link releases", || {
-        lines(&record).last().is_some_and(|l| l == "release").then_some(())
+        lines(&record)
+            .last()
+            .is_some_and(|l| l == "release")
+            .then_some(())
     });
     role.ends();
 }
@@ -163,16 +192,33 @@ fn the_video_role_survives_junk() {
 async fn the_web_role_survives_a_hostile_video_role() {
     let mut role = Role::start("web");
     let control = role.control.as_ref().unwrap();
-    assert!(matches!(handoff::receive_from_web(control).unwrap(), Some(FromWeb::ShowCode(_))));
-    let address = role.output.wait("web: listening on https://").parse().unwrap();
+    assert!(matches!(
+        handoff::receive_from_web(control).unwrap(),
+        Some(FromWeb::ShowCode(_))
+    ));
+    let address = role
+        .output
+        .wait("web: listening on https://")
+        .parse()
+        .unwrap();
     for (n, bytes) in junk().into_iter().enumerate() {
-        let mut link = role.link(if n % 2 == 0 { ToRole::Video } else { ToRole::Input });
+        let mut link = role.link(if n % 2 == 0 {
+            ToRole::Video
+        } else {
+            ToRole::Input
+        });
         let _ = link.write_all(&bytes);
         // The web role reads only from the video role.
         drop(link);
     }
     assert!(role.runs(), "{}", role.output.text());
-    let mut client = Client { address, cookie: None };
-    assert_eq!(client.call("GET", "/api/state", None).await.0, StatusCode::OK);
+    let mut client = Client {
+        address,
+        cookie: None,
+    };
+    assert_eq!(
+        client.call("GET", "/api/state", None).await.0,
+        StatusCode::OK
+    );
     role.ends();
 }

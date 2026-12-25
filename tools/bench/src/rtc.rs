@@ -37,7 +37,12 @@ impl Peer {
             .set_crypto_provider(Arc::new(provider))
             .build(now);
         rtc.add_local_candidate(Candidate::host(addr, "udp")?);
-        Ok(Peer { rtc, mid: None, got: 0, spent: Duration::ZERO })
+        Ok(Peer {
+            rtc,
+            mid: None,
+            got: 0,
+            spent: Duration::ZERO,
+        })
     }
 
     fn drain(&mut self, out: &mut Vec<Transmit>) -> Result<Instant> {
@@ -52,7 +57,12 @@ impl Peer {
         }
     }
 
-    fn input(&mut self, now: Instant, packets: &[Transmit], out: &mut Vec<Transmit>) -> Result<Instant> {
+    fn input(
+        &mut self,
+        now: Instant,
+        packets: &[Transmit],
+        out: &mut Vec<Transmit>,
+    ) -> Result<Instant> {
         let start = Instant::now();
         self.rtc.handle_input(Input::Timeout(now))?;
         let mut next = self.drain(out)?;
@@ -134,7 +144,12 @@ fn case(name: &str, provider: CryptoProvider, size: usize) -> Result<()> {
     }
     // The last picture may still wait for the first packet of the next one.
     if viewer.got + 2 * data.len() < pictures as usize * data.len() {
-        return Err(format!("{name}: only {} of {} bytes arrived", viewer.got, pictures as usize * data.len()).into());
+        return Err(format!(
+            "{name}: only {} of {} bytes arrived",
+            viewer.got,
+            pictures as usize * data.len()
+        )
+        .into());
     }
     println!(
         "rtc {name}, {} kB pictures: {:.3} ms per packet, {:.0} pictures/s, {:.1} MB/s ({:.0} packets per picture)",
@@ -193,10 +208,14 @@ impl SrtpProvider for Nothing {
         &Nothing
     }
     fn aead_aes_128_gcm(&self) -> &'static dyn SupportedAeadAes128Gcm {
-        gluur_rtc::crypto::software_provider().srtp_provider.aead_aes_128_gcm()
+        gluur_rtc::crypto::software_provider()
+            .srtp_provider
+            .aead_aes_128_gcm()
     }
     fn aead_aes_256_gcm(&self) -> &'static dyn SupportedAeadAes256Gcm {
-        gluur_rtc::crypto::software_provider().srtp_provider.aead_aes_256_gcm()
+        gluur_rtc::crypto::software_provider()
+            .srtp_provider
+            .aead_aes_256_gcm()
     }
     fn srtp_aes_128_ecb_round(&self, key: &[u8], input: &[u8], output: &mut [u8]) {
         gluur_rtc::crypto::software_provider()
@@ -213,12 +232,22 @@ impl SupportedAes128CmSha1_80 for Nothing {
 }
 
 impl Aes128CmSha1_80Cipher for Nothing {
-    fn encrypt(&mut self, _: &[u8; 16], input: &[u8], output: &mut [u8]) -> std::result::Result<(), CryptoError> {
+    fn encrypt(
+        &mut self,
+        _: &[u8; 16],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> std::result::Result<(), CryptoError> {
         output[..input.len()].copy_from_slice(input);
         IN_PACKET.set(true);
         Ok(())
     }
-    fn decrypt(&mut self, _: &[u8; 16], input: &[u8], output: &mut [u8]) -> std::result::Result<(), CryptoError> {
+    fn decrypt(
+        &mut self,
+        _: &[u8; 16],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> std::result::Result<(), CryptoError> {
         output[..input.len()].copy_from_slice(input);
         Ok(())
     }

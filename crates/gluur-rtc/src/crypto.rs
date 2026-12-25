@@ -149,18 +149,42 @@ impl SupportedAeadAes256Gcm for NoGcm {
     }
 }
 impl AeadAes128GcmCipher for NoGcm {
-    fn encrypt(&mut self, _: &[u8; 12], _: &[u8], _: &[u8], _: &mut [u8]) -> Result<(), CryptoError> {
+    fn encrypt(
+        &mut self,
+        _: &[u8; 12],
+        _: &[u8],
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<(), CryptoError> {
         no_gcm()
     }
-    fn decrypt(&mut self, _: &[u8; 12], _: &[&[u8]], _: &[u8], _: &mut [u8]) -> Result<usize, CryptoError> {
+    fn decrypt(
+        &mut self,
+        _: &[u8; 12],
+        _: &[&[u8]],
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<usize, CryptoError> {
         no_gcm()
     }
 }
 impl AeadAes256GcmCipher for NoGcm {
-    fn encrypt(&mut self, _: &[u8; 12], _: &[u8], _: &[u8], _: &mut [u8]) -> Result<(), CryptoError> {
+    fn encrypt(
+        &mut self,
+        _: &[u8; 12],
+        _: &[u8],
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<(), CryptoError> {
         no_gcm()
     }
-    fn decrypt(&mut self, _: &[u8; 12], _: &[&[u8]], _: &[u8], _: &mut [u8]) -> Result<usize, CryptoError> {
+    fn decrypt(
+        &mut self,
+        _: &[u8; 12],
+        _: &[&[u8]],
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<usize, CryptoError> {
         no_gcm()
     }
 }

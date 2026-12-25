@@ -78,6 +78,10 @@ impl<'a> Fields<'a> {
 
     /// Call after the last field.
     pub fn end(&self) -> Result<(), Bad> {
-        if self.0.is_empty() { Ok(()) } else { Err(Bad::Long) }
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(Bad::Long)
+        }
     }
 }

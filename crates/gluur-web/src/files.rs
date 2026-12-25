@@ -12,7 +12,11 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
     f.write_all(data)?;
     f.sync_all()?;
     fs::rename(&new, path)?;
@@ -38,9 +42,9 @@ pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     if s.len() != 2 * N || !s.is_ascii() {
         return None;
     }
-    for (b, pair) in out.iter_mut().zip(s.as_bytes().chunks_exact(2)) {
+    for (b, [high, low]) in out.iter_mut().zip(s.as_bytes().as_chunks().0) {
         let digit = |c: u8| char::from(c).to_digit(16);
-        *b = (digit(pair[0])? << 4 | digit(pair[1])?) as u8;
+        *b = (digit(*high)? << 4 | digit(*low)?) as u8;
     }
     Some(out)
 }

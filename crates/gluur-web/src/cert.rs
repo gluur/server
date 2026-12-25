@@ -22,9 +22,8 @@ fn provider() -> CryptoProvider {
     let mut p = rustls::crypto::ring::default_provider();
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         // Without instructions for AES, ChaCha20 is faster, and its speed does not depend on the data.
-        p.cipher_suites.sort_by_key(|s| {
-            s.suite() != rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
-        });
+        p.cipher_suites
+            .sort_by_key(|s| s.suite() != rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
     }
     p
 }
@@ -33,7 +32,9 @@ fn create(names: Vec<String>) -> io::Result<(String, String)> {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
     let mut params = rcgen::CertificateParams::new(names).map_err(other)?;
     params.distinguished_name = rcgen::DistinguishedName::new();
-    params.distinguished_name.push(rcgen::DnType::CommonName, "Gluur");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Gluur");
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     // The device may not know the time yet, so do not start "now".
     params.not_before = rcgen::date_time_ymd(2025, 1, 1);
@@ -55,7 +56,9 @@ pub fn load(state: &Path, names: Vec<String>) -> io::Result<(Arc<ServerConfig>, 
         .collect::<Result<Vec<_>, _>>()
         .map_err(other)?;
     let key = PrivateKeyDer::from_pem_file(&key_file).map_err(other)?;
-    let first = chain.first().ok_or_else(|| other("tls.crt has no certificate"))?;
+    let first = chain
+        .first()
+        .ok_or_else(|| other("tls.crt has no certificate"))?;
     let fingerprint = Sha256::digest(first)
         .iter()
         .map(|b| format!("{b:02X}"))

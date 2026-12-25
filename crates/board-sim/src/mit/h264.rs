@@ -29,7 +29,7 @@
 //! ignores any bit rate target: the stream size follows from picture
 //! content only.
 
-use super::bitwriter::{write_nal, BitWriter};
+use super::bitwriter::{BitWriter, write_nal};
 use super::yuv::Yuv420;
 
 const NAL_SLICE: u8 = 1;
@@ -317,7 +317,10 @@ impl H264Encoder {
 fn predict(plane: &[u8], stride: usize, mbx: usize, mby: usize, n: usize) -> Option<(bool, bool)> {
     let at = mby * n * stride + mbx * n;
     let mut rows = (0..n).map(|r| at + r * stride);
-    let left = mbx > 0 && rows.clone().all(|o| plane[o..o + n].iter().all(|s| *s == plane[o - 1]));
+    let left = mbx > 0
+        && rows
+            .clone()
+            .all(|o| plane[o..o + n].iter().all(|s| *s == plane[o - 1]));
     let above = mby > 0 && rows.all(|o| plane[o..o + n] == plane[at - stride..at - stride + n]);
     (left || above).then_some((left, above))
 }
