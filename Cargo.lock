@@ -651,6 +651,7 @@ dependencies = [
  "aes",
  "ctr",
  "dimpl",
+ "gluur-core",
  "hmac",
  "rcgen",
  "sha1",
