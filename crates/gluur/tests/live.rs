@@ -161,9 +161,10 @@ fn fast(who: &str, p: &Pictures, seconds: u64) {
     );
     assert_eq!(p.breaks, 0, "{who}");
     assert!(*delays.last().unwrap() < Duration::from_millis(300));
-    // A slow viewer must not make many large pictures for everybody.
+    // A slow viewer must not make many large pictures for everybody. One comes every 2 s, from the first moment on; one more for each of up to
+    // three viewers that come; and one that has not asked for 10 s gets it at once. Without these rules it would be about 80.
     assert!(
-        p.complete as u64 <= seconds / 2 + 4,
+        p.complete as u64 <= seconds / 2 + 1 + 3 + seconds / 10,
         "{who}: {} complete",
         p.complete
     );

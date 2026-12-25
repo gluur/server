@@ -99,6 +99,8 @@ serve() {
     shift 2
     echo "info  $name: $*"
     # shellcheck disable=SC2086
+    # Now, and not a moment later by the server in the background: otherwise the lines of the last server count for this one.
+    : >"$log"
     ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 $lines --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
     pid=$!
     tries=0
@@ -111,7 +113,7 @@ serve() {
     [ $tries -lt 20 ] && sleep 2 && rights
     phases=""
     before=$(usage)
-    while [ "$left" -gt 0 ] && kill -0 $pid 2>/dev/null; do
+    while [ "$left" -gt 0 ] && [ ! -e "$stop" ] && kill -0 $pid 2>/dev/null; do
         sleep 1
         left=$((left - 1))
         now=$(watching | tr '\n' ' ')
@@ -138,8 +140,17 @@ serve() {
     if [ -r /proc/cvitek/vb ] && ! grep -q 'not inited' /proc/cvitek/vb; then echo "FAIL  $name: video memory is still in use"; fi
     sed "s/^/log   $name: /" "$log"
     [ -z "$hangs" ] || exit 1
+    [ ! -e "$stop" ] || { echo "info  ended by a signal"; exit 1; }
 }
-trap 'kill $pid 2>/dev/null; exit 1' INT TERM HUP
+# A signal ends the test in order: the server first, and then the checks as always. Only `viewers` has no time of its own, so for that one it is
+# the usual end. The shell hears a signal only while it waits, so the tests run in the background and look for this file.
+stop="$here/live-stop"
+rm -f "$stop"
+trap ': >"$stop"' INT TERM HUP
+all() {
+    cat live-version.txt
+    "$@"
+}
 
 last=3
 test_live() {
@@ -186,12 +197,13 @@ test_roles() {
 }
 echo "info  $(./gluur --version), board $board" >live-version.txt
 case "$1" in load | load60 | starts | viewers | roles)
-    { cat live-version.txt; "test_$1"; } 2>&1 | tee "live-$1.txt"
+    all "test_$1" 2>&1 | tee "live-$1.txt" &
     ;;
 *)
     fps=${2:-30}
     engine=${4:-on}
-    { cat live-version.txt; test_live "${1:-90}" "$fps" "${3:-3000}" "$engine"; } 2>&1 | tee "live-$fps-$engine.txt"
+    all test_live "${1:-90}" "$fps" "${3:-3000}" "$engine" 2>&1 | tee "live-$fps-$engine.txt" &
     ;;
 esac
-rm -rf "$state" live-version.txt
+while kill -0 $! 2>/dev/null; do wait $!; done
+rm -rf "$state" live-version.txt "$stop"
