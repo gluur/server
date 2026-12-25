@@ -45,7 +45,7 @@ echo "== the setup code is always there"
 for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || echo "FAIL  no code $i"; done
 echo "== the steps, one by one"
 export BOARD=sim
-for s in a 1 2 3a 3b 4a 4b 5 6 c1 f3; do sh card-steps.sh $s; done
+for s in a 1 2 3a 3b 4a 4b 5 6a 6b c1 f3; do sh card-steps.sh $s; done
 sh card-steps.sh e1 | sed 's/^FAIL/no engine here:/'
 echo "== the reader of the output goes away"
 sh card-steps.sh c1 | head -n 2

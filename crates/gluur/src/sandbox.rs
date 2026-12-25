@@ -5,7 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use gluur_core::steps;
 use rustix::process::{DumpableBehavior, Gid, Resource, Rlimit, Uid};
@@ -128,6 +129,35 @@ impl Layers {
         user: false,
         filter: false,
     };
+}
+
+/// Whether the video role can read the firmware of the encoder at the end, each time that it starts an encoder. Without that, capture
+/// must not even start. s7-encoder-node.md, 3.
+pub fn check_firmware(options: &Options, layers: Layers) -> io::Result<()> {
+    if options.board == "sim" {
+        return Ok(());
+    }
+    let path = match Place::new(Role::Video, options).root {
+        Some(root) if is_root() && layers.folder => root.join(FIRMWARE.trim_start_matches('/')),
+        _ => PathBuf::from(FIRMWARE),
+    };
+    readable_by_all(&path).map_err(|e| {
+        let text = format!("no video without the firmware {}: {e}", path.display());
+        io::Error::new(e.kind(), text)
+    })
+}
+
+fn readable_by_all(path: &Path) -> io::Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    io::Read::read_exact(&mut file, &mut [0])?;
+    // Our user is not in a group of the file.
+    if file.metadata()?.permissions().mode() & 0o004 == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "only root can read it",
+        ));
+    }
+    Ok(())
 }
 
 /// Gives up everything that the role does not need. There is no way back.
@@ -399,5 +429,24 @@ pub fn attempt(call: libc::c_long, arguments: [usize; 4]) -> io::Result<()> {
     match unsafe { libc::syscall(call, a, b, c, d) } {
         -1 => Err(io::Error::last_os_error()),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_firmware_that_our_user_cannot_read_is_noticed() {
+        let path = std::env::temp_dir().join(format!("gluur-firmware-{}", std::process::id()));
+        assert!(readable_by_all(&path).is_err());
+        std::fs::write(&path, "").unwrap();
+        assert!(readable_by_all(&path).is_err(), "it is empty");
+        std::fs::write(&path, "x").unwrap();
+        for (mode, ok) in [(0o600, false), (0o644, true)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(readable_by_all(&path).is_ok(), ok);
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

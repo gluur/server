@@ -7,6 +7,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
+use gluur_core::steps;
 use gluur_core::video::{MAX_PICTURE, Picture, Signal};
 
 use crate::counters::Counters;
@@ -15,7 +16,7 @@ use crate::kernel::{
     WAIT_ENDED,
 };
 use crate::layout::*;
-use crate::{EncoderNode, Settings, Size};
+use crate::{EncoderNode, Settings, Size, Trial};
 
 /// Fixed for now: other sizes have not worked yet, and we do not guess the size of the computer.
 const SIZE: Size = Size {
@@ -111,8 +112,7 @@ impl Calls {
         self.one(r, &mut b)
     }
 
-    /// The capture device comes last, some time after capture stopped: its last close may switch off clocks that
-    /// something late still needs. That is a precaution and not verified, see notes/milestone-2.md.
+    /// The capture device comes last, some time after capture stopped. s6-capture-stop.md, 5.3: a precaution, not tested.
     fn close_capture(&mut self) {
         for n in [Node::Mipi, Node::Vpss, Node::Sys, Node::Base] {
             self.0.close(n);
@@ -135,8 +135,11 @@ struct Encoder {
     failures: u32,
 }
 
-/// How long after the end of capture nothing can come from it any more. A picture takes 17 to 42 ms.
+/// From the end of capture to the close of its device. At least 50 ms: s6-capture-stop.md, 5.3.
 const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
+/// Wait at most this long for the first complete picture before capture stops. To stop during that picture may be able to stall the
+/// chip. s6-capture-stop.md, 3 and 5.1: likely, not proven.
+const FIRST: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 2000 });
 
 pub struct Video {
     k: Calls,
@@ -146,6 +149,8 @@ pub struct Video {
     ending: bool,
     /// Something may have to be taken down.
     up: bool,
+    /// Capture was started and not stopped.
+    capturing: bool,
     pool: Option<u32>,
     encoder: Option<Encoder>,
     began: Instant,
@@ -163,6 +168,7 @@ impl Video {
             counters,
             ending: false,
             up: false,
+            capturing: false,
             pool: None,
             encoder: None,
             began: Instant::now(),
@@ -185,6 +191,7 @@ impl Video {
             counters: Counters::default(),
             ending: false,
             up: false,
+            capturing: false,
             pool: Some(pool),
             encoder: None,
             began: Instant::now(),
@@ -243,6 +250,8 @@ impl Video {
                 .bind(false, (End(SCALER, channel), End(ENCODER, channel)));
             let _ = self.k.scaler(OUT_DISABLE, output);
         }
+        // Nobody knows whether capture was stopped before, so this may be a second time. s6-capture-stop.md, 5.5 allows it here.
+        self.capturing = true;
         self.stop_capture();
         for _ in 0..ROUNDS {
             self.k.pools_plain(POOL_RELEASE_ALL, 0)?;
@@ -258,12 +267,39 @@ impl Video {
 
     fn stop_capture(&mut self) {
         let _ = self.k.bind(false, INPUT_TO_SCALER);
-        let _ = self.k.input(VI_DISABLE_CHANNEL, None);
+        // Only once for each start.
+        if std::mem::take(&mut self.capturing) {
+            let _ = self.k.input(VI_DISABLE_CHANNEL, None);
+        }
         let _ = self.k.scaler(GROUP_STOP, 0);
         let _ = self.k.scaler(GROUP_DESTROY, 0);
     }
 
+    /// Whether a complete picture was captured since the start.
+    pub fn captured(&self) -> bool {
+        self.counters.captured()
+    }
+
+    fn wait_for_first_picture(&mut self) {
+        if !self.capturing || self.captured() {
+            return;
+        }
+        steps::note("wait for a complete picture before capture stops");
+        // If the role failed early, nothing reads them yet.
+        self.counters.start();
+        let end = Instant::now() + FIRST;
+        while !self.captured() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        steps::note(if self.captured() {
+            "it came"
+        } else {
+            "none came"
+        });
+    }
+
     fn bring_up(&mut self) -> Done {
+        self.counters.begin();
         let k = &mut self.k;
         let common = pool(input_block_bytes(SIZE), BLOCKS, "gluur_input");
         k.pools(POOL_CONFIG, &mut common_pools(&common))?;
@@ -327,6 +363,7 @@ impl Video {
         k.input(VI_CHANNEL, Some(&mut input_channel(SIZE)))?;
         // This also makes the driver use the source settings from above.
         k.one(VI_GET, &mut input_control(VI_BUFFER_SIZE))?;
+        self.capturing = true;
         k.input(VI_ENABLE_CHANNEL, None)?;
 
         let mut p = pool(block_bytes(SIZE), BLOCKS, "gluur_h264");
@@ -505,6 +542,7 @@ impl Video {
             match got {
                 Ok(None) => return Ok(None),
                 Ok(Some(p)) => {
+                    self.counters.set_captured();
                     e.failures = 0;
                     if p.data.is_empty() {
                         // It did not fit into the memory of the encoder. The pictures after it depend on it.
@@ -567,11 +605,11 @@ impl VideoSource for Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
-        let hasty = self.settings.trial.hasty;
+        let Trial { hasty, early, .. } = self.settings.trial;
         if hasty {
             self.counters.leave();
-        } else {
-            self.counters.stop();
+        } else if !early {
+            self.wait_for_first_picture();
         }
         self.ending = true;
         self.stop_encoder();
@@ -585,6 +623,10 @@ impl Drop for Video {
             }
             self.stop_capture();
             let _ = self.k.pools_plain(POOL_RELEASE_ALL, 0);
+        }
+        // The rest of a read can take a second. Capture does not wait for that, only the close of its device.
+        if !hasty {
+            self.counters.stop();
         }
         if hasty {
             for n in Node::CAPTURE {

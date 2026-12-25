@@ -60,6 +60,8 @@ pub struct Trial {
     /// End as commit 5e71264 did, which may have stopped a board: at once, with the capture device not last, and while the counters may
     /// still be read.
     pub hasty: bool,
+    /// Stop capture without waiting for the first complete picture, but otherwise in order.
+    pub early: bool,
 }
 
 impl Trial {
@@ -69,6 +71,7 @@ impl Trial {
         hold_counters: true,
         shared: false,
         hasty: false,
+        early: false,
     };
 }
 

@@ -50,6 +50,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
         }
         "video" => {
             sandbox::ignore_signals()?;
+            sandbox::check_firmware(options, layers)?;
             let mut source = video_source(options)?;
             sandbox::enter(&Place::new(Role::Video, options), layers)?;
             source.confined();

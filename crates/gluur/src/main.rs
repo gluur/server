@@ -28,7 +28,7 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-roles --board <name> --state <folder>
        gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
        gluur test-bridge
-       gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|hasty --board <name> --state <folder>
+       gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|early|hasty --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC

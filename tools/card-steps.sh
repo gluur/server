@@ -3,11 +3,12 @@
 # Nothing else may use the video hardware. Usage: sh card-steps.sh <step>
 #
 #   1    attempts only, no video hardware (b1 to b7 do one group each: files, network, processes, kernel, devices, works, user)
-#   2    capture and encoder: stop, reset, destroy, create, ten times on one open encoder device; all rights stay
-#   3a   capture only, no encoder: 50 orderly ends          3b   the same with 50 times SIGKILL
+#   2    capture and encoder: stop, reset, destroy, create, 50 times on one open encoder device; all rights stay
+#   3a   capture only, no encoder: 50 orderly ends, each after a complete picture        3b   the same with 50 times SIGKILL
 #   4a   3a while another process holds the capture device  4b   3b with that
 #   5    capture stays; SIGKILL to the process with the encoder, then a new encoder, three times
-#   6    LAST, it may hang the board on purpose: capture starts and ends at once, ten times, as 5e71264 most likely did
+#   6a   LAST, may hang the board on purpose: capture ends 0 to 40 ms after its start, 22 times, otherwise in order
+#   6b   LAST, may hang the board on purpose: the same with the order of 5e71264, the capture device not closed last
 #
 #   a    server with the simulated board: users, folders and filters, no video hardware
 #   e1   crypto engine: a new file for each viewer (as in card test 3)
@@ -49,7 +50,8 @@ work() {
     4a) capture held-orderly ;;
     4b) capture held-killed ;;
     5) capture encoder-killed ;;
-    6) capture hasty ;;
+    6a) capture early ;;
+    6b) capture hasty ;;
     a) STEPS=$steps BOARD=sim sh card-live.sh 10 30 ;;
     b1) attempts files ;;
     b2) attempts network ;;
@@ -66,7 +68,7 @@ work() {
     esac
 }
 case $step in
-[1256] | [34][ab] | a | b[1-7] | c[12] | d[123] | e[1-4] | f[123]) ;;
+[125] | [346][ab] | a | b[1-7] | c[12] | d[123] | e[1-4] | f[123]) ;;
 *)
     sed -n '2,/^here=/s/^# \{0,1\}//p' "$here/${0##*/}"
     exit 2

@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
+use crate::board;
 use crate::kernel::Logged;
-use crate::{Trial, board};
 
 /// Drivers that keep the few facts that matter and complain about a wrong order.
 #[derive(Default)]
@@ -20,12 +20,16 @@ struct State {
     /// The devices for capture that are open.
     open: Vec<Node>,
     capturing: bool,
+    /// Stops without a start before them.
+    extra_stops: u32,
     /// The device of the encoder is open.
     node: bool,
     /// The role has given up its rights.
     confined: bool,
     /// Pictures that wait: kind of the unit and its size.
     pictures: Vec<(u32, usize)>,
+    /// Memory cannot be filled.
+    no_fill: bool,
     /// Fail this request.
     broken: Option<&'static str>,
 }
@@ -97,7 +101,10 @@ impl Kernel for Fake {
             GROUP_CREATE => s.scaler = true,
             GROUP_DESTROY => s.scaler = false,
             VI_SET if get32(parts[0].bytes, 4) == VI_ENABLE_CHANNEL.0 => s.capturing = true,
-            VI_SET if get32(parts[0].bytes, 4) == VI_DISABLE_CHANNEL.0 => s.capturing = false,
+            VI_SET if get32(parts[0].bytes, 4) == VI_DISABLE_CHANNEL.0 => {
+                s.extra_stops += u32::from(!s.capturing);
+                s.capturing = false;
+            }
             VI_SET if get32(parts[0].bytes, 4) == VI_CREATE_PIPE.0 => {
                 assert!(s.pins, "pins come first")
             }
@@ -142,6 +149,9 @@ impl Kernel for Fake {
     }
     fn fill(&mut self, address: u64, length: usize, byte: u8) -> Done {
         assert!(!self.0.borrow().confined, "nothing can be opened any more");
+        if self.0.borrow().no_fill {
+            return Err(Fail::Io("memory", io::ErrorKind::PermissionDenied.into()));
+        }
         let at = address - MEMORY;
         assert!(
             [3_110_400, 3_133_440 + 3_110_400].contains(&at) && length == 23_040 && byte == 0x80
@@ -190,7 +200,7 @@ fn start_with(fake: &Fake, trial: Trial) -> (Result<Video, Fail>, Counters) {
 
 fn is_clean(fake: &Fake) -> bool {
     let s = fake.0.borrow();
-    s.pools == 0 && !s.scaler && !s.encoder && !s.capturing
+    s.extra_stops == 0 && s.pools == 0 && !s.scaler && !s.encoder && !s.capturing
 }
 
 #[test]
@@ -426,4 +436,45 @@ fn each_step_is_on_the_disk_before_it_is_done() {
             assert_eq!(lines[i - 1], what);
         }
     }
+}
+
+#[test]
+fn capture_does_not_stop_before_the_first_picture() {
+    let time = |trial, picture| {
+        let fake = Fake::default();
+        let (v, counters) = start_with(&fake, trial);
+        if picture {
+            counters.set_captured();
+        }
+        let began = Instant::now();
+        drop(v.unwrap());
+        assert!(is_clean(&fake));
+        began.elapsed()
+    };
+    let early = Trial {
+        early: true,
+        ..Trial::NONE
+    };
+    assert!(time(Trial::NONE, false) >= FIRST);
+    assert!(time(Trial::NONE, true) < FIRST);
+    assert!(time(early, false) < FIRST);
+}
+
+#[test]
+fn it_also_waits_when_the_start_fails_after_capture_began() {
+    // The counters of a new start know nothing yet, so without a picture it takes the whole time.
+    let fake = Fake::default();
+    fake.0.borrow_mut().no_fill = true;
+    let began = Instant::now();
+    assert!(start(&fake).0.is_err());
+    assert!(began.elapsed() >= FIRST);
+    assert!(is_clean(&fake));
+
+    // Before capture began there is nothing to wait for, and nothing to stop.
+    let fake = Fake::default();
+    fake.0.borrow_mut().broken = Some(GROUP_CREATE.name);
+    let began = Instant::now();
+    assert!(start(&fake).0.is_err());
+    assert!(began.elapsed() < FIRST);
+    assert!(is_clean(&fake));
 }

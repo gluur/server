@@ -131,21 +131,27 @@ not known. The requests to the drivers and their order were the same as in the t
 the encoder stayed open from the start until the process ended, and the counters in `/proc/cvitek/vi_dbg` were opened once and read only
 after the start. The own user, folder and filter were new too.
 
-A possible explanation, from reading only. It rests on statements of the kernel side that no approved spec has yet, so they are
-**unverified**: the encoder's driver reads its firmware file for each new encoder, in the root folder of the calling process. The video
-role was already in its empty folder, so its first encoder would have failed. In that case the role took everything down within
-moments after capture had started, closed the capture device before the others, and did not wait for the thread that reads the counters.
-Also unverified: that the last close of the capture device switches off clocks and that a late access or interrupt can then stop the
-chip; that two processes that overlap on that device are unsafe; that for the driver an encoder device that stays open is the same as
-closing and opening it; that the driver keeps the encoder of a killed process; and that a signal during the wait for a picture can leave
-a lock behind. A revision of the spec about stopping capture is on its way. Until then nothing more is built on these statements.
+A likely explanation, not proven (`nanokvm-go/specs/s6-capture-stop.md`, 3, and `s7-encoder-node.md`, 2 and 3): the encoder's driver
+reads its firmware for each new encoder, in the root folder of the calling process. The video role was already in its empty folder, so its
+first encoder must have failed. The role then ended, and capture stopped moments after its start, perhaps during the first picture. A stop
+at that moment does not wait for the picture, and that may be able to stall the chip.
 
-Changed in 5b42b9c, as a precaution:
+These two specs replace what the kernel side told us before. Most of what they say was read in the driver's source and not tested. What we
+do now:
 
-- The video role's folder has a copy of the firmware, which only root can change.
-- Teardown waits for the thread with the counters, stops capture, closes the other devices, waits 200 ms and closes the capture device last.
+- The video role's folder has a copy of the firmware, which only root can change. Without a readable firmware capture does not start.
+- Before capture stops, the role waits for the first complete picture, 2 s at most, also when something else failed (s6, 5.1). A picture
+  from the encoder shows it, or the counter `VIPreFECh0Cnt`. That counter is read once before the start, so the role starts 1 s later.
+- Capture is stopped once for each start. Only the clean-up after a killed process may do it a second time (s6, 5.5).
+- The capture device closes last, 200 ms after the others, and after the last read of the counters. It is opened anew for each start.
 - After an error of the encoder capture goes on, and the next try comes after 2 s, then later each time.
-- The video role ignores the usual signals. A system call that the filter refuses fails there and does not end the role. No test kills it.
+- The video role ignores the usual signals, and waits for a picture at most 1 s at a time. A system call that the filter refuses fails
+  there and does not end the role. Only the tests that are about it kill a process while it captures.
+- The encoder's device stays open, and a second encoder is created on it. That this works was only read. Step 2 tests it; if it fails, the
+  device has to be opened for each encoder, and the role needs a way to do that without its rights.
+
+Not done: creating the encoder before capture starts (s6, 5.2, allowed but untested). A crash of the video role still closes the capture
+device without the wait.
 
 `tools/card-steps.sh` now does one new thing at a time, and each step is on the disk before it is done. Since then the video role closes
 the encoder's device before the memory pools go away, as the spec says (6.2). Whether that matters is not known.

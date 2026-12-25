@@ -38,7 +38,9 @@ fn wait_for_end() {
 pub fn hold(what: &str, options: &Options) -> io::Result<()> {
     crate::record(what, options)?;
     sandbox::ignore_signals()?;
-    let (what, pool) = what.split_once(':').unwrap_or((what, "0"));
+    // The second part is a memory pool or a time.
+    let (what, number) = what.split_once(':').unwrap_or((what, "0"));
+    let number: u32 = number.parse().map_err(io::Error::other)?;
     let Some(receiver) = board_sg2002::board(&options.board) else {
         // The simulated board has nothing to hold. This only tests the test.
         ready("0 60");
@@ -49,6 +51,7 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
         trial: Trial {
             shared: true,
             hasty: what == "hasty",
+            early: what == "early",
             ..Trial::NONE
         },
         receiver,
@@ -63,11 +66,11 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
             wait_for_end();
             drop(node);
         }
-        "hasty" => {
+        "early" | "hasty" => {
             let mut v = board_sg2002::video(settings)?;
             // The first read of the counters takes about a second, so it is under way when capture ends.
             v.confined();
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(number.into()));
             steps::mark("end at once");
             drop(v);
             ready("");
@@ -75,8 +78,16 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
         "capture" | "counted" => {
             let mut v = board_sg2002::video(settings)?;
             let mut fps = 0;
+            v.confined();
+            // To end before the first complete picture is a test of its own.
+            let end = Instant::now() + Duration::from_secs(6);
+            while !v.captured() {
+                if Instant::now() > end {
+                    return Err(io::Error::other("no picture was captured"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             if what == "counted" {
-                v.confined();
                 let end = Instant::now() + Duration::from_secs(6);
                 while fps == 0 && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(50));
@@ -89,8 +100,7 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
             drop(v);
         }
         "encoder" => {
-            let pool = pool.parse().map_err(io::Error::other)?;
-            let mut v = board_sg2002::encoder(settings, pool)?;
+            let mut v = board_sg2002::encoder(settings, number)?;
             let end = Instant::now() + Duration::from_secs(5);
             while v.next_picture(true, Duration::from_millis(100))?.is_none() {
                 if Instant::now() > end {
@@ -200,7 +210,7 @@ fn capture(kill: bool, options: &Options) -> io::Result<()> {
         steps::mark(format!("round {i} of {TIMES}"));
         let holder = Holder::start("capture", options)?;
         // At another moment of a picture each time.
-        std::thread::sleep(Duration::from_millis(100 + u64::from(i * 37 % 100)));
+        std::thread::sleep(Duration::from_millis(u64::from(i * 37 % 100)));
         if kill {
             holder.kill()?;
         } else {
@@ -240,12 +250,14 @@ fn test(what: &str, options: &Options) -> io::Result<()> {
             node.end()
         }
         "encoder-killed" => encoder(options),
-        "hasty" => {
-            for i in 1..=10 {
-                steps::mark(format!("round {i} of 10"));
-                Holder::start("hasty", options)?.end()?;
+        "early" | "hasty" => {
+            const ROUNDS: u32 = 22;
+            for i in 0..ROUNDS {
+                let after = i * 4 % 44;
+                steps::mark(format!("round {} of {ROUNDS}: end after {after} ms", i + 1));
+                Holder::start(&format!("{what}:{after}"), options)?.end()?;
             }
-            say!("ok    10 times");
+            say!("ok    {ROUNDS} times");
             Ok(())
         }
         _ => Err(io::Error::other("unknown test")),

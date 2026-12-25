@@ -23,7 +23,7 @@ pub fn plan(name: &str) -> Option<Plan> {
         "d1" => (Keep, true, Layers::NONE, 0),
         "d2" => (Keep, true, Layers::NONE, 1),
         // Only this, many times.
-        "2" => (Keep, true, Layers::NONE, 10),
+        "2" => (Keep, true, Layers::NONE, 50),
         "d3" => (KeepToExit, true, Layers::NONE, 1),
         "f1" => (
             Keep,
@@ -53,6 +53,7 @@ pub fn plan(name: &str) -> Option<Plan> {
             hold_counters,
             shared: false,
             hasty: false,
+            early: false,
         },
         layers,
         again,

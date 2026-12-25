@@ -18,12 +18,15 @@ pub struct Counters {
     shared: Arc<Shared>,
     /// Until the thread has it.
     file: Option<File>,
+    /// Pictures that were captured when that was last looked up.
+    count: Option<u32>,
     thread: Option<JoinHandle<()>>,
 }
 
 #[derive(Default)]
 struct Shared {
     fps: AtomicU32,
+    captured: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -39,6 +42,23 @@ impl Counters {
         Ok(c)
     }
 
+    /// Call before capture starts, for [`Counters::captured`]. It takes about a second.
+    pub fn begin(&mut self) {
+        self.shared.captured.store(false, Ordering::Relaxed);
+        if let Some(file) = &self.file {
+            self.count = value(&again(file), CAPTURED);
+        }
+    }
+
+    /// Whether at least one complete picture was captured since [`Counters::begin`]. s6-capture-stop.md, 6.
+    pub fn captured(&self) -> bool {
+        self.shared.captured.load(Ordering::Relaxed)
+    }
+
+    pub fn set_captured(&self) {
+        self.shared.captured.store(true, Ordering::Relaxed);
+    }
+
     pub fn start(&mut self) {
         if let Some(file) = self.file.take() {
             self.read(move || again(&file));
@@ -47,6 +67,7 @@ impl Counters {
 
     fn read(&mut self, text: impl Fn() -> String + Send + 'static) {
         let shared = self.shared.clone();
+        let mut count = self.count;
         self.thread = Some(std::thread::spawn(move || {
             let mut last = 0;
             let mut first = true;
@@ -54,7 +75,13 @@ impl Counters {
                 if first {
                     steps::note("first read of the video input counters");
                 }
-                let now = rate(delivered(&text()).unwrap_or(0));
+                let text = text();
+                let new = value(&text, CAPTURED);
+                if count.zip(new).is_some_and(|(old, new)| new > old) {
+                    shared.captured.store(true, Ordering::Relaxed);
+                }
+                count = new.or(count);
+                let now = rate(value(&text, DELIVERED).unwrap_or(0));
                 if std::mem::take(&mut first) {
                     steps::note(format!("read, {now} pictures/s"));
                 }
@@ -112,13 +139,15 @@ fn again(file: &File) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-/// The number behind `VIFPS`.
-fn delivered(text: &str) -> Option<u32> {
+/// Pictures per second that the video input passes on, and all that it captured. video-interface.md, 5.6.
+const DELIVERED: &str = "VIFPS";
+const CAPTURED: &str = "VIPreFECh0Cnt";
+
+/// The number behind this name.
+fn value(text: &str, name: &str) -> Option<u32> {
     text.lines().find_map(|l| {
         let mut words = l.split([' ', '\t', ':']).filter(|w| !w.is_empty());
-        if words.next()? != "VIFPS" {
-            return None;
-        }
+        words.find(|w| *w == name)?;
         let digits: String = words
             .next()?
             .chars()
@@ -185,9 +214,32 @@ mod tests {
     }
 
     #[test]
+    fn a_captured_picture_is_noticed() {
+        let path = std::env::temp_dir().join(format!("gluur-counters-{}", std::process::id()));
+        let write =
+            |n| std::fs::write(&path, format!("VIFPS : 60\nVIPreFECh0Cnt : {n:03}\n")).unwrap();
+        write(100);
+        let mut c = Counters {
+            file: Some(File::open(&path).unwrap()),
+            ..Counters::default()
+        };
+        c.set_captured();
+        c.begin();
+        c.start();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!c.captured(), "nothing was captured since");
+        write(101);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(c.captured());
+        c.stop();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn reads_the_rate() {
         let text = "[VI BE_Dbg_Info]\nVIPreBERawDbgSts\t:0\nVIDevFPS\t\t:61\nVIFPS\t\t:59\n";
-        assert_eq!(delivered(text), Some(59));
+        assert_eq!(value(text, DELIVERED), Some(59));
+        assert_eq!(value("VIPreFECh0Cnt\t\t:7\n", CAPTURED), Some(7));
         for bad in [
             "",
             "VIFPS",
@@ -196,7 +248,7 @@ mod tests {
             "VIDevFPS : 3",
             "VIFPS : 99999999999",
         ] {
-            assert_eq!(delivered(bad), None, "{bad}");
+            assert_eq!(value(bad, DELIVERED), None, "{bad}");
         }
     }
 
