@@ -1,0 +1,34 @@
+//! A simulated board: a drawn screen that shows the keys and the mouse it receives. It runs on any Linux PC.
+
+#[allow(dead_code)]
+mod mit;
+mod input;
+mod screen;
+mod video;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use input::SimInput;
+pub use video::SimVideo;
+
+/// The simulated computer: what the input role received is sent to the video role through this socket, so that the screen can
+/// show it. This link exists only in the simulator.
+fn screen_socket(state: &Path) -> PathBuf {
+    state.join("sim-screen.sock")
+}
+
+/// Where the input role records what it receives, one line per message.
+pub fn record_file(state: &Path) -> PathBuf {
+    state.join("sim-input.log")
+}
+
+/// Opens the simulated video input.
+pub fn video(state: &Path) -> io::Result<SimVideo> {
+    SimVideo::new(&screen_socket(state))
+}
+
+/// Opens the simulated keyboard and mouse.
+pub fn input(state: &Path) -> io::Result<SimInput> {
+    SimInput::new(&record_file(state), screen_socket(state))
+}

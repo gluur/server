@@ -1,0 +1,15 @@
+[package]
+name = "board-sim"
+description = "A simulated board for the Gluur server"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause AND MIT"
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+font8x8 = "0.3"
+gluur-core.workspace = true
+
+[lints]
+workspace = true

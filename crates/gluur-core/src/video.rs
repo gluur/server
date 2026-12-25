@@ -1,0 +1,155 @@
+//! Video between the video role and the web role.
+
+use crate::link::Message;
+use crate::wire::{Bad, Fields};
+
+/// The largest encoded picture we accept.
+pub const MAX_PICTURE: usize = 4 * 1024 * 1024;
+const MAX_SIDE: u16 = 8192;
+const MAX_FPS: u16 = 240;
+
+/// From the web role to the video role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToVideo {
+    /// Somebody watches: send pictures, beginning with a complete one.
+    Start,
+    /// Nobody watches any more.
+    Stop,
+    /// The next picture must be complete in itself.
+    Keyframe,
+}
+
+impl Message for ToVideo {
+    const MAX: usize = 1;
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(match self {
+            ToVideo::Start => 1,
+            ToVideo::Stop => 2,
+            ToVideo::Keyframe => 3,
+        });
+    }
+
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+        Ok(match f.u8()? {
+            1 => ToVideo::Start,
+            2 => ToVideo::Stop,
+            3 => ToVideo::Keyframe,
+            k => return Err(Bad::Kind(k)),
+        })
+    }
+}
+
+/// What the video input sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Signal {
+    /// No computer is connected, or it is off.
+    #[default]
+    None,
+    Active { width: u16, height: u16, fps: u16 },
+}
+
+/// One picture: an H.264 access unit with start codes. A complete picture carries its parameter sets.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub complete: bool,
+    /// Microseconds since some moment that stays the same while the role runs.
+    pub time: u64,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picture")
+            .field("complete", &self.complete)
+            .field("time", &self.time)
+            .field("len", &self.data.len())
+            .finish()
+    }
+}
+
+/// From the video role to the web role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromVideo {
+    Signal(Signal),
+    Picture(Picture),
+}
+
+impl Message for FromVideo {
+    const MAX: usize = MAX_PICTURE + 16;
+
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            FromVideo::Signal(Signal::None) => out.push(1),
+            FromVideo::Signal(Signal::Active { width, height, fps }) => {
+                out.push(2);
+                for v in [width, height, fps] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            FromVideo::Picture(p) => {
+                out.reserve(p.data.len() + 10);
+                out.extend_from_slice(&[3, u8::from(p.complete)]);
+                out.extend_from_slice(&p.time.to_le_bytes());
+                out.extend_from_slice(&p.data);
+            }
+        }
+    }
+
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+        Ok(match f.u8()? {
+            1 => FromVideo::Signal(Signal::None),
+            2 => {
+                let (width, height, fps) = (f.u16()?, f.u16()?, f.u16()?);
+                if !(16..=MAX_SIDE).contains(&width) || !(16..=MAX_SIDE).contains(&height) {
+                    return Err(Bad::Value("picture size"));
+                }
+                if !(1..=MAX_FPS).contains(&fps) {
+                    return Err(Bad::Value("picture rate"));
+                }
+                FromVideo::Signal(Signal::Active { width, height, fps })
+            }
+            3 => {
+                let complete = f.flag()?;
+                let time = f.u64()?;
+                let data = f.rest();
+                if data.len() < 5 || data.len() > MAX_PICTURE || !data.starts_with(&[0, 0, 0, 1]) {
+                    return Err(Bad::Value("picture"));
+                }
+                FromVideo::Picture(Picture { complete, time, data: data.to_vec() })
+            }
+            k => return Err(Bad::Kind(k)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::{Inbox, encode};
+
+    fn round(m: FromVideo) {
+        let mut bytes = Vec::new();
+        encode(&m, &mut bytes);
+        let mut inbox = Inbox::default();
+        inbox.space().extend_from_slice(&bytes);
+        assert_eq!(inbox.next(), Ok(Some(m)));
+    }
+
+    #[test]
+    fn round_trip() {
+        round(FromVideo::Signal(Signal::None));
+        round(FromVideo::Signal(Signal::Active { width: 1920, height: 1080, fps: 60 }));
+        round(FromVideo::Picture(Picture { complete: true, time: 1 << 40, data: vec![0, 0, 0, 1, 9] }));
+    }
+
+    #[test]
+    fn bad_values_are_refused() {
+        let read = |b: &[u8]| FromVideo::read(&mut Fields(b));
+        assert_eq!(read(&[2, 0, 0, 0, 1, 60, 0]), Err(Bad::Value("picture size")));
+        assert_eq!(read(&[2, 0, 1, 0, 1, 0, 0]), Err(Bad::Value("picture rate")));
+        assert_eq!(read(&[3, 2, 0, 0, 0, 0, 0, 0, 0, 0]), Err(Bad::Value("flag")));
+        assert_eq!(read(&[3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7]), Err(Bad::Value("picture")));
+        assert_eq!(ToVideo::read(&mut Fields(&[4])), Err(Bad::Kind(4)));
+    }
+}
