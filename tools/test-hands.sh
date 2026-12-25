@@ -13,7 +13,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,m,t,lines}
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
-cp out/riscv64/gluur out/riscv64/gluur-watch tools/card-hands.sh "$W/disk/t/"
+cp out/riscv64/gluur out/riscv64/gluur-peep tools/card-hands.sh "$W/disk/t/"
 K=$(echo "$B"/usr/lib/modules/*)
 for m in libcomposite usb_f_hid usb_f_mass_storage udc-core dummy_hcd usbcore usb-common configfs hid hid-generic usbhid evdev \
     scsi_mod scsi_common sd_mod sr_mod cdrom usb-storage crc-t10dif crct10dif_common t10-pi crc64-rocksoft crc64 crc64-rocksoft_generic; do
@@ -81,7 +81,7 @@ echo "== everything"
 # These numbers are for this machine only.
 down; rm -rf state; server --usb-id 1d6b:0104; ready '^Setup code'; sleep 3
 is "both buttons are up after the start" "$(levels)" "0 0 "
-./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' server.txt)" hands /lines all 1d6b:0104 || cat server.txt
+./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' server.txt)" hands /lines all 1d6b:0104 || cat server.txt
 grep -v 'video\|encoder' server.txt | tail -n 40
 ls -ln state state/web/images
 echo "== the server starts again while an image is in the drive"
@@ -102,20 +102,20 @@ cat /sys/bus/usb/devices/1-1/serial state/usb-serial; echo
 echo "== writes without the server, with the cable out and in"
 stop
 (sleep 2; echo 0 >/sys/bus/usb/devices/1-1/authorized; sleep 2; echo 1 >/sys/bus/usb/devices/1-1/authorized) &
-./gluur-watch writes 8
+./gluur-peep writes 8
 echo "== a computer that is in use"
 rm -rf state; server --usb-id 1209:0001 --key-pace 2 --video off; ready '^Setup code'; sleep 3
 code=$(sed -n 's/^Setup code: //p' server.txt)
 is "no video role" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'role [v]ideo')" 0
 is "nor was there one" "$(grep -c 'video role\|^video:' server.txt)" 0
 is "the others are there" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -o 'role [wid][a-z]*' | sort -u | wc -l)" 3
-./gluur-watch look 1209:0001
-./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0002 >a.txt; is "other numbers are refused" "$(grep -c 'Nothing was typed' a.txt)" 1
-./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0001 keys,letters,drive >a.txt 2>&1 & p=$!
+./gluur-peep look 1209:0001
+./gluur-peep 127.0.0.1:8443 "$code" attached 1209:0002 >a.txt; is "other numbers are refused" "$(grep -c 'Nothing was typed' a.txt)" 1
+./gluur-peep 127.0.0.1:8443 "$code" attached 1209:0001 keys,letters,drive >a.txt 2>&1 & p=$!
 n=0; until grep -q 'are ours' a.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 for e in $(sed -n 's/^ok *\(event.*\) are ours.*/\1/p' a.txt | head -n 1 | tr -d ,); do cat /dev/input/$e >heard.$e 2>/dev/null & done
 sleep 1; is "another program listens to three" "$(ls heard.* | wc -l)" 3
-./gluur-watch 127.0.0.1:8443 "$code" attached 1209:0001 >b.txt; is "when another program has them, nothing is typed" "$(grep -c 'cannot be taken.*Nothing was typed' b.txt)" 1
+./gluur-peep 127.0.0.1:8443 "$code" attached 1209:0001 >b.txt; is "when another program has them, nothing is typed" "$(grep -c 'cannot be taken.*Nothing was typed' b.txt)" 1
 wait $p; cat a.txt; is "it says so" "$(grep -c '^result: PASS' a.txt)" 1
 is "the other program heard nothing" "$(cat heard.* | wc -c)" 0
 stop

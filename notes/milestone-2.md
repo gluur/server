@@ -25,12 +25,12 @@ other values before (0x03001170 = 0, 0x0300118c = 5).
 
 ## Second card test: live video
 
-`tools/card-live.sh` runs the whole server on the card, on port 8443, and writes what each role uses. `gluur-watch` (tools/client) runs on
+`tools/card-live.sh` runs the whole server on the card, on port 8443, and writes what each role uses. `gluur-peep` (tools/client) runs on
 a PC and watches: one viewer over WebRTC, one without WebRTC, and three at once. It writes pictures per second, gaps between pictures,
 packets that were lost when they were first sent, and breaks in the video. Losses that were repaired are not errors.
 
     card:  sh card-live.sh 90 30
-    PC:    ./gluur-watch <address>:8443 <setup code> 30 10
+    PC:    ./gluur-peep <address>:8443 <setup code> 30 10
 
 Result on the PCIe card (2026-12-25), one network hop away, still text screen at about 500 kbit/s: passed.
 
@@ -46,7 +46,7 @@ Result on the PCIe card (2026-12-25), one network hop away, still text screen at
 The card uses about 13% without viewers.
 
 The long gaps fit complete pictures, which come every two seconds: about 114 kB, so 100 packets, which take about 0.3 ms each (see
-below). Three viewers are served one after the other, so the last one waits three times as long. `gluur-watch` now writes which picture
+below). Three viewers are served one after the other, so the last one waits three times as long. `gluur-peep` now writes which picture
 came after the longest gap, to check this.
 
 ## Third card test: load, crypto engine, grouped sending
@@ -60,11 +60,11 @@ with what is missing, and a viewer where these do not match is closed. When the 
 others are thrown away and not repaired, because encrypting twice with the same counter gives the plain text back.
 
 `card-live.sh load` starts the server nine times: 5, 10 and 20 Mbit/s, each without both, with the engine, and with the engine and
-groups. Each picture is a complete one, so a still screen needs the whole bit rate. `gluur-watch ... load 9` watches with one viewer and
+groups. Each picture is a complete one, so a still screen needs the whole bit rate. `gluur-peep ... load 9` watches with one viewer and
 then with three.
 
     card:  sh card-live.sh load
-    PC:    ./gluur-watch <address>:8443 <setup code> 30 8 load 9
+    PC:    ./gluur-peep <address>:8443 <setup code> 30 8 load 9
 
 Result on the PCIe card (2026-12-25): passed, all nine runs. Pictures per second, kbit/s; the part of the processor for the web role and
 for everything; with three viewers the longest gap. No packet was lost or thrown away, and the engine did every packet when it was on.
@@ -92,7 +92,7 @@ delay is limited by what fits in the socket between them. A viewer whose packets
 complete picture. This is about the processor; for one slow network see "A viewer with a slow network". Planned: lower the bit rate of
 the encoder, for all viewers.
 
-`gluur-watch` writes the "extra delay": how much longer a picture was on its way than the fastest picture of the same test. The real
+`gluur-peep` writes the "extra delay": how much longer a picture was on its way than the fastest picture of the same test. The real
 delay cannot be measured that way, because the clocks of the card and the PC have nothing in common.
 
 ## Fourth card test: users and filters
@@ -257,7 +257,7 @@ The web role is one thread. What was found, each measured alone:
 | While the thread was busy, a report of the browser waited in our own socket, and that counted as a slow network. Now the time in which nothing was read is taken off. | web role stopped for 450 ms, 8 times: in one of 3 runs 56 pictures skipped | none in 14 runs |
 | After skipped pictures a viewer that asked less than 10 s ago waited until the last complete picture was 2 s old. That protects the others, so who watches alone does not wait any more. | network of 200 kB/s: longest gap 2.3 to 2.4 s; 100 kB/s: 1.5 to 2.0 s | 0.5 to 0.6 s; 0.8 to 0.9 s, and 20 to 40% more pictures |
 
-The first row is from an emulated riscv64 machine with one processor for the server (`gluur-watch ... viewers 2 busy 30`), the others from the simulated board on a PC. Fewer
+The first row is from an emulated riscv64 machine with one processor for the server (`gluur-peep ... viewers 2 busy 30`), the others from the simulated board on a PC. Fewer
 new connections per second are made with 30 at once: about 1400 instead of 1700 in the same time. Asking the runtime to look for packets after every task did not help.
 
 Together the second and third row explain the gap of 1762 ms well, but it was not seen again on a card, so this is not proven.

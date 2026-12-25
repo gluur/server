@@ -11,7 +11,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,m,t,card}
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
-cp out/riscv64/gluur out/riscv64/gluur-watch "$W/disk/t/"
+cp out/riscv64/gluur out/riscv64/gluur-peep "$W/disk/t/"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=kvm.example.org \
     -addext subjectAltName=DNS:kvm.example.org -keyout "$W/disk/t/tls.key" -out "$W/disk/t/tls.crt" 2>/dev/null
 openssl x509 -in "$W/disk/t/tls.crt" -noout -fingerprint -sha256 | sed 's/.*=//' >"$W/disk/t/fingerprint"
@@ -34,7 +34,7 @@ import() { ./gluur import-config --from /card --state state --system-out state/s
 owner() { stat -c '%u:%g %a' state/$1; }
 begin() { ./gluur run --board sim --state state --listen 127.0.0.1:8443 >server.txt 2>&1 & P=$!; n=0; until grep -q 'web: listening' server.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; }
 # An administrator logs in with this password.
-login() { printf '%s' "$1" >gluur-watch.password; ./gluur-watch 127.0.0.1:8443 - api GET /api/users 2>&1 | grep -c '"admin"'; }
+login() { printf '%s' "$1" >gluur-peep.password; ./gluur-peep 127.0.0.1:8443 - api GET /api/users 2>&1 | grep -c '"admin"'; }
 stop() { kill $P; wait $P; sleep 1; }
 admin() { printf '[admin]\r\nname = "admin"\r\npassword = "%s"\r\n' "$1"; }
 dd if=/dev/zero of=fat bs=1M count=8 2>/dev/null; mkdosfs -n GLUUR-CONF fat >/dev/null

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the release programs for this PC and for the SG2002, and gluur-watch for a Raspberry Pi with 64 bits, on the build machine:
+# Build the release programs for this PC and for the SG2002, and gluur-peep for a Raspberry Pi with 64 bits, on the build machine:
 #   tools/build.sh [cargo arguments]
 # Results: out/x86_64/, out/riscv64/ and out/aarch64/.
 set -euo pipefail
@@ -18,13 +18,13 @@ CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static --cfg getrand
 PI=aarch64-unknown-linux-musl
 CARGO_TARGET_DIR=$T/watch cargo build -q --release --locked --target $PI -p gluur-client
 mkdir -p out/riscv64 out/x86_64 out/aarch64
-cp "$T/watch/$PI/release/gluur-watch" out/aarch64/
-[ -f "$T/card/$RV/release/gluur-watch" ] && cp "$T/card/$RV/release/gluur-watch" out/riscv64/
+cp "$T/watch/$PI/release/gluur-peep" out/aarch64/
+[ -f "$T/card/$RV/release/gluur-peep" ] && cp "$T/card/$RV/release/gluur-peep" out/riscv64/
 for b in gluur gluur-bench; do
     [ -f "$T/card/$RV/release/$b" ] && cp "$T/card/$RV/release/$b" out/riscv64/
     [ -f "$T/release/$b" ] && cp "$T/release/$b" out/x86_64/
 done
-cp "$T/watch/$PC/release/gluur-watch" "$T/watch/$PC/release/gluur" out/x86_64/
+cp "$T/watch/$PC/release/gluur-peep" "$T/watch/$PC/release/gluur" out/x86_64/
 cp "$T/release/gluur-sign" out/x86_64/
 # The server for tests of updates: only this one takes other keys than the built-in ones. It must never be released.
 if [ "$*" = --workspace ]; then

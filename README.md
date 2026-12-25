@@ -31,7 +31,7 @@ Delete the state folder to start again from the setup.
 | `crates/gluur-net` | The network settings: the trial of new ones, DHCP and Wi-Fi with the programs of Linux |
 | `crates/gluur-update` | Signed updates, the installed versions, and the way back |
 | `crates/board-sg2002` | Boards with the SG2002 chip: capture, H.264, crypto and the power buttons |
-| `tools/client` | Test client, and `gluur-watch`, which measures the video from another computer |
+| `tools/client` | Test client, and `gluur-peep`, which measures the video from another computer |
 | `tools/sign` | `gluur-sign`, which makes updates around a signature from elsewhere. There are no keys for real releases yet, see `notes/signing-keys.md` |
 | `page` | The web page, built into the program |
 | `tools/bench` | Measures what a board can do |

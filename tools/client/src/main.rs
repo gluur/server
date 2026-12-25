@@ -1,4 +1,4 @@
-//! `gluur-watch`: watches a Gluur server from another computer and writes what arrives, one line per check.
+//! `gluur-peep`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
 mod api;
 mod attached;
@@ -19,18 +19,18 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
 const HELP: &str = "\
-Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
-       gluur-watch <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
-       gluur-watch <address:port> <setup code> drive [MB]
-       gluur-watch <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
-       gluur-watch <address:port> <setup code or -> update <file>
-       gluur-watch <address:port> <setup code or -> visit <version expected>
-       gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
-       gluur-watch <address:port> <setup code> viewers <how many> [busy [connections at once]]
-       gluur-watch <address:port> <setup code> choices [seconds for each [changes in a row]]
-       gluur-watch <address:port> <setup code or -> api <GET or POST> <path> [JSON]
-       gluur-watch look <vendor:product>
-       gluur-watch writes <seconds> [wake]
+Usage: gluur-peep <address:port> <setup code> <pictures/s expected> [seconds]
+       gluur-peep <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
+       gluur-peep <address:port> <setup code> drive [MB]
+       gluur-peep <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
+       gluur-peep <address:port> <setup code or -> update <file>
+       gluur-peep <address:port> <setup code or -> visit <version expected>
+       gluur-peep <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
+       gluur-peep <address:port> <setup code> viewers <how many> [busy [connections at once]]
+       gluur-peep <address:port> <setup code> choices [seconds for each [changes in a row]]
+       gluur-peep <address:port> <setup code or -> api <GET or POST> <path> [JSON]
+       gluur-peep look <vendor:product>
+       gluur-peep writes <seconds> [wake]
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 
@@ -43,7 +43,7 @@ With `hands` it checks what arrives at the USB port and at the buttons, in the f
 others are steps of tools/card-hands.sh.
 
 With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
-setup, which is in the file gluur-watch.password.
+setup, which is in the file gluur-peep.password.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
 4 at once if no number is given.

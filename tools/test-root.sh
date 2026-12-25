@@ -13,7 +13,7 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,tmp/test,usr/share/fw_vcodec}
 head -c 253952 /dev/urandom > "$W/disk/usr/share/fw_vcodec/coda980.bin"
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
-cp out/$ARCH/gluur out/$ARCH/gluur-watch tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
+cp out/$ARCH/gluur out/$ARCH/gluur-peep tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
 # Only this one accepts updates that are signed with keys for tests.
 cp out/test/$ARCH/gluur "$W/disk/tmp/test/gluur-test"
 # Updates that are signed with two keys for this test only. The second one belongs to openssl alone, as in a release, and ends the first.
@@ -48,7 +48,7 @@ echo "== roles, as on a card"
 echo "== server"
 BOARD=sim sh card-live.sh 45 30 >live.txt 2>&1 &
 n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 30 4
+./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 30 4
 wait
 cat live.txt
 echo "== the other tests of the card"
@@ -56,7 +56,7 @@ BOARD=sim sh card-live.sh roles
 rm live.txt; touch live.txt
 BOARD=sim sh card-live.sh load60 >live.txt 2>&1 &
 n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 60 4 load 2 1
+./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 60 4 load 2 1
 wait
 cat live.txt
 echo "== the setup code is always there"
@@ -78,7 +78,7 @@ ls -ln old old/web
 echo "== the virtual drive"
 ./gluur run --board sim --state drive --images /tmp/test/images --listen 127.0.0.1:8445 >drive.txt 2>&1 & P=$!
 n=0; until grep -q '^Setup code' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-watch 127.0.0.1:8445 "$(sed -n 's/^Setup code: //p' drive.txt)" drive
+./gluur-peep 127.0.0.1:8445 "$(sed -n 's/^Setup code: //p' drive.txt)" drive
 kill $P; sleep 1; cat drive.txt drive/sim/sim-drive.log; ls -ln drive/web
 if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the folder for images has the right users"; else echo "FAIL  the folder for images: $(stat -c '%u:%g %a' images)"; fi
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi
@@ -103,7 +103,7 @@ for test in "viewers 5 busy" ${more:+"$more"}; do
     rm live.txt; touch live.txt
     BOARD=sim sh card-live.sh ${test%% *} >live.txt 2>&1 & v=$!
     n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-    ./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" $test
+    ./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" $test
     kill $v; wait $v
     if grep -q '^FAIL' live.txt || ! grep -q 'ended by a signal' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%% *}: the script ends in order after a signal"; fi
     if ps | grep -q '[l]ive-state'; then echo "FAIL  the server is left"; else echo "ok    no server is left"; fi
@@ -116,28 +116,28 @@ begin() { ./gluur-test run --board sim --state up --versions ${V:-/tmp/test/vers
 says() { n=0; until [ "$(grep -c "$2" up.txt)" -ge "$1" ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; if [ $n -lt 60 ]; then echo "ok    $1 times: $2"; else echo "FAIL  not $1 times: $2"; fi; }
 none() { n=0; while ps | grep -q '[v]ersions'; do [ $n = 20 ] && break; sleep 1; n=$((n + 1)); done; if [ $n -lt 20 ]; then echo "ok    no process is left"; else echo "FAIL  left:"; ps | grep '[v]ersions'; fi; }
 : >up.txt; begin; says 1 '^Setup code'
-./gluur-watch $A "$(sed -n 's/^Setup code: //p' up.txt)" update good.update
-says 2 'web: listening'; ./gluur-watch $A - visit 9.0.1; says 1 'version 9.0.1 works and stays'
+./gluur-peep $A "$(sed -n 's/^Setup code: //p' up.txt)" update good.update
+says 2 'web: listening'; ./gluur-peep $A - visit 9.0.1; says 1 'version 9.0.1 works and stays'
 if [ "$(stat -c '%u:%g %a' versions/9.0.1/gluur)" = "0:0 755" ]; then echo "ok    the new program belongs to root"; else echo "FAIL  $(stat -c '%u:%g %a' versions/9.0.1/gluur)"; fi
-./gluur-watch $A - update broken.update
-says 3 'web: listening'; ./gluur-watch $A - visit 9.0.1
-./gluur-watch $A - update next.update; says 4 'web: listening'
+./gluur-peep $A - update broken.update
+says 3 'web: listening'; ./gluur-peep $A - visit 9.0.1
+./gluur-peep $A - update next.update; says 4 'web: listening'
 # As in a power cut, twice before anybody could look.
 for i in 5 6; do kill -9 $P; none; begin; says $i 'web: listening'; done
-says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-watch $A - visit 9.0.1
-if ./gluur-watch $A - update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
+says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-peep $A - visit 9.0.1
+if ./gluur-peep $A - update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
 kill $P; none; cat up.txt; ls -ln versions versions/*; cat versions/retired
 echo "== the partition for data is missing, or can only be read"
 mkdir ro; mount -t tmpfs -o size=20m none ro; cp -r versions ro/; mount -o remount,ro ro
 for V in /dev/null/versions /tmp/test/ro/versions /tmp/test/ro/new; do
     : >up.txt; begin --images "$V/images"; says 1 'web: listening'; says 1 'no images, because'
     if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=0.1.0; fi
-    ./gluur-watch $A - visit $v; kill $P; none; grep '^start:' up.txt
+    ./gluur-peep $A - visit $v; kill $P; none; grep '^start:' up.txt
 done
 echo "== the partition for the versions is too small for an update"
 mkdir small; mount -t tmpfs -o size=8m none small; mkdir -p small/versions/0.0.9; echo old >small/versions/0.0.9/gluur
 V=/tmp/test/small/versions; : >up.txt; begin; says 1 'web: listening'
-if ./gluur-watch $A - update good.update | grep '"error":"no-room"' >/dev/null; then echo "ok    it does not fit"; else echo "FAIL  not refused"; fi
+if ./gluur-peep $A - update good.update | grep '"error":"no-room"' >/dev/null; then echo "ok    it does not fit"; else echo "FAIL  not refused"; fi
 if [ -e $V/0.0.9/gluur ] && [ "$(ls $V)" = 0.0.9 ]; then echo "ok    nothing was changed"; else echo "FAIL  $(ls $V)"; fi
 kill $P; none
 echo "== end"

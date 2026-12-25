@@ -10,12 +10,12 @@
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC, with the code that this prints:
-#   ./gluur-watch <address>:8443 <setup code> <pictures/s> 10
-#   ./gluur-watch <address>:8443 <setup code> 30 8 load 9
-#   ./gluur-watch <address>:8443 <setup code> 60 8 load 2 1      for load60
-#   ./gluur-watch <address>:8443 <setup code> 30 5 load 10 1     for starts
-#   ./gluur-watch <address>:8443 <setup code> viewers 50 [busy]  for viewers
-#   ./gluur-watch <address>:8443 <setup code> choices            for choices, then stop the server with a signal
+#   ./gluur-peep <address>:8443 <setup code> <pictures/s> 10
+#   ./gluur-peep <address>:8443 <setup code> 30 8 load 9
+#   ./gluur-peep <address>:8443 <setup code> 60 8 load 2 1      for load60
+#   ./gluur-peep <address>:8443 <setup code> 30 5 load 10 1     for starts
+#   ./gluur-peep <address>:8443 <setup code> viewers 50 [busy]  for viewers
+#   ./gluur-peep <address>:8443 <setup code> choices            for choices, then stop the server with a signal
 #
 # It never makes a USB device, and the server gets no lines for the power buttons.
 #

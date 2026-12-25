@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::Report;
 
 /// The password of the setup, for later visits. It is random, so that no device is left with one that others know.
-const KEPT: &str = "gluur-watch.password";
+const KEPT: &str = "gluur-peep.password";
 
 /// Sets up the server, or logs in when the code is `-`. Returns the password too.
 pub async fn enter(address: SocketAddr, code: &str) -> (Client, String) {

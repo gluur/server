@@ -16,7 +16,7 @@ D=$W/disk
 mkdir -p "$D"/{bin,sbin,dev,proc,sys,etc,run,m,t,lib,lib64,hidden}
 cp "$M/usr/bin/busybox" "$D/bin/busybox"
 cp out/x86_64/gluur "$D/hidden/gluur"
-cp out/x86_64/gluur-watch "$D/t/"
+cp out/x86_64/gluur-peep "$D/t/"
 unset LD_LIBRARY_PATH
 for p in wpa_supplicant hostapd; do
     f=$(find "$R" -name $p -type f -perm -u+x | head -1)
@@ -47,7 +47,7 @@ is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: $2"; fi; }
 becomes() { n=0; while :; do v=$(eval "$2"); [ "$v" = "$3" ] || [ $n = ${4:-20} ] && break; sleep 1; n=$((n + 1)); done; is "$1" "$v" "$3"; }
 server() { env -u LD_LIBRARY_PATH $G run --board nanokvm-pcie --video off --state /hidden/state --listen 127.0.0.1:8443 --network-trial 25 "$@" >server.txt 2>&1 & echo $! >server.pid
     n=0; until grep -q 'web: listening' server.txt || [ $n = 30 ]; do sleep 1; n=$((n + 1)); done; }
-api() { ./gluur-watch 127.0.0.1:8443 - api "$@"; }
+api() { ./gluur-peep 127.0.0.1:8443 - api "$@"; }
 v4() { ip -4 -o addr show dev $1 | awk '{ print $4 }'; }
 way() { ip route | grep "^default.*dev $1 " | tr -s ' ' | sed 's/ *$//'; }
 state() { api GET /api/network; }
@@ -62,7 +62,7 @@ server; sleep 3
 code=$(sed -n 's/^Setup code: //p' server.txt)
 is "the address stays" "$(v4 eth0)" 10.0.2.99/24
 is "no program was started" "$(helper udhcpc)$(helper wpa_supplicant)" 00
-is "the page knows" "$(./gluur-watch 127.0.0.1:8443 "$code" api GET /api/network | sed -n 1p)" '{"possible":false}'
+is "the page knows" "$(./gluur-peep 127.0.0.1:8443 "$code" api GET /api/network | sed -n 1p)" '{"possible":false}'
 kill $(cat server.pid); sleep 2
 echo "== the address of a router, on a port that comes after the server"
 rmmod virtio_net; server --network on; sleep 3

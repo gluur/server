@@ -13,7 +13,7 @@
 #   restart        2: restarts the card in the middle of a press. Same warning
 #   image          7: whether the kernel takes an image from the drive role. No computer needed
 #   writes [wake]  4, 5, 12: 120 s of reports with nothing pressed, and what the kernel answers. With `wake` also to a sleeping computer
-#   serve          3, 8, 10, 11: the server for 30 minutes, for the page and for `gluur-watch` on the connected computer
+#   serve          3, 8, 10, 11: the server for 30 minutes, for the page and for `gluur-peep` on the connected computer
 #   letters <ms>   6: 40 known lines, with this time between reports. An empty text field must be open on the computer
 #   end            takes the USB device away
 #
@@ -75,7 +75,7 @@ server() {
         say "FAIL  the server made no USB device: $(grep -i 'usb' "$log" | tail -n 2)"; finish; exit 1
     fi
 }
-watch() { ./gluur-watch 127.0.0.1:8443 "$code" "$@" 2>&1 | tee -a "$here/hands-steps.txt"; }
+watch() { ./gluur-peep 127.0.0.1:8443 "$code" "$@" 2>&1 | tee -a "$here/hands-steps.txt"; }
 stop() {
     grep '^start: \|^input: \|^drive: ' "$log" | grep -v 'video role ended' | sed 's/^/log   /' | tail -n 40 | tee -a "$here/hands-steps.txt"
     kill $pid 2>/dev/null
@@ -145,7 +145,7 @@ writes)
     need_usb
     # The device stays when the server ends.
     server; stop
-    ./gluur-watch writes "${SECONDS_LONG:-120}" ${2:+wake} 2>&1 | tee -a "$here/hands-steps.txt"
+    ./gluur-peep writes "${SECONDS_LONG:-120}" ${2:+wake} 2>&1 | tee -a "$here/hands-steps.txt"
     ;;
 serve)
     need_usb
