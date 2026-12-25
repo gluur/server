@@ -380,6 +380,7 @@ const UPDATE: Calls = &[
     libc::SYS_newfstatat,
     libc::SYS_openat,
     libc::SYS_renameat2,
+    libc::SYS_statfs,
     libc::SYS_statx,
     libc::SYS_unlinkat,
     #[cfg(target_arch = "x86_64")]

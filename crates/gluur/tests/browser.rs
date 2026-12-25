@@ -660,8 +660,18 @@ async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {
     t.picture("phone-drive-dark").await;
     t.size(1280, 800, false).await;
 
+    // The computer has locked the drive.
+    let locked = server.dir.0.join("sim/locked");
+    std::fs::write(&locked, "").unwrap();
     t.click("#drive-eject").await;
+    t.sees("Eject it on the computer, or force it here.").await;
+    t.picture("drive-locked").await;
+    t.click("#drive-force").await;
+    t.sees("a program that reads the disk now can fail").await;
+    t.sees("The computer sees my disk.img as a USB disk.").await;
+    t.click("#drive-force").await;
     t.sees("The drive is empty.").await;
+    std::fs::remove_file(locked).unwrap();
     let delete = "#images button:last-child";
     t.click(delete).await;
     t.sees("Really delete").await;
@@ -837,6 +847,21 @@ async fn a_person_installs_an_update_and_goes_back() {
         "WebSocket",
         "ERR_EMPTY_RESPONSE",
     ]);
+}
+
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn missing_storage_is_explained() {
+    let server = Server::with(&["--versions", "/dev/null/v", "--images", "/dev/null/i"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.click("#drive-open").await;
+    t.sees("The storage for images is missing or damaged").await;
+    t.picture("drive-missing").await;
+    t.click("#settings-open").await;
+    t.sees("The storage for updates is missing or damaged")
+        .await;
+    t.no_errors(&["503 (Service Unavailable)"]);
 }
 
 /// A certificate for this name, and its key.

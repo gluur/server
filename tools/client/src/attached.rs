@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use rustix::ioctl::IntegerSetter;
+
 /// `input_event` of a 64-bit Linux: time, type, code, value.
 pub type Event = (u16, u16, i32);
 pub const KEY: u16 = 1;
@@ -135,6 +137,21 @@ impl Computer {
         File::open(node)
     }
 
+    /// As the button of the drive does. Linux locks each CD by itself (`udev`), so unlock it first.
+    #[allow(unsafe_code)]
+    pub fn eject(&self) -> std::io::Result<()> {
+        let f = self.open_drive(true, true)?;
+        // SAFETY: CDROM_LOCKDOOR from linux/cdrom.h takes a number and not an address.
+        unsafe { rustix::ioctl::ioctl(&f, IntegerSetter::<0x5329>::new_usize(0))? };
+        // SAFETY: see `Eject`.
+        match unsafe { rustix::ioctl::ioctl(&f, Eject)? } {
+            0 => Ok(()),
+            n => Err(std::io::Error::other(format!(
+                "the drive refused it, result {n}"
+            ))),
+        }
+    }
+
     /// Takes all input devices of the server. If one cannot be had, all are given back.
     #[allow(unsafe_code)]
     pub fn take(&self) -> Result<Taken, Fault> {
@@ -150,12 +167,8 @@ impl Computer {
             let f = self.open("class/input", name, &node, false);
             let f = f.map_err(|e| Fault::NotYet(format!("{node}: {e}")))?;
             // SAFETY: EVIOCGRAB from linux/input.h takes a number and not an address.
-            let taken = unsafe {
-                rustix::ioctl::ioctl(
-                    &f,
-                    rustix::ioctl::IntegerSetter::<0x4004_4590>::new_usize(1),
-                )
-            };
+            let taken =
+                unsafe { rustix::ioctl::ioctl(&f, IntegerSetter::<0x4004_4590>::new_usize(1)) };
             taken.map_err(|e| Fault::Refused(format!("{node} cannot be taken: {e}")))?;
             files.push(f);
         }
@@ -176,6 +189,31 @@ pub struct Taken {
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// The file that lets the computer use the device again.
+/// CDROMEJECT from linux/cdrom.h. It has no argument. The kernel gives the result of the drive, and only 0 means that the CD is out.
+struct Eject;
+
+// SAFETY: the kernel gets no address, so it touches none of our memory.
+#[allow(unsafe_code)]
+unsafe impl rustix::ioctl::Ioctl for Eject {
+    type Output = i32;
+    const IS_MUTATING: bool = false;
+
+    fn opcode(&self) -> rustix::ioctl::Opcode {
+        0x5309
+    }
+
+    fn as_ptr(&mut self) -> *mut std::ffi::c_void {
+        std::ptr::null_mut()
+    }
+
+    unsafe fn output_from_ptr(
+        out: rustix::ioctl::IoctlOutput,
+        _: *mut std::ffi::c_void,
+    ) -> rustix::io::Result<i32> {
+        Ok(out)
+    }
+}
+
 pub static RESTORE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn now() -> u64 {

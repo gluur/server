@@ -26,6 +26,15 @@ for b in gluur gluur-bench; do
 done
 cp "$T/watch/$PC/release/gluur-watch" "$T/watch/$PC/release/gluur" out/x86_64/
 cp "$T/release/gluur-sign" out/x86_64/
+# The server for tests of updates: only this one takes other keys than the built-in ones. It must never be released.
+if [ "$*" = --workspace ]; then
+    CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV --workspace --features gluur/test-keys & card=$!
+    CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static --cfg getrandom_backend="linux_getrandom"' cargo build -q -j 4 --release --locked --target $PC -p gluur-client -p gluur --features gluur/test-keys
+    wait $card
+    mkdir -p out/test/riscv64 out/test/x86_64
+    cp "$T/card/$RV/release/gluur" out/test/riscv64/
+    cp "$T/watch/$PC/release/gluur" out/test/x86_64/
+fi
 for f in out/riscv64/* out/aarch64/*; do
     file "$f" 2>/dev/null || true
     if "$X/bin/riscv64-linux-gnu-readelf" -l "$f" | grep -q INTERP; then echo "$f is not static" >&2; exit 1; fi

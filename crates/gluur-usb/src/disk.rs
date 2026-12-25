@@ -26,8 +26,16 @@ impl Disk {
     }
 }
 
+/// Newer kernels have this: any text takes the image out, whatever the computer says.
+/// Documentation/ABI/testing/configfs-usb-gadget-mass-storage in Linux.
+pub const FORCE: &str = "forced_eject";
+
 fn write(folder: &Path, value: &str) -> io::Result<()> {
-    let mut f = OpenOptions::new().write(true).open(folder.join("file"))?;
+    write_to(&folder.join("file"), value)
+}
+
+fn write_to(path: &Path, value: &str) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open(path)?;
     f.write_all(value.as_bytes())
 }
 
@@ -60,6 +68,18 @@ impl VirtualDrive for Disk {
     fn eject(&mut self) -> io::Result<()> {
         // Both, also when one fails.
         let results = self.folders.each_ref().map(|f| write(f, "\n"));
+        results.into_iter().collect()
+    }
+
+    fn can_force(&self) -> bool {
+        self.folders.iter().all(|f| f.join(FORCE).exists())
+    }
+
+    fn force(&mut self) -> io::Result<()> {
+        let results = self
+            .folders
+            .each_ref()
+            .map(|f| write_to(&f.join(FORCE), "1"));
         results.into_iter().collect()
     }
 }

@@ -36,8 +36,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// A folder that only this role can read, by the name it has once the role has given up its rights.
     pub state: PathBuf,
-    /// Where the images for the virtual drive are.
-    pub images: PathBuf,
+    /// Where the images for the virtual drive are. `None`: their storage cannot be used.
+    pub images: Option<PathBuf>,
     /// The link to the process that started us.
     pub control: OwnedFd,
     /// What the starting process says about this version.
@@ -134,7 +134,7 @@ async fn web(
     udp: std::net::UdpSocket,
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
-    let images = media::Images::load(&config.images)?;
+    let images = media::Images::load(config.images.as_deref());
     let auth = Auth::load(&config.state, Cost::default())?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;

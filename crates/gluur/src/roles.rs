@@ -46,9 +46,10 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 listen: options.listen,
                 state: place.inside.clone(),
                 images: match &options.images {
+                    _ if options.no_images => None,
                     // For root it is mounted into the folder of the role.
-                    Some(f) if !sandbox::is_root() => f.clone(),
-                    _ => place.inside.join("images"),
+                    Some(f) if !sandbox::is_root() => Some(f.clone()),
+                    _ => Some(place.inside.join("images")),
                 },
                 control,
                 info: options.info,
@@ -555,10 +556,16 @@ fn use_drive(control: &OwnedFd, drive: &mut dyn VirtualDrive) -> io::Result<()> 
             }
         }
         let Some(l) = &link else { continue };
+        let inserted = drive.inserted()?;
+        if inserted.is_none() {
+            // Meanwhile it was ejected on the computer.
+            problem = problem.filter(|p| *p != Problem::Locked);
+        }
         let state = DriveState {
-            inserted: drive.inserted()?,
+            inserted,
             problem,
             cd_limit: drive.cd_limit(),
+            can_force: drive.can_force(),
         };
         if told.as_ref() != Some(&state) {
             if media::send_state(l, &state).is_err() {
@@ -575,7 +582,14 @@ fn change(
     message: ToDrive,
     file: Option<OwnedFd>,
 ) -> Option<Problem> {
-    let result = drive.eject().and_then(|()| {
+    let force = message == ToDrive::Eject { force: true };
+    let out = if force && drive.can_force() {
+        gluur_core::log!("drive: takes the image out, also when the computer has locked the drive");
+        drive.force()
+    } else {
+        drive.eject()
+    };
+    let result = out.and_then(|()| {
         let (ToDrive::Insert { image, cd }, Some(file)) = (message, file) else {
             return Ok(None);
         };

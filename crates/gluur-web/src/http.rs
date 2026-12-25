@@ -76,6 +76,7 @@ impl From<Problem> for Refusal {
             Problem::Busy => (StatusCode::CONFLICT, "uploading"),
             Problem::Gone => (StatusCode::NOT_FOUND, "gone"),
             Problem::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
+            Problem::Missing => (StatusCode::SERVICE_UNAVAILABLE, "missing"),
             Problem::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
         };
         Refusal(code, word, None)
@@ -95,7 +96,7 @@ impl From<Failed> for Refusal {
                 P::Old => "old",
                 P::Damaged => "damaged",
                 P::Cut => "cut",
-                P::Full => "full",
+                P::Full => "no-room",
                 P::Storage => return Denied::Storage.into(),
             },
         };
@@ -542,6 +543,7 @@ async fn version(State(app): State<Arc<App>>, _: SignedIn) -> Response {
         "before": name(i.before),
         "failed": name(i.failed),
         "possible": i.possible,
+        "damaged": i.damaged,
     });
     Json(info).into_response()
 }

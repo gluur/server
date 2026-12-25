@@ -304,6 +304,10 @@ pub fn define(device: &Device) -> io::Result<()> {
     // Not the other settings: the drive role cannot make a drive writable.
     for f in drive_folders() {
         std::os::unix::fs::lchown(f.join("file"), Some(device.drive_user), None)?;
+        let force = f.join(crate::disk::FORCE);
+        if force.exists() {
+            std::os::unix::fs::lchown(force, Some(device.drive_user), None)?;
+        }
     }
     Ok(())
 }

@@ -27,13 +27,17 @@ async function send(permit, file) {
 export async function showVersion() {
   const r = await call("GET", "/api/update");
   if (!r.ok) return r;
-  const { version, before, failed, possible } = r.data;
+  const { version, before, failed, possible, damaged } = r.data;
   get("update-version", HTMLElement).textContent = `This device runs version ${version}.`;
   const text = get("update-failed", HTMLElement);
   text.textContent = failed ? `Version ${failed} did not work or was not used in time, so this version came back.` : "";
   text.hidden = !failed;
   get("update-part", HTMLElement).hidden = !possible;
-  get("update-never", HTMLElement).hidden = possible;
+  const never = get("update-never", HTMLElement);
+  never.hidden = possible;
+  never.textContent = damaged
+    ? "The storage for updates is missing or damaged, so the version of the system image runs. It may be older than the one that you installed."
+    : "Updates are not set up on this device.";
   get("back-part", HTMLElement).hidden = !before;
   get("back-button", HTMLElement).textContent = `Go back to version ${before}`;
   return r;

@@ -30,11 +30,11 @@ enum Next {
 }
 
 pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
-    let mut versions = Versions::open(folder)?;
+    let mut versions = Versions::open(folder);
     // The roles become our children when the process ends that started them, so that we can wait for them.
     set_child_subreaper(Some(rustix::process::getpid()))?;
     loop {
-        let chosen = versions.choose()?;
+        let chosen = versions.choose();
         let v = chosen.info.version;
         gluur_core::log!(
             "start: version {v}{}",
@@ -44,7 +44,7 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
             Ok(c) => c,
             Err(e) if chosen.info.trial => {
                 gluur_core::log!("start: version {v} does not start: {e}");
-                versions.failed()?;
+                versions.failed();
                 continue;
             }
             Err(e) => return Err(e),
@@ -99,7 +99,7 @@ fn follow(
         match poll(&mut fds, timeout.map_err(io::Error::other)?.as_ref()) {
             Ok(0) => {
                 gluur_core::log!("start: nobody used version {v} in time");
-                versions.failed()?;
+                versions.failed();
                 return Ok(Next::Again);
             }
             Err(Errno::INTR) => continue,
@@ -112,27 +112,29 @@ fn follow(
         match text.as_deref().map(Wish::read) {
             None if trial => {
                 gluur_core::log!("start: version {v} ended while it was on trial");
-                versions.failed()?;
+                versions.failed();
                 return Ok(Next::Again);
             }
             None => return Ok(Next::Ended),
             Some(Some(Wish::Keep)) if trial => {
-                gluur_core::log!("start: version {v} works and stays");
-                versions.keep()?;
+                match versions.keep() {
+                    Ok(()) => gluur_core::log!("start: version {v} works and stays"),
+                    Err(e) => gluur_core::log!(
+                        "start: version {v} works, but that cannot be stored, so it is gone after a restart: {e}"
+                    ),
+                }
                 trial = false;
             }
-            Some(Some(Wish::Try(new))) => {
-                if versions.try_version(new)? {
-                    return Ok(Next::Again);
-                }
-                gluur_core::log!("start: there is no whole version {new}");
-            }
-            Some(Some(Wish::Back)) => {
-                if versions.back()? {
-                    return Ok(Next::Again);
-                }
-                gluur_core::log!("start: there is no version to go back to");
-            }
+            Some(Some(Wish::Try(new))) => match versions.try_version(new) {
+                Ok(true) => return Ok(Next::Again),
+                Ok(false) => gluur_core::log!("start: there is no whole version {new}"),
+                Err(e) => gluur_core::log!("start: cannot try version {new}: {e}"),
+            },
+            Some(Some(Wish::Back)) => match versions.back() {
+                Ok(true) => return Ok(Next::Again),
+                Ok(false) => gluur_core::log!("start: there is no version to go back to"),
+                Err(e) => gluur_core::log!("start: cannot go back: {e}"),
+            },
             // From a newer version, or not needed.
             Some(_) => {}
         }

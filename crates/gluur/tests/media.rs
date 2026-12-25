@@ -332,9 +332,33 @@ async fn only_the_page_with_control_uses_the_drive() {
         v["drive"]["inserted"] == "a.img"
     })
     .await;
-    ask(&mut b, json!({ "type": "eject" })).await;
+    for eject in [
+        json!({ "type": "eject" }),
+        json!({ "type": "eject", "force": true }),
+    ] {
+        ask(&mut b, eject).await;
+    }
     a_moment().await;
     assert_eq!(server.drive().len(), 1);
+
+    // The computer has locked the drive. Only a person who asks for that forces it, and not the next image.
+    let locked = server.dir.0.join("sim/locked");
+    std::fs::write(&locked, "").unwrap();
+    ask(&mut a, json!({ "type": "eject" })).await;
+    hears(&mut a, "locked", |v| {
+        let d = &v["drive"];
+        d["problem"] == "locked" && d["canForce"] == true && d["inserted"] == "a.img"
+    })
+    .await;
+    ask(&mut a, insert("a.img")).await;
+    a_moment().await;
+    assert_eq!(server.drive().len(), 1);
+    ask(&mut a, json!({ "type": "eject", "force": true })).await;
+    hears(&mut a, "forced out", |v| {
+        v["drive"]["inserted"].is_null() && v["drive"]["problem"].is_null()
+    })
+    .await;
+    std::fs::remove_file(locked).unwrap();
 
     // An image that is none, and one that is not there. Neither harms anything.
     for name in ["bad.iso", "none.iso"] {

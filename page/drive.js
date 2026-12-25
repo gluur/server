@@ -5,7 +5,7 @@ import { call, problem, sendPart } from "./api.js";
 import { get } from "./dom.js";
 
 /** @typedef {"image" | "cdSize" | "locked"} Problem */
-/** @typedef {{ inserted: string | null, cd: boolean, problem: Problem | null, cdLimit: number }} Drive */
+/** @typedef {{ inserted: string | null, cd: boolean, problem: Problem | null, cdLimit: number, canForce: boolean }} Drive */
 /** @typedef {{ name: string, size: number, received: number }} Image */
 
 /** Bytes in one request. The device takes up to twice as many. */
@@ -16,6 +16,7 @@ const PASSING = ["offline", "uploading", "place"];
 
 const stateLine = get("drive-state", HTMLElement);
 const ejectButton = get("drive-eject", HTMLButtonElement);
+const forceButton = get("drive-force", HTMLButtonElement);
 const list = get("images", HTMLElement);
 const freeLine = get("images-free", HTMLElement);
 const text = get("images-problem", HTMLElement);
@@ -38,7 +39,7 @@ export function bytes(n) {
 
 export class DrivePanel {
   /**
-   * @param {{ insert: (name: string, cd: boolean) => void, eject: () => void, login: () => void }} actions
+   * @param {{ insert: (name: string, cd: boolean) => void, eject: (force: boolean) => void, login: () => void }} actions
    */
   constructor(actions) {
     this.actions = actions;
@@ -48,7 +49,14 @@ export class DrivePanel {
     this.images = [];
     /** @type {AbortController | undefined} */
     this.upload = undefined;
-    ejectButton.addEventListener("click", () => actions.eject());
+    ejectButton.addEventListener("click", () => actions.eject(false));
+    /** Whether the next click on the button does it. */
+    this.sure = false;
+    forceButton.addEventListener("click", () => {
+      if (this.sure) return actions.eject(true);
+      this.sure = true;
+      forceButton.textContent = "Really force it: a program that reads the disk now can fail";
+    });
     chooseButton.addEventListener("click", () => file.click());
     file.addEventListener("change", () => {
       const f = file.files?.[0];
@@ -70,10 +78,15 @@ export class DrivePanel {
     const texts = {
       image: " The image could not be inserted.",
       cdSize: " The image is too small or too large for a CD.",
-      locked: " The computer has locked the drive. Eject it on the computer first.",
+      locked: drive?.canForce
+        ? " The computer has locked the drive. Linux does that with every CD. Eject it on the computer, or force it here."
+        : " The computer has locked the drive. Linux does that with every CD. Eject it on the computer.",
     };
     stateLine.textContent = is + (drive?.problem ? texts[drive.problem] : "");
     ejectButton.hidden = !drive?.inserted;
+    forceButton.hidden = !(drive?.canForce && drive.problem === "locked");
+    this.sure = false;
+    forceButton.textContent = "Force it out";
     this.draw();
   }
 

@@ -8,9 +8,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 gluur-update.workspace = true
 ring.workspace = true
-rustix.workspace = true
 
 [lints]
 workspace = true

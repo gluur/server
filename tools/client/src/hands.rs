@@ -31,15 +31,6 @@ struct Hands {
     last: Value,
 }
 
-/// As the button of the drive does. The program of the same name is not everywhere.
-#[allow(unsafe_code)]
-fn eject(computer: &Computer) -> std::io::Result<()> {
-    let f = computer.open_drive(true, true)?;
-    // SAFETY: CDROMEJECT from linux/cdrom.h has no argument, so the kernel touches none of our memory.
-    unsafe { rustix::ioctl::ioctl(&f, rustix::ioctl::NoArg::<0x5309>::new())? };
-    Ok(())
-}
-
 /// Takes the keyboard and the mice of the server as soon as they are there. Without them nothing may be typed.
 async fn take(r: &mut Report, computer: &Computer) -> Option<mpsc::Receiver<Event>> {
     let end = Instant::now() + PATIENCE;
@@ -289,7 +280,7 @@ impl Hands {
         self.events(9, Duration::from_millis(300)).await;
         self.key(6).await;
         self.sees("a key goes down", &[(KEY, 46, 1)]).await;
-        // Not a cable, but the computer lets go of the device in the same way.
+        // Only for the simulated USB port, which notices this. The port of the Cube does not: only a real cable can show it there.
         let usb = self.computer().usb().expect("our device");
         let switch = usb.join("authorized");
         *RESTORE.lock().unwrap() = Some(switch.clone());
@@ -377,12 +368,22 @@ impl Hands {
                 v["drive"]["problem"] == "locked" && v["drive"]["inserted"] == name
             })
             .await;
+            // Only where the device is its own computer: a program that reads the disk now gets errors.
+            if here && self.last["drive"]["canForce"] == true {
+                self.ask(json!({ "type": "eject", "force": true })).await;
+                self.hears("with force it is out of the locked drive", |v| {
+                    v["drive"]["inserted"].is_null() && v["drive"]["problem"].is_null()
+                })
+                .await;
+                drop(open);
+                continue;
+            }
             drop(open);
             if cd {
                 // Others on this computer may look at the CD for a moment.
                 let mut done = Ok(());
                 becomes(|| {
-                    done = eject(self.computer());
+                    done = self.computer().eject();
                     done.is_ok()
                 })
                 .await;
@@ -544,10 +545,13 @@ pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) ->
         expected: 0.0,
     };
     let parts: Vec<&str> = parts.split(',').collect();
-    let known = ["keys", "drive", "letters", "cable"];
+    let known = ["keys", "drive", "letters"];
     let computer = Computer::new(id).filter(|_| parts.iter().all(|p| known.contains(p)));
     let Some(computer) = computer else {
-        r.check(false, "the numbers must look like 1234:abcd, and the parts are keys, drive, letters and cable");
+        r.check(
+            false,
+            "the numbers must look like 1234:abcd, and the parts are keys, drive and letters",
+        );
         return r.failed;
     };
     // Before the server hears of us at all.
@@ -576,7 +580,6 @@ pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) ->
         match p {
             "keys" => h.keyboard_and_mice().await,
             "letters" => h.all_letters().await,
-            "cable" => h.the_cable().await,
             _ => {
                 h.drive(&mut c, false).await;
                 h.takes_out("the drive is empty at the end").await;

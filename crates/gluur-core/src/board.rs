@@ -100,8 +100,14 @@ pub trait VirtualDrive {
     /// The file was checked already, and the drive is empty.
     fn insert(&mut self, image: &Image, cd: bool, file: File, size: u64) -> io::Result<()>;
 
-    /// To eject from an empty drive is fine. `ResourceBusy`: the computer has locked the drive.
+    /// To eject from an empty drive is fine. `ResourceBusy`: the computer has locked the drive. Linux does that with each CD.
     fn eject(&mut self) -> io::Result<()>;
+
+    /// Whether [`force`](Self::force) works here.
+    fn can_force(&self) -> bool;
+
+    /// Takes the image out although the computer has locked the drive.
+    fn force(&mut self) -> io::Result<()>;
 }
 
 /// The power and reset buttons of the attached computer.

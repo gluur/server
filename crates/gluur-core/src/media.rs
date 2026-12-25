@@ -74,11 +74,14 @@ pub struct DriveState {
     pub problem: Option<Problem>,
     /// Images that are not smaller cannot be a CD.
     pub cd_limit: u64,
+    /// An image can be taken out of a locked drive.
+    pub can_force: bool,
 }
 
 pub fn send_state(to: impl AsFd, s: &DriveState) -> io::Result<()> {
     let mut data = vec![s.problem.map_or(0, |p| p as u8 + 1)];
     data.extend_from_slice(&s.cd_limit.to_le_bytes());
+    data.push(s.can_force.into());
     if let Some((image, cd)) = &s.inserted {
         data.push((*cd).into());
         data.extend_from_slice(image.name.as_bytes());
@@ -90,7 +93,7 @@ pub fn send_state(to: impl AsFd, s: &DriveState) -> io::Result<()> {
 
 /// The next message of the drive role. `None` means that it is gone.
 pub fn receive_state(from: impl AsFd) -> io::Result<Option<DriveState>> {
-    let mut data = [0; NAME_MAX + 10];
+    let mut data = [0; NAME_MAX + 11];
     let (_, n) = rustix::net::recv(from, &mut data, RecvFlags::TRUNC)?;
     if n == 0 {
         return Ok(None);
@@ -106,6 +109,7 @@ pub fn receive_state(from: impl AsFd) -> io::Result<Option<DriveState>> {
             ),
         };
         let cd_limit = f.u64()?;
+        let can_force = f.flag()?;
         let inserted = match f.end() {
             Ok(()) => None,
             Err(_) => {
@@ -117,6 +121,7 @@ pub fn receive_state(from: impl AsFd) -> io::Result<Option<DriveState>> {
             inserted,
             problem,
             cd_limit,
+            can_force,
         })
     };
     read()
@@ -128,11 +133,11 @@ pub fn receive_state(from: impl AsFd) -> io::Result<Option<DriveState>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToDrive {
     /// Comes with the open file.
-    Insert {
-        image: Image,
-        cd: bool,
+    Insert { image: Image, cd: bool },
+    Eject {
+        /// Also when the computer has locked the drive.
+        force: bool,
     },
-    Eject,
 }
 
 /// Sends without waiting.
@@ -143,7 +148,7 @@ pub fn send(to: impl AsFd, message: &ToDrive, file: Option<BorrowedFd<'_>>) -> i
             data.extend_from_slice(&[1, (*cd).into()]);
             data.extend_from_slice(image.name.as_bytes());
         }
-        ToDrive::Eject => data.push(2),
+        ToDrive::Eject { force } => data.extend_from_slice(&[2, (*force).into()]),
     }
     let files: Vec<_> = file.into_iter().collect();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -196,7 +201,7 @@ fn parse(f: &mut Fields<'_>) -> Result<ToDrive, Bad> {
             let image = Image::read(f)?;
             ToDrive::Insert { image, cd }
         }
-        2 => ToDrive::Eject,
+        2 => ToDrive::Eject { force: f.flag()? },
         k => return Err(Bad::Kind(k)),
     };
     f.end()?;
@@ -268,7 +273,10 @@ mod tests {
         // Without the file, with a file that nobody asked for, and nonsense.
         send(&web, &image, None).unwrap();
         assert!(receive(&input).is_err());
-        send(&web, &ToDrive::Eject, Some(file.as_fd())).unwrap();
+        let eject = ToDrive::Eject { force: true };
+        send(&web, &eject, None).unwrap();
+        assert_eq!(receive(&input).unwrap().unwrap().0, eject);
+        send(&web, &eject, Some(file.as_fd())).unwrap();
         assert!(receive(&input).is_err());
         let mut random = Random::new(5);
         for _ in 0..20_000 {
@@ -278,7 +286,10 @@ mod tests {
             }
             rustix::net::send(&web, &bytes, SendFlags::empty()).unwrap();
             if let Ok(m) = receive(&input) {
-                assert!(matches!(m, Some((ToDrive::Eject, None))), "{bytes:?}");
+                assert!(
+                    matches!(m, Some((ToDrive::Eject { .. }, None))),
+                    "{bytes:?}"
+                );
             }
         }
         drop(web);
@@ -294,6 +305,7 @@ mod tests {
                     inserted: inserted.map(|cd| (Image::new("a.iso").unwrap(), cd)),
                     problem,
                     cd_limit: CD_LIMIT,
+                    can_force: problem.is_some(),
                 };
                 send_state(&drive, &state).unwrap();
                 assert_eq!(receive_state(&web).unwrap(), Some(state));

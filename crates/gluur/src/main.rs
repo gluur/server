@@ -44,13 +44,12 @@ Usage: gluur run --board <name> --state <folder> [options]
   --usb-id <vendor:product>  the numbers of our USB device, for example 1234:abcd. Without them the computer sees no keyboard, mouse and
             drive. There is no default: use only numbers that you may use
   --images <folder>          keep the images for the virtual drive there instead of in the state folder; needs root and a Linux file system
-  --key-pace <ms>            time from one key report to the next; normally 10
+  --key-pace <ms>            time from one key report to the next; normally 5
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
-  --update-key <key>         also accept updates that are signed with this key: 64 hexadecimal digits. It can be given more than once
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
@@ -84,6 +83,8 @@ pub struct Options {
     pub groups: bool,
     pub usb: Option<gluur_usb::Id>,
     pub images: Option<PathBuf>,
+    /// From the starting process: that folder cannot be used.
+    pub no_images: bool,
     pub key_pace: Duration,
     pub large_cd: bool,
     pub buttons_at: Option<PathBuf>,
@@ -106,6 +107,9 @@ pub struct Options {
     pub given: Vec<String>,
 }
 
+/// This build is for tests: it accepts updates that are signed with the keys of the option `--update-key <194 hexadecimal digits>`.
+const TEST_KEYS: bool = cfg!(any(debug_assertions, feature = "test-keys"));
+
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
@@ -114,8 +118,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
-        (None, None, 10, false, None);
+        (None, None, 5, false, None);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
+    let mut no_images = false;
     let mut info = Info::default();
     let mut args = args.iter();
     while let Some(name) = args.next() {
@@ -141,13 +146,15 @@ fn options(args: &[String]) -> Result<Options, String> {
                 usb = Some(id);
             }
             "--images" => images = Some(PathBuf::from(value)),
+            "--no-images" => no_images = switch(name, value)?,
             "--key-pace" => key_pace = number(name, value, 0, 1000)?,
             "--large-cd" => large_cd = switch(name, value)?,
             "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
             "--versions" => versions = Some(PathBuf::from(value)),
-            "--update-key" => {
-                let key = public_key(value);
-                keys.push(key.ok_or_else(|| format!("{name} must be 64 hexadecimal digits"))?);
+            // Only builds for tests know this, so that nobody can make a released program accept a test key.
+            "--update-key" if TEST_KEYS => {
+                let key = gluur_update::package::public_key(value);
+                keys.push(key.ok_or_else(|| format!("{name} must be 194 hexadecimal digits"))?);
             }
             "--trial-time" => {
                 trial_time = Duration::from_secs(number(name, value, 1, 86_400)?.into());
@@ -180,6 +187,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         groups,
         usb,
         images,
+        no_images,
         key_pace: Duration::from_millis(key_pace.into()),
         large_cd,
         buttons_at,
@@ -207,17 +215,6 @@ fn record(who: &str, options: &Options) -> std::io::Result<()> {
 fn say(text: String) {
     steps::record(&text);
     println!("{text}");
-}
-
-fn public_key(text: &str) -> Option<PublicKey> {
-    let mut key = PublicKey::default();
-    if text.len() != 2 * key.len() || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    for (i, b) in key.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(key)
 }
 
 /// One of the installed versions, started by [`launcher`]. Standard input is the link to it.

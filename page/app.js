@@ -284,7 +284,7 @@ powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
 
 const drive = new DrivePanel({
   insert: (name, cd) => live.insert(name, cd),
-  eject: () => live.eject(),
+  eject: (force) => live.eject(force),
   login: () => show(login),
 });
 drivePanel.addEventListener("beforetoggle", (e) => {

@@ -12,7 +12,7 @@ use gluur_client::Client;
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
 use serde_json::{Value, json};
-use updates::{Device, program, signed, update};
+use updates::{Device, program, retiring, signed, update};
 
 async fn permit(c: &mut Client) -> String {
     let (status, body) = c
@@ -55,7 +55,7 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
     let i = info(&mut c).await;
     assert_eq!(
         i,
-        json!({ "version": "0.1.0", "before": null, "failed": null, "possible": true })
+        json!({ "version": "0.1.0", "before": null, "failed": null, "possible": true, "damaged": false })
     );
     let (status, body) = install(&mut c, update("9.0.1")).await;
     assert_eq!(
@@ -139,7 +139,7 @@ async fn versions_that_do_not_work_go_away_at_once() {
     let programs: [&[u8]; 3] = [b"#!/bin/sh\nexit 3\n", b"no program", b""];
     for (n, program) in programs.into_iter().enumerate() {
         let version = format!("9.0.{}", n + 1);
-        let (status, _) = install(&mut c, signed(&version, "sim", program, 1)).await;
+        let (status, _) = install(&mut c, signed(&version, "sim", program, 0)).await;
         assert_eq!(status, StatusCode::OK);
         d.runs(n + 2);
         c = d.login().await;
@@ -161,8 +161,8 @@ async fn only_our_updates_with_the_password() {
     *changed.last_mut().unwrap() ^= 1;
     for (data, word) in [
         (signed("9.0.1", "sim", program, 2), "signature"),
-        (signed("9.0.1", "nanokvm-cube", program, 1), "board"),
-        (signed("0.1.0", "sim", program, 1), "old"),
+        (signed("9.0.1", "nanokvm-cube", program, 0), "board"),
+        (signed("0.1.0", "sim", program, 0), "old"),
         (changed, "damaged"),
         (good[..good.len() / 2].to_vec(), "cut"),
         (vec![7; 3_000_000], "form"),
@@ -239,4 +239,63 @@ async fn without_a_folder_there_are_no_updates() {
         install(&mut c, update("9.0.1")).await.1["error"],
         "no-updates"
     );
+}
+
+/// The offline key ends the daily one. After going back that still counts, although the old version knows both.
+#[tokio::test]
+async fn a_retired_key_no_longer_counts_for_the_old_version_either() {
+    let d = Device::start("60");
+    let mut c = d.server.owner().await;
+    let new = retiring("9.0.1", "sim", program(), 1, &[0]);
+    assert_eq!(install(&mut c, new).await.0, StatusCode::OK);
+    d.runs(2);
+    let mut c = d.login().await;
+    drop(c.page().await);
+    d.says("start: version 9.0.1 works and stays", 1);
+    let back = json!({ "password": PASSWORD });
+    let (status, _) = c.call("POST", "/api/update/back", Some(back)).await;
+    assert_eq!(status, StatusCode::OK);
+    d.runs(3);
+    let mut c = d.login().await;
+    assert_eq!(info(&mut c).await["version"], "0.1.0");
+    let answer = install(&mut c, signed("9.0.2", "sim", program(), 0)).await;
+    assert_eq!(answer.1["error"], "signature");
+    let answer = install(&mut c, signed("9.0.2", "sim", program(), 1)).await;
+    assert_eq!(answer.0, StatusCode::OK);
+}
+
+/// The partition for data is missing: no updates and no images, but the rest works, and the page says why.
+#[tokio::test]
+async fn without_the_storage_for_data_the_server_starts() {
+    let server = Server::with(&[
+        "--versions",
+        "/dev/null/versions",
+        "--images",
+        "/dev/null/images",
+    ]);
+    let mut c = server.owner().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["version"], &i["possible"], &i["damaged"]),
+        (&json!("0.1.0"), &json!(false), &json!(true))
+    );
+    assert_eq!(
+        install(&mut c, update("9.0.1")).await.1["error"],
+        "no-updates"
+    );
+    for (method, body) in [
+        ("GET", None),
+        (
+            "POST",
+            Some(json!({ "name": "a.iso", "size": 5, "stamp": 1 })),
+        ),
+    ] {
+        let (status, body) = c.call(method, "/api/images", body).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::SERVICE_UNAVAILABLE, &json!("missing"))
+        );
+    }
+    let mut page = c.page().await;
+    common::has_control(&mut page).await;
 }

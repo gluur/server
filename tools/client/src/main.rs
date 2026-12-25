@@ -23,7 +23,7 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
        gluur-watch <address:port> <setup code or -> update <file>
        gluur-watch <address:port> <setup code or -> visit <version expected>
-       gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters,cable]
+       gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
        gluur-watch <address:port> <setup code> viewers <how many> [busy]
        gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]

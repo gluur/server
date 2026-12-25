@@ -55,7 +55,11 @@ enum FromPage {
         /// As a CD or as a USB disk.
         cd: bool,
     },
-    Eject,
+    Eject {
+        /// Also when the computer has locked the drive.
+        #[serde(default)]
+        force: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -95,6 +99,9 @@ struct Drive {
     /// Images that are not smaller cannot be a CD.
     #[serde(rename = "cdLimit")]
     cd_limit: u64,
+    /// An image can be taken out of a locked drive.
+    #[serde(rename = "canForce")]
+    can_force: bool,
 }
 
 #[derive(Serialize)]
@@ -195,6 +202,7 @@ fn desk(d: &Desk, page: PageId) -> Message {
                 Problem::Locked => "locked",
             }),
             cd_limit: d.cd_limit,
+            can_force: d.can_force,
         }),
     })
 }
@@ -315,7 +323,7 @@ pub async fn run(
                         Ok(FromPage::Direct) => ToHub::Direct { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
-                        Ok(FromPage::Eject) => ToHub::Eject { page },
+                        Ok(FromPage::Eject { force }) => ToHub::Eject { page, force },
                         Ok(FromPage::Insert { name, cd }) => {
                             let Some(image) = Image::new(&name) else {
                                 return CLOSE_BAD;

@@ -25,7 +25,7 @@ and as root in virtual machines (x86-64 and riscv64). All keys in the tests are 
 
 - **An update is one file that the owner uploads.** The device does not look for releases by itself: it opens no connection to the internet, and there are no
   releases yet.
-- The file has a list (version, boards, files with SHA-256) with an Ed25519 signature over it. Nothing but the length is read before the signature is checked.
+- The file has a list (version, boards, files with SHA-256) with a signature over it (ECDSA, P-384, SHA-384). Nothing but the length is read before the signature is checked.
   The exact form is in `gluur-update/src/package.rs`.
 - The version must be newer than the one that runs, so a stolen login cannot bring back an old hole with an old file. Going back is possible only to the one version before,
   with the password.
@@ -43,7 +43,11 @@ and as root in virtual machines (x86-64 and riscv64). All keys in the tests are 
 
 - Before another version starts, all processes of the old one must have ended, because two must not use the video hardware. After 20 s they are killed.
 - `--versions <folder>` turns this on. Without it there is no launcher and no update.
-- `gluur-sign` packs and signs. It makes keys for tests only by name; nothing in it knows a real one.
+- **There are two keys**, both with the owner: one for daily use, one offline. Either is enough. An update can end the other key, never the one that signed it. That is
+  written into `retired` beside the versions, so it also counts for the older versions on the device. How the owner makes and uses the keys: `signing-keys.md`.
+- `gluur-sign` puts updates together around a signature that was made elsewhere. It never reads a key of the owner.
+- A released program takes no other keys than the built-in ones. The option `--update-key` exists only in builds for tests (`out/test/`, feature `test-keys`).
+- A folder of versions or images that is missing, damaged or read-only does not keep the server from starting. The page says what is missing.
 
 **Rules for later versions.** The launcher in the image is old, so `gluur serve`, the texts in `link.rs` and the options in the image must stay valid. A version must leave the
 files in the state folder so that the one before can still read them.
@@ -61,5 +65,16 @@ files in the state folder so that the one before can still read them.
 **Not tested:** real phones, security keys and Windows; a certificate that a browser really trusts (the tests ignore certificate errors); RSA answers; a real power cut on a real disk;
 the time of an update and the memory of the launcher on the card; an update while the video hardware runs.
 
-**Not explained:** twice (once before this milestone), one of the 8 short starts in `tools/test-root.sh` on x86-64 printed no setup code within 10 s. Afterwards it did not
-happen in 1200 starts on the build machine, 410 in virtual machines and two more complete runs. The test now shows everything the server wrote when it happens.
+**Explained later:** now and then a short start in `tools/test-root.sh` printed no setup code. That was the script: it could still read the log of the server before, because the
+new one emptied it a moment later. With only those lines, 4 of 300 tries went wrong, and none after the fix.
+
+## Partitions
+
+- Both folders are options: `--images` and `--versions`. The file system must be one of Linux with owners and rights (not FAT or exFAT), without `noexec`. `nosuid,nodev` are fine.
+- Give each its own folder **below** the place where the partition is mounted. When it is not mounted, that place must be one that cannot be written, as in a read-only system.
+  Otherwise the server would make the folders there.
+- **The versions stay beside the state, on the system partition,** which should have 32 MB to spare. The partition for data gets only the images. When their partition is lost, the version of the image runs. It may have holes
+  that were closed long ago, and it does not know which key was ended. The partition with images is written with gigabytes and is the most likely one to break or to be full.
+- If an update does not fit, it is refused before anything is removed, and the page says that there is not enough room. 4 MB always stay free for the state. The server never
+  looks for another place by itself.
+- Uploads of images leave 64 MB of the partition for data free.

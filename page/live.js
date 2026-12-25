@@ -79,8 +79,9 @@ export class Live {
     this.ask({ type: "insert", name, cd });
   }
 
-  eject() {
-    this.ask({ type: "eject" });
+  /** @param {boolean} force also when the computer has locked the drive */
+  eject(force) {
+    this.ask({ type: "eject", force });
   }
 
   /** @param {Press} press */

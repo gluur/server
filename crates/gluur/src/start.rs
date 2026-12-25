@@ -205,31 +205,43 @@ impl Watch {
     }
 }
 
+#[derive(PartialEq)]
+enum Images {
+    Usable,
+    /// The folder of the option cannot be used. The one in the state folder does not replace it: there may be too little room.
+    Missing,
+}
+
 /// Makes what the roles find when they start. Without the USB device or the mounts the rest still works.
-fn prepare(options: &Options) -> io::Result<()> {
+fn prepare(options: &Options) -> io::Result<Images> {
     if !sandbox::is_root() {
-        return Ok(());
+        return Ok(Images::Usable);
     }
     let sim = options.board == "sim";
     let bind = options.images.as_deref();
     if sim && bind.is_none() {
-        return Ok(());
+        return Ok(Images::Usable);
     }
     if let Err(e) = sandbox::own_mounts() {
-        let text = format!("no own view of the file system: {e}");
-        return if bind.is_some() {
-            Err(io::Error::other(text))
-        } else {
-            gluur_core::log!("start: no virtual drive: {text}");
-            Ok(())
-        };
+        gluur_core::log!("start: no virtual drive: no own view of the file system: {e}");
+        return Ok(bind.map_or(Images::Usable, |_| Images::Missing));
     }
-    if let Some(from) = bind {
+    let mount = |from: &Path| -> io::Result<()> {
         images(from)?;
-        rustix::mount::mount_bind(from, options.state.join("web/images"))?;
-    }
+        Ok(rustix::mount::mount_bind(
+            from,
+            options.state.join("web/images"),
+        )?)
+    };
+    let result = match bind.map(mount) {
+        Some(Err(e)) => {
+            gluur_core::log!("start: no images, because their folder cannot be used: {e}");
+            Images::Missing
+        }
+        _ => Images::Usable,
+    };
     if sim {
-        return Ok(());
+        return Ok(result);
     }
     let device = match options.usb {
         None => {
@@ -255,7 +267,7 @@ fn prepare(options: &Options) -> io::Result<()> {
     if let Err(e) = sandbox::drive_folder(options, settings.as_ref()) {
         gluur_core::log!("start: no virtual drive: {e}");
     }
-    Ok(())
+    Ok(result)
 }
 
 /// The serial number of the USB device: random, and always the same afterwards. Bulk-only transport, 4.1.1, asks for at least 12 digits.
@@ -429,10 +441,13 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     let mut options = options.clone();
     options.info = info;
     options.given.extend(["--info".into(), info.text()]);
+    crate::record("start", &options)?;
+    folders(&options)?;
+    if prepare(&options)? == Images::Missing {
+        options.no_images = true;
+        options.given.extend(["--no-images".into(), "on".into()]);
+    }
     let options = &options;
-    crate::record("start", options)?;
-    folders(options)?;
-    prepare(options)?;
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),

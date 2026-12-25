@@ -134,6 +134,7 @@ pub enum ToHub {
     },
     Eject {
         page: PageId,
+        force: bool,
     },
     VideoRole(UnixStream),
     VideoStuck(bool),
@@ -465,7 +466,7 @@ impl Hub {
             ToHub::Input { page, .. }
             | ToHub::Press { page, .. }
             | ToHub::Insert { page, .. }
-            | ToHub::Eject { page }
+            | ToHub::Eject { page, .. }
                 if self.controller() != Some(page) => {}
             ToHub::Input { event, .. } => {
                 self.held.note(&event, now);
@@ -491,7 +492,7 @@ impl Hub {
                 };
                 self.tell_drive(&ToDrive::Insert { image, cd }, Some(&file));
             }
-            ToHub::Eject { .. } => self.tell_drive(&ToDrive::Eject, None),
+            ToHub::Eject { force, .. } => self.tell_drive(&ToDrive::Eject { force }, None),
             ToHub::DriveRole(s) => {
                 self.drive = Some(s);
                 self.show_desk(|d| d.drive = None);

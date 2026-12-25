@@ -54,37 +54,63 @@ pub struct Chosen {
 pub struct Versions {
     folder: PathBuf,
     state: State,
+    /// The folder is missing or damaged. Then the version of the image runs until the next start.
+    damaged: bool,
 }
 
 const STATE: &str = "state.toml";
 
 impl Versions {
-    /// Without a state, or with one that nobody can read, the version of the system image counts.
-    pub fn open(folder: &Path) -> io::Result<Self> {
-        fs::create_dir_all(folder)?;
-        let state = match fs::read_to_string(folder.join(STATE)) {
-            Ok(s) => toml::from_str(&s).unwrap_or_else(|_| {
+    /// Without a state, or with one that nobody can read, the version of the system image counts. A folder that cannot be used must not keep
+    /// the server from starting.
+    pub fn open(folder: &Path) -> Self {
+        let mut damaged = false;
+        let read = fs::create_dir_all(folder);
+        let state = match read.and_then(|()| fs::read(folder.join(STATE))) {
+            Ok(s) => toml::from_slice(&s).unwrap_or_else(|_| {
                 gluur_core::log!("start: {STATE} is damaged, so the version of the image runs");
                 State::default()
             }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && folder.is_dir() => State::default(),
+            Err(e) => {
+                gluur_core::log!(
+                    "start: the folder of the versions cannot be used, so the version of the image runs: {e}"
+                );
+                damaged = true;
+                State::default()
+            }
         };
-        Ok(Versions {
+        Versions {
             folder: folder.to_owned(),
             state,
-        })
+            damaged,
+        }
     }
 
     /// Replaces the state in one step that also survives a power cut.
-    fn save(&self) -> io::Result<()> {
+    fn save(&self, state: &State) -> io::Result<()> {
         let new = self.folder.join("state.new");
         let mut f = File::create(&new)?;
-        let text = toml::to_string(&self.state).map_err(io::Error::other)?;
+        let text = toml::to_string(state).map_err(io::Error::other)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         fs::rename(&new, self.folder.join(STATE))?;
         File::open(&self.folder)?.sync_all()
+    }
+
+    /// Only if it can be stored.
+    fn change(&mut self, state: State) -> io::Result<()> {
+        self.save(&state)?;
+        self.state = state;
+        Ok(())
+    }
+
+    /// Also if it cannot be stored. Then the next start decides the same again.
+    fn must_change(&mut self, state: State) {
+        if let Err(e) = self.save(&state) {
+            gluur_core::log!("start: cannot store which version runs: {e}");
+        }
+        self.state = state;
     }
 
     fn is_there(&self, version: Version) -> bool {
@@ -92,34 +118,37 @@ impl Versions {
     }
 
     /// The version to start now. A start of one on trial is written down before it happens.
-    pub fn choose(&mut self) -> io::Result<Chosen> {
-        if let Some(t) = &mut self.state.trial {
+    pub fn choose(&mut self) -> Chosen {
+        if let Some(t) = self.state.trial {
+            let v = t.version;
             if t.starts == 0 {
-                let v = t.version;
                 gluur_core::log!("start: version {v} did not work");
-                self.failed()?;
             } else {
-                t.starts -= 1;
-                let v = t.version;
+                let mut state = self.state.clone();
+                state.trial = Some(Trial {
+                    starts: t.starts - 1,
+                    ..t
+                });
                 // If this cannot be stored, it could start for ever, so do not try it.
-                if self.save().is_ok() && self.is_there(v) {
-                    return Ok(self.chosen(Some(v), true));
+                if self.change(state).is_ok() && self.is_there(v) {
+                    return self.chosen(Some(v), true);
                 }
-                gluur_core::log!("start: version {v} is damaged");
-                self.failed()?;
+                gluur_core::log!(
+                    "start: version {v} is damaged, or that it starts cannot be stored"
+                );
             }
+            self.failed();
         }
         if let Some(v) = self.state.kept
             && !self.is_there(v)
         {
             gluur_core::log!("start: version {v} is damaged, so the version of the image runs");
-            self.state = State {
+            self.must_change(State {
                 failed: Some(v),
                 ..State::default()
-            };
-            self.save()?;
+            });
         }
-        Ok(self.chosen(self.state.kept, false))
+        self.chosen(self.state.kept, false)
     }
 
     fn chosen(&self, version: Option<Version>, trial: bool) -> Chosen {
@@ -138,32 +167,33 @@ impl Versions {
                 before: before.map(name),
                 failed: self.state.failed,
                 trial,
-                possible: true,
+                possible: !self.damaged,
+                damaged: self.damaged,
             },
         }
     }
 
     /// The version on trial does not work.
-    pub fn failed(&mut self) -> io::Result<()> {
-        if let Some(t) = self.state.trial.take() {
-            self.state.failed = Some(t.version);
+    pub fn failed(&mut self) {
+        let mut state = self.state.clone();
+        if let Some(t) = state.trial.take() {
+            state.failed = Some(t.version);
         }
-        self.save()
+        self.must_change(state);
     }
 
     /// The version on trial works.
     pub fn keep(&mut self) -> io::Result<()> {
-        let Some(t) = self.state.trial.take() else {
+        let Some(t) = self.state.trial else {
             return Ok(());
         };
-        self.state = State {
+        self.change(State {
             before: Some(Before {
                 version: self.state.kept,
             }),
             kept: Some(t.version),
             ..State::default()
-        };
-        self.save()
+        })
     }
 
     /// Tries this one at the next start. `false` if it is not there.
@@ -174,16 +204,21 @@ impl Versions {
             return Ok(false);
         }
         let starts = STARTS;
-        self.state.trial = Some(Trial { version, starts });
-        self.state.failed = None;
-        self.save()?;
+        self.change(State {
+            trial: Some(Trial { version, starts }),
+            failed: None,
+            ..self.state.clone()
+        })?;
         Ok(true)
     }
 
     /// Goes back to the version before. `false` if there is none.
     pub fn back(&mut self) -> io::Result<bool> {
-        if self.state.trial.take().is_some() {
-            self.save()?;
+        if self.state.trial.is_some() {
+            self.change(State {
+                trial: None,
+                ..self.state.clone()
+            })?;
             return Ok(true);
         }
         let Some(b) = self.state.before else {
@@ -193,14 +228,13 @@ impl Versions {
             return Ok(false);
         }
         // The owner may come here again.
-        self.state = State {
+        self.change(State {
             before: Some(Before {
                 version: self.state.kept,
             }),
             kept: b.version,
             ..State::default()
-        };
-        self.save()?;
+        })?;
         Ok(true)
     }
 }
@@ -216,15 +250,15 @@ mod tests {
 
     /// What a new start would choose, as after a power cut.
     fn next(dir: &Dir) -> (Versions, Chosen) {
-        let mut vs = Versions::open(&dir.0).unwrap();
-        let c = vs.choose().unwrap();
+        let mut vs = Versions::open(&dir.0);
+        let c = vs.choose();
         (vs, c)
     }
 
     fn installed(name: &str) -> (Dir, Versions) {
         let dir = Dir::new();
         add(&dir, name);
-        let mut vs = Versions::open(&dir.0).unwrap();
+        let mut vs = Versions::open(&dir.0);
         assert!(vs.try_version(v(name)).unwrap());
         (dir, vs)
     }
@@ -272,8 +306,8 @@ mod tests {
         assert_eq!((c.program, c.info.failed), (None, Some(v("1.0.0"))));
         // At once, when that is known.
         let (dir, mut vs) = installed("1.0.0");
-        vs.choose().unwrap();
-        vs.failed().unwrap();
+        vs.choose();
+        vs.failed();
         assert_eq!(next(&dir).1.program, None);
         // And when the owner gives up.
         let (dir, _) = installed("1.0.0");
@@ -312,7 +346,7 @@ mod tests {
     fn damage_leads_to_the_image() {
         let (dir, mut vs) = installed("1.0.0");
         fs::write(dir.0.join("1.0.0/gluur"), "broken").unwrap();
-        let c = vs.choose().unwrap();
+        let c = vs.choose();
         assert_eq!((c.program, c.info.failed), (None, Some(v("1.0.0"))));
 
         let (dir, mut vs) = installed("1.0.0");
@@ -325,5 +359,38 @@ mod tests {
             fs::write(dir.0.join(STATE), text).unwrap();
             assert_eq!(next(&dir).1.program, None, "{text}");
         }
+    }
+
+    /// As when the partition with the versions is missing, or can only be read.
+    #[test]
+    fn a_folder_that_cannot_be_used_leads_to_the_image() {
+        let (dir, _) = installed("1.0.0");
+        let file = dir.0.join("1.0.0/gluur");
+        for folder in [
+            Path::new("/dev/null/versions"),
+            &file,
+            Path::new("/proc/versions"),
+        ] {
+            let mut vs = Versions::open(folder);
+            for _ in 0..3 {
+                let c = vs.choose();
+                assert_eq!((c.program, c.info.version), (None, this()));
+                assert_eq!((c.info.possible, c.info.damaged), (false, true));
+                vs.failed();
+            }
+            assert!(!vs.back().unwrap());
+            assert!(!vs.try_version(v("1.0.0")).unwrap());
+        }
+        // A folder in the way of the new state: nothing can be stored, also not for root.
+        fs::create_dir(dir.0.join("state.new")).unwrap();
+        for _ in 0..3 {
+            let c = next(&dir).1;
+            assert_eq!((c.program, c.info.trial), (None, false));
+        }
+        fs::remove_dir(dir.0.join("state.new")).unwrap();
+        let mut vs = next(&dir).0;
+        fs::create_dir(dir.0.join("state.new")).unwrap();
+        assert!(vs.keep().is_err());
+        assert!(vs.state.trial.is_some(), "it can still be kept later");
     }
 }

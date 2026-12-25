@@ -67,7 +67,9 @@ export function problem(reply, wrong) {
     case "inserted": return "The computer uses this image. Eject it first.";
     case "uploading": return "An upload is going on. Try again in a moment.";
     case "gone": return "This image is no longer there.";
+    case "missing": return "The storage for images is missing or damaged, so there is no virtual disk now. Everything else works.";
     case "full": return "There is not enough room on the device.";
+    case "no-room": return "The system partition of the device does not have enough room for this update. Nothing was changed.";
     case "address": return "Passkeys do not work under this address.";
     case "passkeys": return "There are too many passkeys. Remove one first.";
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";

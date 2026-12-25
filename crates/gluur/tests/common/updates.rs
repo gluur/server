@@ -3,27 +3,46 @@
 #![allow(dead_code)]
 
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use gluur_client::Client;
-use gluur_update::package::pack;
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use gluur_update::package::{PublicKey, finish, to_sign};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
 use crate::common::{self, Dir, PROGRAM, Server, eventually};
 
-pub fn key(n: u8) -> Ed25519KeyPair {
-    Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap()
+/// Made anew for each run.
+static KEYS: LazyLock<[EcdsaKeyPair; 3]> = LazyLock::new(|| {
+    std::array::from_fn(|_| {
+        let (kind, random) = (&ECDSA_P384_SHA384_FIXED_SIGNING, SystemRandom::new());
+        let k = EcdsaKeyPair::generate_pkcs8(kind, &random).unwrap();
+        EcdsaKeyPair::from_pkcs8(kind, k.as_ref(), &random).unwrap()
+    })
+});
+
+fn public(n: usize) -> PublicKey {
+    KEYS[n].public_key().as_ref().try_into().unwrap()
 }
 
-pub fn signed(version: &str, board: &str, program: &[u8], by: u8) -> Vec<u8> {
+/// The device knows the keys 0 and 1, but not 2.
+pub fn signed(version: &str, board: &str, program: &[u8], by: usize) -> Vec<u8> {
+    retiring(version, board, program, by, &[])
+}
+
+pub fn retiring(
+    version: &str,
+    board: &str,
+    program: &[u8],
+    by: usize,
+    retires: &[usize],
+) -> Vec<u8> {
     let files = [("gluur".to_owned(), program.to_vec())];
-    pack(
-        version.parse().unwrap(),
-        &[board.to_owned()],
-        &files,
-        &key(by),
-    )
-    .unwrap()
+    let retires: Vec<_> = retires.iter().map(|n| public(*n)).collect();
+    let version = version.parse().unwrap();
+    let list = to_sign(version, &[board.to_owned()], &files, &retires).unwrap();
+    let signature = KEYS[by].sign(&SystemRandom::new(), &list).unwrap();
+    finish(&list, signature.as_ref().try_into().unwrap(), &files).unwrap()
 }
 
 /// The program under test without its debug information, which alone is larger than an update may be.
@@ -40,7 +59,7 @@ pub fn program() -> &'static [u8] {
 }
 
 pub fn update(version: &str) -> Vec<u8> {
-    signed(version, "sim", program(), 1)
+    signed(version, "sim", program(), 0)
 }
 
 pub struct Device {
@@ -51,8 +70,8 @@ pub struct Device {
 impl Device {
     pub fn start(trial: &str) -> Self {
         let versions = Dir::new();
-        let public = key(1).public_key().as_ref().to_vec();
-        let public: String = public.iter().map(|b| format!("{b:02x}")).collect();
+        let public =
+            [0, 1].map(|n| -> String { public(n).iter().map(|b| format!("{b:02x}")).collect() });
         let folder = versions.0.to_str().unwrap();
         // A fixed port, because the browser must find the next version too.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -62,7 +81,9 @@ impl Device {
             "--versions",
             folder,
             "--update-key",
-            &public,
+            &public[0],
+            "--update-key",
+            &public[1],
             "--trial-time",
             trial,
             "--listen",

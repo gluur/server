@@ -82,3 +82,15 @@ page cannot eject a CD, but the Pi can, that is worth knowing.
 - With a made-up `/sys`: other keyboards, disks, a device of `Gluur` with another number, two with the same numbers.
 - The program for the Pi ran in an emulator (`qemu-aarch64`): login, upload and video from a simulated board, and the search for the device, which was not there.
 - **Not tested:** the program for the Pi with a real input device or drive, the kernel of the Pi, its other programs, and our USB device on the real controller.
+
+## Results, and what changed afterwards (2026-12-25)
+
+This ran on the Cube with a Pi as the computer. Input devices and drives were found; all keys arrived; none of 2000 letters was lost with 5, 2 and 0 ms. There were no kernel errors.
+
+- **Linux locks each CD that is inserted** (`udev`), so "locked" is normal there. The test unlocks the drive before it ejects, and a positive result of the kernel now counts as a refusal.
+  Before, it passed for success.
+- **`cable` is gone from `attached`.** Writing 0 to `authorized` on the Pi changes nothing on the side of the Cube. The simulated USB port does notice it, so the test in the virtual
+  machine keeps it. A pulled cable still has to be tested by hand.
+- **The page** says that Linux locks every CD, and to eject it on the computer. If the kernel of the device has `forced_eject` (in Linux since 2022; the stock kernel is older), it also offers to
+  force it, and asks before.
+- **The normal pace is 5 ms** now. `--key-pace` stays. A BIOS was not tested.

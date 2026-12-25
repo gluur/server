@@ -43,6 +43,8 @@ pub enum Problem {
     Busy,
     Gone,
     Full,
+    /// The folder for images is missing or damaged.
+    Missing,
     Storage,
 }
 
@@ -103,7 +105,7 @@ struct Info {
 struct Folder(Arc<PathBuf>);
 
 pub struct Images {
-    folder: Folder,
+    folder: Option<Folder>,
     /// Whoever changes something in the folder has it.
     turn: Arc<Semaphore>,
 }
@@ -295,20 +297,26 @@ fn remove(path: &Path) -> io::Result<bool> {
 }
 
 impl Images {
-    pub fn load(path: &Path) -> io::Result<Self> {
-        match DirBuilder::new().mode(0o700).create(path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
-        }
-        let folder = Folder(Arc::new(path.to_owned()));
-        // Images are no reason to have no picture and no keyboard.
-        if let Err(e) = folder.repair() {
+    /// Images are no reason to have no picture and no keyboard, so without a usable folder there are just none.
+    pub fn load(path: Option<&Path>) -> Self {
+        let folder = path.and_then(|p| match DirBuilder::new().mode(0o700).create(p) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                crate::log(&format!("images: there is no folder for them: {e}"));
+                None
+            }
+            _ => Some(Folder(Arc::new(p.to_owned()))),
+        });
+        if let Some(Err(e)) = folder.as_ref().map(Folder::repair) {
             crate::log(&format!("images: cannot look through the folder: {e:?}"));
         }
-        Ok(Images {
+        Images {
             folder,
             turn: Arc::new(Semaphore::new(1)),
-        })
+        }
+    }
+
+    fn folder(&self) -> Result<Folder, Problem> {
+        self.folder.clone().ok_or(Problem::Missing)
     }
 
     fn turn(&self) -> Result<OwnedSemaphorePermit, Problem> {
@@ -317,13 +325,13 @@ impl Images {
     }
 
     pub async fn list(&self) -> Result<List, Problem> {
-        let f = self.folder.clone();
+        let f = self.folder()?;
         aside(move || f.list()).await
     }
 
     /// Starts an upload, or says where one goes on.
     pub async fn begin(&self, new: NewImage) -> Result<Received, Problem> {
-        let (f, turn) = (self.folder.clone(), self.turn()?);
+        let (f, turn) = (self.folder()?, self.turn()?);
         aside(move || {
             let _turn = turn;
             f.begin(&new)
@@ -336,7 +344,7 @@ impl Images {
         if !is_name(&name) {
             return Err(Problem::Name);
         }
-        let (folder, turn) = (self.folder.clone(), self.turn()?);
+        let (folder, turn) = (self.folder()?, self.turn()?);
         aside(move || {
             let info = folder.read_info(&name)?;
             let file = OpenOptions::new().append(true).open(folder.part(&name))?;
@@ -357,12 +365,12 @@ impl Images {
     }
 
     pub async fn open(&self, name: &str) -> Result<File, Problem> {
-        let (f, name) = (self.folder.clone(), name.to_owned());
+        let (f, name) = (self.folder()?, name.to_owned());
         aside(move || f.open(&name)).await
     }
 
     pub async fn delete(&self, name: String) -> Result<(), Problem> {
-        let (f, turn) = (self.folder.clone(), self.turn()?);
+        let (f, turn) = (self.folder()?, self.turn()?);
         aside(move || {
             let _turn = turn;
             f.delete(&name)
@@ -468,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_goes_on_after_a_restart() {
         let dir = Dir::new("again");
-        let images = Images::load(&dir.0).unwrap();
+        let images = Images::load(Some(&dir.0));
         assert_eq!(images.begin(new("a.iso", 6)).await.unwrap().received, 0);
         assert!(!send(&images, "a.iso", 0, b"1234").await.unwrap().done);
         assert_eq!(send(&images, "a.iso", 3, b"4").await, Err(Problem::Place));
@@ -481,7 +489,7 @@ mod tests {
             .open(dir.0.join("a.iso.part"))
             .unwrap();
         part.write_all(b"xx").unwrap();
-        let images = Images::load(&dir.0).unwrap();
+        let images = Images::load(Some(&dir.0));
         assert_eq!(images.begin(new("a.iso", 6)).await.unwrap().received, 4);
         assert_eq!(send(&images, "a.iso", 4, b"567").await, Err(Problem::Size));
         assert!(send(&images, "a.iso", 4, b"56").await.unwrap().done);
@@ -512,7 +520,7 @@ mod tests {
         ] {
             fs::write(dir.0.join(name), text).unwrap();
         }
-        let images = Images::load(&dir.0).unwrap();
+        let images = Images::load(Some(&dir.0));
         let list = images.list().await.unwrap().images;
         let names: Vec<_> = list.iter().map(|i| (&i.name[..], i.received)).collect();
         assert_eq!(names, [("a.iso", 3), ("c.iso", 2)]);
@@ -524,7 +532,7 @@ mod tests {
     #[tokio::test]
     async fn what_cannot_work_is_refused() {
         let dir = Dir::new("bad");
-        let images = Images::load(&dir.0).unwrap();
+        let images = Images::load(Some(&dir.0));
         for (name, size, problem) in [
             ("../a.iso", 1, Problem::Name),
             ("a.txt", 1, Problem::Name),
@@ -553,5 +561,15 @@ mod tests {
             images.begin(new(&format!("{i}.img"), 1)).await.unwrap();
         }
         assert_eq!(images.begin(new("x.img", 1)).await, Err(Problem::Many));
+    }
+
+    #[tokio::test]
+    async fn without_a_folder_everything_says_so() {
+        for path in [None, Some(Path::new("/dev/null/images"))] {
+            let images = Images::load(path);
+            assert_eq!(images.list().await.err(), Some(Problem::Missing));
+            assert_eq!(images.begin(new("a.iso", 5)).await, Err(Problem::Missing));
+            assert_eq!(images.open("a.iso").await.err(), Some(Problem::Missing));
+        }
     }
 }

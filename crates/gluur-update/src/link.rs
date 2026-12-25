@@ -24,6 +24,8 @@ pub struct Info {
     pub trial: bool,
     /// There is a folder for updates.
     pub possible: bool,
+    /// There should be one, but it cannot be used. So the version of the system image runs.
+    pub damaged: bool,
 }
 
 impl Default for Info {
@@ -34,6 +36,7 @@ impl Default for Info {
             failed: None,
             trial: false,
             possible: false,
+            damaged: false,
         }
     }
 }
@@ -42,12 +45,13 @@ impl Info {
     pub fn text(&self) -> String {
         let v = |v: Option<Version>| v.map_or(String::new(), |v| v.to_string());
         format!(
-            "version={},before={},failed={},trial={},possible={}",
+            "version={},before={},failed={},trial={},possible={},damaged={}",
             self.version,
             v(self.before),
             v(self.failed),
             u8::from(self.trial),
-            u8::from(self.possible)
+            u8::from(self.possible),
+            u8::from(self.damaged)
         )
     }
 
@@ -64,6 +68,7 @@ impl Info {
             failed: version("failed"),
             trial: get("trial") == Some("1"),
             possible: get("possible") == Some("1"),
+            damaged: get("damaged") == Some("1"),
         })
     }
 }
@@ -122,6 +127,7 @@ mod tests {
             failed: None,
             trial: true,
             possible: true,
+            damaged: true,
         };
         for i in [info, Info::default()] {
             assert_eq!(Info::read(&i.text()), Some(i));

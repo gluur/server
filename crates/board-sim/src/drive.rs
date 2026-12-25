@@ -19,6 +19,8 @@ pub struct SimDrive {
     screen: PathBuf,
     /// Remembers what is inside, like a kernel does when our process ends: `cd` or `disk`, and the name of the image.
     memory: File,
+    /// While this file is there, the computer has locked the drive.
+    locked: PathBuf,
 }
 
 /// The name of a CD. ECMA-119, 8.4: "volume identifier" of the first descriptor.
@@ -47,6 +49,7 @@ impl SimDrive {
             record: OpenOptions::new().append(true).create(true).open(record)?,
             socket,
             screen,
+            locked: record.with_file_name("locked"),
             memory: OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -98,6 +101,17 @@ impl VirtualDrive for SimDrive {
     }
 
     fn eject(&mut self) -> io::Result<()> {
+        if self.locked.exists() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        self.force()
+    }
+
+    fn can_force(&self) -> bool {
+        true
+    }
+
+    fn force(&mut self) -> io::Result<()> {
         if self.inserted()?.is_some() {
             self.remember("")?;
             self.show("eject", "")?;

@@ -62,7 +62,8 @@ server() {
     mkdir -p "$state" || exit 1
     # A folder that is not there: then the server says that there are no buttons.
     [ "$BUTTONS" = free ] && at=${LINES_AT:-} || at=$here/no-lines
-    ./gluur run --board "$board" --video "${VIDEO:-off}" --state "$state" --listen 0.0.0.0:8443 ${USB_ID:+--usb-id "$USB_ID"} ${at:+--buttons-at "$at"} --key-pace "${pace:-${PACE:-10}}" >"$log" 2>&1 &
+    : >"$log"
+    ./gluur run --board "$board" --video "${VIDEO:-off}" --state "$state" --listen 0.0.0.0:8443 ${USB_ID:+--usb-id "$USB_ID"} ${at:+--buttons-at "$at"} --key-pace "${pace:-${PACE:-5}}" >"$log" 2>&1 &
     pid=$!
     echo $pid >server.pid
     tries=0

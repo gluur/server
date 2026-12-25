@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# A server for tests, which accepts updates signed with other keys: `--update-key`. Never for a release.
+test-keys = []
+
 [dependencies]
 board-sg2002.workspace = true
 board-sim.workspace = true
