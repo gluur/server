@@ -36,12 +36,14 @@ const HOLD: Duration = Duration::from_secs(3);
 /// Do not ask the video role for complete pictures more often than this.
 const REQUEST: Duration = Duration::from_millis(250);
 /// All viewers get a complete picture when one asks for it, and it is large. So one that asks again and again, because its network is
-/// slow, has to wait until the last one is this old.
+/// slow, has to wait until the last one is this old. Who watches alone holds up nobody and does not wait.
 const AGAIN: Duration = Duration::from_secs(2);
 /// A page that did not ask for so long has a good reason and does not wait.
 const FORGET: Duration = Duration::from_secs(10);
 /// Somebody watches and there is a signal, but no picture for so long: tell the pages.
 const MISSING: Duration = Duration::from_secs(3);
+/// While somebody watches the hub has something to do at least 30 times per second. When nothing happened for longer, other work held it up.
+const PAUSE: Duration = Duration::from_millis(50);
 /// How soon to try again to let go of all keys, when the input role had no room for that.
 const RELEASE: Duration = Duration::from_millis(50);
 
@@ -159,9 +161,9 @@ impl Page {
         self.direct || self.viewer.as_ref().is_some_and(Viewer::is_connected)
     }
 
-    /// It needs a complete picture.
-    fn ask(&mut self, wanted: &mut Wanted, now: Instant) {
-        if self.asked.is_none_or(|t| now >= t + FORGET) {
+    /// It needs a complete picture. `alone`: nobody else watches.
+    fn ask(&mut self, wanted: &mut Wanted, alone: bool, now: Instant) {
+        if alone || self.asked.is_none_or(|t| now >= t + FORGET) {
             self.asked = Some(now);
             *wanted = Wanted::Soon;
         } else if *wanted == Wanted::No {
@@ -295,9 +297,16 @@ impl Hub {
     }
 
     pub async fn run(mut self) {
+        let mut last = Instant::now();
         loop {
             let happened = self.wait().await;
             let now = Instant::now();
+            if now > last + PAUSE {
+                for v in self.pages.values_mut().filter_map(|p| p.viewer.as_mut()) {
+                    v.paused(last, now);
+                }
+            }
+            last = now;
             match happened {
                 Happened::Command(Some(c)) => self.command(c, now),
                 Happened::Command(None) => return,
@@ -442,13 +451,13 @@ impl Hub {
                     p.viewer = None;
                     p.direct = true;
                     p.need_complete = true;
-                    p.ask(&mut self.wanted, now);
+                    p.ask(&mut self.wanted, false, now);
                 }
             }
             ToHub::Late { page } => {
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.need_complete = true;
-                    p.ask(&mut self.wanted, now);
+                    p.ask(&mut self.wanted, self.watching <= 1, now);
                 }
             }
             ToHub::Control { page, again } => {
@@ -690,9 +699,10 @@ impl Hub {
             self.wanted = Wanted::No;
         }
         let mut direct = None;
+        let alone = self.watching <= 1;
         for page in self.pages.values_mut().filter(|page| page.direct) {
             if page.need_complete && !p.complete {
-                page.ask(&mut self.wanted, now);
+                page.ask(&mut self.wanted, alone, now);
                 continue;
             }
             let bytes = direct.get_or_insert_with(|| {
@@ -721,6 +731,7 @@ impl Hub {
 
     /// What has to be done after anything happened.
     fn after(&mut self, now: Instant) {
+        let alone = self.watching <= 1;
         for p in self.pages.values_mut() {
             if let Some(v) = &mut p.viewer {
                 if now >= v.next_wake() {
@@ -732,7 +743,7 @@ impl Hub {
                     p.viewer = None;
                 }
                 if asks {
-                    p.ask(&mut self.wanted, now);
+                    p.ask(&mut self.wanted, alone, now);
                 }
             }
         }

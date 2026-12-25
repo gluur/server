@@ -245,3 +245,22 @@ program, so the names are only for people. Because the devices are opened as roo
 - Sockets between roles: 40 kB in 0.30 ms, shared memory 0.23 ms. Not worth shared memory.
 - Argon2id with 19 MB and 2 passes: 0.72 s.
 - WebRTC, 40 kB pictures: 0.30 ms per packet, 0.17 ms of that for packet encryption. Sending by the kernel is not included.
+
+## Many new connections, and gaps in the video (2026-12-25)
+
+Card test 8 had one gap of 1762 ms while new connections kept the web role busy, and 19 pictures were skipped "for a slow network". Other runs had 286 to 377 ms.
+The web role is one thread. What was found, each measured alone:
+
+| Cause | Before | After |
+|---|---|---|
+| All waiting handshakes ran one after another before the video got its turn. Now one step of one handshake runs at a time, and everything else goes first. | 4 at once: longest gap 77 to 85 ms; 30 at once: 2450 to 2670 ms and 17 to 21 pictures/s | 65 to 68 ms; 59 to 70 ms and 30 pictures/s |
+| While the thread was busy, a report of the browser waited in our own socket, and that counted as a slow network. Now the time in which nothing was read is taken off. | web role stopped for 450 ms, 8 times: in one of 3 runs 56 pictures skipped | none in 14 runs |
+| After skipped pictures a viewer that asked less than 10 s ago waited until the last complete picture was 2 s old. That protects the others, so who watches alone does not wait any more. | network of 200 kB/s: longest gap 2.3 to 2.4 s; 100 kB/s: 1.5 to 2.0 s | 0.5 to 0.6 s; 0.8 to 0.9 s, and 20 to 40% more pictures |
+
+The first row is from an emulated riscv64 machine with one processor for the server (`gluur-watch ... viewers 2 busy 30`), the others from the simulated board on a PC. Fewer
+new connections per second are made with 30 at once: about 1400 instead of 1700 in the same time. Asking the runtime to look for packets after every task did not help.
+
+Together the second and third row explain the gap of 1762 ms well, but it was not seen again on a card, so this is not proven.
+
+**Seen once and not explained:** `large_pictures_get_through_a_network_without_room` failed in one complete run, with 487 of 1257 packets lost and a delay of 4 s. It passed in
+more than 30 runs after that, with and without load, before and after these changes.

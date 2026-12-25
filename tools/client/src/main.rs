@@ -24,7 +24,7 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code or -> update <file>
        gluur-watch <address:port> <setup code or -> visit <version expected>
        gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
-       gluur-watch <address:port> <setup code> viewers <how many> [busy]
+       gluur-watch <address:port> <setup code> viewers <how many> [busy [connections at once]]
        gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]
 
@@ -41,7 +41,8 @@ others are steps of tools/card-hands.sh.
 With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
 setup, which is in the file gluur-watch.password.
 
-With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work.
+With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
+4 at once if no number is given.
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
@@ -423,9 +424,13 @@ fn main() -> ExitCode {
     if let [address, code, "viewers", count, rest @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let (Ok(address), Ok(count)) = (address.parse(), count.parse())
-        && matches!(rest, [] | ["busy"])
+        && let Some(busy) = match rest {
+            [] => Some(0),
+            ["busy"] => Some(4),
+            ["busy", n] => n.parse().ok(),
+            _ => None,
+        }
     {
-        let busy = if rest.is_empty() { 0 } else { 4 };
         return end(runtime().block_on(one_by_one(address, code, count, busy)));
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {

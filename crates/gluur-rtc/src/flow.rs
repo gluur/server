@@ -45,6 +45,8 @@ const NO_SPREAD: f64 = 20.0;
 const CLOSER: f64 = 1.01;
 /// Packets that the browser reports on; older ones are forgotten.
 const PACKETS: usize = 8192;
+/// Pauses of the server that are remembered. A report is about the last second or so.
+const PAUSES: usize = 32;
 
 struct Sent {
     number: u16,
@@ -88,6 +90,8 @@ pub struct Flow {
     searching: bool,
     last_offer: Option<Instant>,
     last_picture: Instant,
+    /// When the server did not read reports, from and to.
+    pauses: VecDeque<(Instant, Instant)>,
 }
 
 fn seconds(bytes: f64, rate: f64) -> Duration {
@@ -113,6 +117,7 @@ impl Flow {
             searching: false,
             last_offer: None,
             last_picture: now,
+            pauses: VecDeque::new(),
         }
     }
 
@@ -120,6 +125,20 @@ impl Flow {
     /// already, and it could not be seen.
     pub fn round_trip(&mut self, time: Duration) {
         self.best = Some(self.best.map_or(time, |b| b.min(time)));
+    }
+
+    /// The server had other work and read nothing in this time. A report may have waited here for so long, which says nothing about the network.
+    pub fn paused(&mut self, from: Instant, to: Instant) {
+        if self.pauses.len() == PAUSES {
+            self.pauses.pop_front();
+        }
+        self.pauses.push_back((from, to));
+    }
+
+    /// How much of the time since then the server read nothing.
+    fn unread(&self, since: Instant) -> Duration {
+        let part = |(from, to): &(Instant, Instant)| to.saturating_duration_since(since.max(*from));
+        self.pauses.iter().map(part).sum()
     }
 
     /// Whether pictures may be skipped for this viewer.
@@ -283,12 +302,13 @@ impl Flow {
             self.complete = Duration::ZERO;
             return;
         }
-        let late = self
-            .sent
-            .front()
-            .map_or(Duration::ZERO, |p| now.saturating_duration_since(p.at));
+        let (late, unread) = self.sent.front().map_or_else(Default::default, |p| {
+            (now.saturating_duration_since(p.at), self.unread(p.at))
+        });
+        // It may be less late than this, but not more. A network that is really slow shows in the next report.
+        let late = late.saturating_sub(unread);
         let best = self.best.map_or(late, |b| b.min(late));
-        if !self.sent.is_empty() {
+        if !self.sent.is_empty() && unread.is_zero() {
             self.best = Some(best);
         }
         let waits = late > best + LATE + self.complete;
@@ -537,6 +557,32 @@ mod tests {
         t.flow = Flow::new(t.now);
         t.flow.round_trip(620 * MS);
         assert_eq!(t.run(30 * SECOND), 900);
+    }
+
+    /// Many new connections can keep the server busy for so long that reports wait in its socket.
+    #[test]
+    fn a_pause_of_the_server_is_not_a_slow_network() {
+        for (known, way) in [(true, 20), (true, 600), (false, 20)] {
+            let mut t = Test::new(5e6, 1e9);
+            t.network.way = way * MS;
+            t.flow = Flow::new(t.now);
+            t.flow.round_trip((2 * way + 5) * MS);
+            for _ in 0..20 {
+                t.run(SECOND);
+                // One picture goes out, and then nothing is read for a while. A report about all before it comes in meanwhile.
+                let before = t.number.wrapping_sub(1);
+                t.flow.queue(1000, t.now);
+                t.flow.packet(Some(t.number), 1000, t.now);
+                t.number = t.number.wrapping_add(1);
+                let from = t.now;
+                t.now += way * MS + 450 * MS;
+                if known {
+                    t.flow.paused(from, t.now);
+                }
+                t.flow.report(before, 0, t.now);
+            }
+            assert_eq!(t.flow.is_limited(), !known, "{way} ms");
+        }
     }
 
     #[test]

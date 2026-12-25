@@ -265,3 +265,53 @@ async fn the_page_hears_when_a_driver_does_not_answer() {
     server.output.wait("start: the video hardware is there");
     assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
 }
+
+/// Many new connections can hold up the web role. Reports about the network then wait in its own socket, and that must not count as a slow network.
+#[tokio::test]
+async fn pauses_of_the_server_do_not_look_like_a_slow_network() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let server = Server::start();
+    server.screen("busy");
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    let web = Pid::from_raw(server.role("web").unwrap() as i32).unwrap();
+    let pauses = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        for _ in 0..8 {
+            kill_process(web, Signal::STOP).unwrap();
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            kill_process(web, Signal::CONT).unwrap();
+            // Not in step with the reports, which come once per second.
+            tokio::time::sleep(Duration::from_millis(1700)).await;
+        }
+    };
+    let time = Duration::from_secs(20);
+    let ((), p) = tokio::join!(pauses, watch(&mut page, usize::MAX, time));
+    drop(page);
+    let said = server.output.wait("web: a viewer ended;");
+    println!(
+        "{} pictures, longest gap {:?};{said}",
+        p.at.len(),
+        p.gaps().last().unwrap()
+    );
+    assert_eq!(p.breaks, 0);
+    assert!(
+        said.ends_with("pictures skipped for a slow network: 0"),
+        "{said}"
+    );
+}
+
+/// After skipped pictures the next complete one comes as soon as the network has room, and not only when the last one is 2 s old.
+#[tokio::test]
+async fn a_slow_viewer_alone_does_not_wait_for_others() {
+    let server = Server::start();
+    server.screen("busy");
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    let p = watch_slowly(&mut page, usize::MAX, Duration::from_secs(20), 2.0 * SLOW).await;
+    slow_but_live("alone", &p);
+    let longest = *p.gaps().last().unwrap();
+    println!("alone: longest gap {longest:?}");
+    // The complete picture alone takes 0.3 s.
+    assert!(longest < Duration::from_millis(1200), "{longest:?}");
+}

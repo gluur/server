@@ -1,8 +1,11 @@
 //! HTTPS connections, the page and the API.
 
+use std::future::poll_fn;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -22,6 +25,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
+use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
@@ -697,6 +701,7 @@ pub async fn serve(
     router: Router,
 ) -> io::Result<()> {
     let places = Arc::new(Semaphore::new(CONNECTIONS));
+    let turns = Arc::new(Semaphore::new(1));
     loop {
         let place = places
             .clone()
@@ -712,21 +717,51 @@ pub async fn serve(
             }
         };
         let (tls, router) = (TlsAcceptor::from(certificate.config()), router.clone());
+        let turns = turns.clone();
         tokio::spawn(async move {
             let _place = place;
-            connection(socket, remote, tls, router).await;
+            connection(socket, remote, tls, router, &turns).await;
         });
     }
 }
 
-async fn connection(socket: TcpStream, remote: SocketAddr, tls: TlsAcceptor, router: Router) {
+/// Runs work that takes long in between, such as the keys and signatures of a new connection. Only one step of one of them runs at a time, and
+/// everything else goes before it: many new connections at once must not hold up the video. Who only waits for the network does not keep the turn.
+async fn in_turn<T>(turns: &Semaphore, work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    loop {
+        let mut turn = turns.acquire().await.ok();
+        // Lets the runtime look for packets and pictures first.
+        yield_now().await;
+        let step = poll_fn(|cx| {
+            // The second time something happened, so there is a next step.
+            if turn.is_none() {
+                return Poll::Ready(None);
+            }
+            let result = work.as_mut().poll(cx).map(Some);
+            turn = None;
+            result
+        });
+        if let Some(result) = step.await {
+            return result;
+        }
+    }
+}
+
+async fn connection(
+    socket: TcpStream,
+    remote: SocketAddr,
+    tls: TlsAcceptor,
+    router: Router,
+    turns: &Semaphore,
+) {
     let Ok(local) = socket.local_addr() else {
         return;
     };
     let _ = socket.set_nodelay(true);
     // Data for a slow page waits with us, where old pictures can still be thrown away, and not in the kernel.
     let _ = socket2::SockRef::from(&socket).set_tcp_notsent_lowat(UNSENT);
-    let Ok(Ok(stream)) = timeout(HANDSHAKE, tls.accept(socket)).await else {
+    let Ok(Ok(stream)) = timeout(HANDSHAKE, in_turn(turns, tls.accept(socket))).await else {
         return;
     };
     let ends = Ends { remote, local };

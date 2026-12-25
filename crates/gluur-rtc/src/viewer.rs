@@ -177,6 +177,11 @@ impl Viewer {
         }
     }
 
+    /// The server had other work and read no packets in this time.
+    pub fn paused(&mut self, from: Instant, to: Instant) {
+        self.flow.paused(from, to);
+    }
+
     /// When [`Viewer::wake`] must be called at the latest.
     pub fn next_wake(&self) -> Instant {
         self.next.min(self.next_group.unwrap_or(self.next))
