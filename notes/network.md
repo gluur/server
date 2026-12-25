@@ -25,11 +25,20 @@ Changing the network is off without `--network on`, so that Gluur never fights w
 
 The first connection with hardware behind it is the cable, the first with a radio is Wi-Fi. What the USB port to the computer makes is left out.
 
-## Open questions about the devices
+## What we know about the devices
 
-1. Which wireless chip do the models have, and which driver, module and firmware? Does it know nl80211?
-2. Does the Ethernet port keep its hardware address over a restart, and where does it come from?
-3. Are there models with more than one Ethernet port?
+None of this is an approved specification (2026-12-25). What the cards have was read from two running test cards. What the image does was read
+from its scripts and not tried on a board.
+
+- **Ethernet:** both cards have one port, `eth0`. No model with two is known, but only these two were looked at. `lo`, `usb0` and `ip6tnl0` are there too and must be ignored:
+  the server takes only connections with hardware behind them, and not those of the USB port to the computer. That was not tried with a real `usb0`.
+- **Hardware address:** the one of the driver is random at each start. The image sets a fixed one, from the serial number of the chip or from the file `eth.mac` on the boot
+  partition. The server does not set it, so the image must do that before it starts the server.
+- **Wi-Fi:** two families of chips are possible, both on SDIO: AIC8800 (modules `aic8800_bsp` and `aic8800_fdrv`, firmware folder `aic8800_sdio`) and RTL8733BS (module
+  `8733bs`, firmware built in, needs `cfg80211`). The image loads the driver and has `wpa_supplicant`. The connection should be called `wlan0`, but neither card has one.
+- **No radio is normal,** also when its modules are loaded. The page then shows nothing about Wi-Fi.
+
+Open: whether our use of `wpa_supplicant` works with these two drivers. No hardware for that is there now; it is tried only with the simulated radio of Linux.
 
 ## Not possible yet
 
