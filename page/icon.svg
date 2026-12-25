@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Gluur</title>
+  <rect width="64" height="64" rx="14" fill="#ffcf33"/>
+  <path d="M10 21v13a10 10 0 0 0 20 0V21zM34 21v13a10 10 0 0 0 20 0V21z" fill="#fff"/>
+  <path d="M10 21v13a10 10 0 0 0 20 0V21M34 21v13a10 10 0 0 0 20 0V21" fill="none" stroke="#16181d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="22" cy="27" r="4.8" fill="#16181d"/>
+  <circle cx="46" cy="27" r="4.8" fill="#16181d"/>
+</svg>

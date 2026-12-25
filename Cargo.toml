@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 board-sim = { path = "crates/board-sim" }
 gluur-core = { path = "crates/gluur-core" }
+gluur-web = { path = "crates/gluur-web" }
 gluur-rtc = { path = "crates/gluur-rtc" }
 
 aes = "0.9"
@@ -21,8 +22,8 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "zero
 ctr = "0.10"
 dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
 hmac = "0.13"
-rcgen = { version = "0.14", default-features = false, features = ["ring"] }
-rustix = { version = "1", features = ["event", "fs", "net", "process", "thread"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "system", "thread"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 sha1 = "0.11"
 sha2 = "0.11"

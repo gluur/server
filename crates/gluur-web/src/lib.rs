@@ -1,0 +1,128 @@
+//! The web role: the only part of Gluur that talks to the network.
+//!
+//! It has no rights to any hardware. The video and input roles are reached through sockets that the starting process hands over,
+//! and they check everything this role asks.
+
+mod auth;
+mod cert;
+mod files;
+mod http;
+mod hub;
+mod live;
+
+use std::io;
+use std::net::SocketAddr;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_core::video::Signal;
+use tokio::io::Interest;
+use tokio::net::{TcpListener, UdpSocket, UnixStream};
+use tokio::sync::{mpsc, watch};
+use tokio_rustls::TlsAcceptor;
+
+use auth::{Auth, Cost};
+use hub::{Hub, ToHub};
+
+pub struct Config {
+    /// Where to listen, for HTTPS and with the same port number for WebRTC over UDP.
+    pub listen: SocketAddr,
+    /// A folder that only this role can read.
+    pub state: PathBuf,
+    /// The link to the process that started us.
+    pub control: OwnedFd,
+}
+
+struct App {
+    auth: Auth,
+    hub: mpsc::Sender<ToHub>,
+    signal: watch::Receiver<Signal>,
+    control: Arc<UnixStream>,
+}
+
+impl App {
+    fn hide_code(&self) {
+        let _ = handoff::send_from_web(&*self.control, &FromWeb::HideCode);
+    }
+}
+
+pub(crate) fn log(text: &str) {
+    eprintln!("web: {text}");
+}
+
+/// Runs until the starting process closes its link.
+pub fn run(config: Config) -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        // Only for password checks, and only one of them runs at a time.
+        .max_blocking_threads(2)
+        .build()?
+        .block_on(web(config))
+}
+
+/// Names for the certificate.
+fn names() -> Vec<String> {
+    let mut names = vec!["gluur.local".to_owned()];
+    let host = rustix::system::uname();
+    if let Ok(host) = host.nodename().to_str()
+        && !host.is_empty()
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        names.push(host.to_owned());
+        names.push(format!("{host}.local"));
+    }
+    names
+}
+
+async fn web(config: Config) -> io::Result<()> {
+    let (tls, fingerprint) = cert::load(&config.state, names())?;
+    let auth = Auth::load(&config.state, Cost::default())?;
+    let listener = TcpListener::bind(config.listen).await?;
+    let address = listener.local_addr()?;
+    let udp = UdpSocket::bind(address).await?;
+    let _ = rustix::net::sockopt::set_socket_send_buffer_size(&udp, 1 << 20);
+
+    // It keeps the borders between messages, unlike a real stream, but waiting for it works the same.
+    let control = Arc::new(stream(config.control)?);
+    if let Some(code) = auth.code() {
+        handoff::send_from_web(&*control, &FromWeb::ShowCode(code))?;
+    }
+    log(&format!("listening on https://{address}"));
+    log(&format!("certificate SHA-256 {fingerprint}"));
+
+    let (to_hub, commands) = mpsc::channel(256);
+    let (signal_in, signal) = watch::channel(Signal::None);
+    tokio::spawn(Hub::new(commands, udp, signal_in)?.run());
+    let app = Arc::new(App { auth, hub: to_hub.clone(), signal, control: control.clone() });
+    let router = http::router(app);
+    tokio::select! {
+        r = http::serve(listener, TlsAcceptor::from(tls), router) => r,
+        r = links(control, to_hub) => r,
+    }
+}
+
+fn stream(fd: OwnedFd) -> io::Result<UnixStream> {
+    let s = StdUnixStream::from(fd);
+    s.set_nonblocking(true)?;
+    UnixStream::from_std(s)
+}
+
+/// Takes the connections to the other roles.
+async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>) -> io::Result<()> {
+    loop {
+        control.readable().await?;
+        let message = match control.try_io(Interest::READABLE, || handoff::receive_in_role(&*control)) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            m => m?,
+        };
+        let command = match message {
+            None => return Ok(()),
+            Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
+            Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
+        };
+        hub.send(command).await.map_err(io::Error::other)?;
+    }
+}

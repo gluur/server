@@ -1,0 +1,225 @@
+// @ts-check
+// The live connection: a WebSocket for control, and WebRTC for the screen. Where WebRTC is blocked, the screen comes through the
+// WebSocket too.
+
+/** Give WebRTC this long to show a picture. */
+const PATIENCE = 6000;
+
+/** @typedef {"connecting" | "live" | "no-signal" | "lost" | "full" | "login" | "unsupported"} State */
+
+export class Live {
+  /**
+   * @param {HTMLVideoElement} video
+   * @param {HTMLCanvasElement} canvas
+   * @param {(state: State) => void} onstate
+   */
+  constructor(video, canvas, onstate) {
+    this.video = video;
+    this.canvas = canvas;
+    this.onstate = onstate;
+    /** @type {State} */
+    this.state = "connecting";
+    this.signal = { width: 0, height: 0, fps: 0 };
+    /** @type {"" | "webrtc" | "direct"} */
+    this.way = "";
+    this.tries = 0;
+    /** @type {WebSocket | undefined} */
+    this.socket = undefined;
+    /** @type {RTCPeerConnection | undefined} */
+    this.peer = undefined;
+    /** @type {VideoDecoder | undefined} */
+    this.decoder = undefined;
+    this.timer = 0;
+    this.shown = false;
+    this.stopped = true;
+    canvas.width = canvas.height = 1;
+  }
+
+  start() {
+    this.stopped = false;
+    this.tries = 0;
+    this.open();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.socket?.close();
+    this.closeVideo();
+  }
+
+  /** @param {Uint8Array} data */
+  send(data) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(data);
+  }
+
+  /** The size of the picture that is shown. */
+  size() {
+    return this.way === "direct"
+      ? { width: this.canvas.width, height: this.canvas.height }
+      : { width: this.video.videoWidth, height: this.video.videoHeight };
+  }
+
+  /** @param {State} state */
+  set(state) {
+    this.state = state;
+    this.onstate(state);
+  }
+
+  open() {
+    clearTimeout(this.timer);
+    this.set("connecting");
+    const socket = new WebSocket(`wss://${location.host}/api/live`);
+    socket.binaryType = "arraybuffer";
+    this.socket = socket;
+    socket.onopen = () => this.startVideo();
+    socket.onmessage = (e) => {
+      if (socket !== this.socket) return;
+      if (typeof e.data === "string") this.message(JSON.parse(e.data));
+      else this.picture(new DataView(e.data));
+    };
+    socket.onclose = (e) => {
+      if (socket !== this.socket || this.stopped) return;
+      this.closeVideo();
+      if (e.code === 4001) return this.set("login");
+      if (e.code === 4002) return this.set("full");
+      this.tries++;
+      this.set("lost");
+      this.timer = setTimeout(() => this.open(), Math.min(8000, 500 * 2 ** this.tries));
+    };
+  }
+
+  /** @param {any} m */
+  message(m) {
+    if (m.type === "signal") {
+      this.signal = m;
+      this.show();
+    } else if (m.type === "answer") {
+      this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect());
+    } else if (m.type === "refused") {
+      this.useDirect();
+    }
+  }
+
+  show() {
+    if (!this.signal.width) this.set("no-signal");
+    else if (this.shown) this.set("live");
+    else this.set("connecting");
+  }
+
+  /** The first picture is on the screen. */
+  firstPicture() {
+    if (this.shown) return;
+    this.shown = true;
+    this.tries = 0;
+    clearTimeout(this.timer);
+    this.show();
+  }
+
+  closeVideo() {
+    clearTimeout(this.timer);
+    this.shown = false;
+    this.way = "";
+    this.peer?.close();
+    this.peer = undefined;
+    this.video.srcObject = null;
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    this.decoder = undefined;
+    this.video.hidden = true;
+    this.canvas.hidden = true;
+  }
+
+  async startVideo() {
+    this.closeVideo();
+    if (!window.RTCPeerConnection) return this.useDirect();
+    const peer = new RTCPeerConnection();
+    this.peer = peer;
+    this.way = "webrtc";
+    this.video.hidden = false;
+    peer.ontrack = (e) => {
+      // Show each picture at once instead of keeping some in reserve.
+      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
+      this.video.srcObject = new MediaStream([e.track]);
+      this.video.play().catch(() => {});
+    };
+    this.video.onresize = () => { if (peer === this.peer && this.video.videoWidth) this.firstPicture(); };
+    peer.onconnectionstatechange = () => {
+      if (peer !== this.peer) return;
+      if (peer.connectionState === "failed") this.useDirect();
+    };
+    this.wait(() => this.useDirect());
+    try {
+      peer.addTransceiver("video", { direction: "recvonly" });
+      await peer.setLocalDescription();
+      if (peer !== this.peer) return;
+      this.socket?.send(JSON.stringify({ type: "offer", sdp: peer.localDescription?.sdp }));
+    } catch {
+      if (peer === this.peer) this.useDirect();
+    }
+  }
+
+  /** Runs `then` if no picture comes in time. Without a signal there is nothing to wait for. @param {() => void} then */
+  wait(then) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (this.shown || this.stopped) return;
+      if (this.signal.width) then();
+      else this.wait(then);
+    }, PATIENCE);
+  }
+
+  useDirect() {
+    this.closeVideo();
+    if (!("VideoDecoder" in window)) return this.set("unsupported");
+    this.way = "direct";
+    this.canvas.hidden = false;
+    this.show();
+    this.socket?.send(JSON.stringify({ type: "direct" }));
+  }
+
+  /** Starts again after an error, with a new complete picture. */
+  resetDirect() {
+    if (this.way !== "direct") return;
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    this.decoder = undefined;
+    this.socket?.send(JSON.stringify({ type: "direct" }));
+  }
+
+  /** A picture from the WebSocket: a mark for complete pictures, the time, and H.264. @param {DataView} m */
+  picture(m) {
+    if (this.way !== "direct") return;
+    const complete = m.getUint8(0) === 1;
+    const data = new Uint8Array(m.buffer, 9);
+    if (complete && !this.decoder) this.decoder = this.newDecoder(data);
+    const d = this.decoder;
+    if (!d || d.state !== "configured") return;
+    if (d.decodeQueueSize > 30) return this.resetDirect();
+    d.decode(new EncodedVideoChunk({
+      type: complete ? "key" : "delta",
+      timestamp: Number(m.getBigUint64(1, true)),
+      data,
+    }));
+  }
+
+  /** @param {Uint8Array} data a complete picture; its first part names the profile */
+  newDecoder(data) {
+    const context = this.canvas.getContext("2d", { alpha: false, desynchronized: true });
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        if (decoder === this.decoder && context) {
+          if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
+            this.canvas.width = frame.displayWidth;
+            this.canvas.height = frame.displayHeight;
+          }
+          context.drawImage(frame, 0, 0);
+          this.firstPicture();
+        }
+        frame.close();
+      },
+      error: () => { if (decoder === this.decoder) setTimeout(() => this.resetDirect(), 500); },
+    });
+    const profile = [...data.subarray(5, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    decoder.configure({ codec: `avc1.${profile}`, optimizeForLatency: true });
+    return decoder;
+  }
+}

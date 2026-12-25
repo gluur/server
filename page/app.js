@@ -1,0 +1,256 @@
+// @ts-check
+// The screens of the page.
+
+import { call, duration, problem } from "./api.js";
+import { InputSender } from "./input.js";
+import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
+import { Live } from "./live.js";
+
+/**
+ * @template {HTMLElement} T
+ * @param {string} id
+ * @param {new () => T} type
+ * @returns {T}
+ */
+function get(id, type) {
+  const e = document.getElementById(id);
+  if (!(e instanceof type)) throw new Error(`no ${id}`);
+  return e;
+}
+
+const door = get("door", HTMLElement);
+const setup = get("setup", HTMLFormElement);
+const login = get("login", HTMLFormElement);
+const offline = get("offline", HTMLElement);
+const livePage = get("live", HTMLElement);
+const stage = get("stage", HTMLElement);
+const statusLine = get("status", HTMLElement);
+const notice = get("notice", HTMLElement);
+const noticeText = get("notice-text", HTMLElement);
+const noticeButton = get("notice-button", HTMLButtonElement);
+const typing = get("typing", HTMLTextAreaElement);
+const keysPanel = get("keys", HTMLElement);
+const settings = get("settings", HTMLDialogElement);
+
+/** @param {string} id */
+const value = (id) => get(id, HTMLInputElement).value;
+
+// ---- Screens ----
+
+/** @param {HTMLElement} screen */
+function show(screen) {
+  for (const e of [setup, login, offline]) e.hidden = e !== screen;
+  door.hidden = screen === livePage;
+  livePage.hidden = screen !== livePage;
+  if (screen !== livePage) {
+    live.stop();
+    if (settings.open) settings.close();
+    keysPanel.hidePopover();
+    /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button"))?.focus();
+  }
+}
+
+async function start() {
+  const r = await call("GET", "/api/state");
+  if (!r.ok) return show(offline);
+  if (r.data.setup) return show(setup);
+  if (!r.data.signedIn) return show(login);
+  openLive();
+}
+
+/**
+ * Handles a form: blocks it while it is sent, and shows what went wrong.
+ * @param {HTMLFormElement} form
+ * @param {() => string | Promise<string>} send returns the text of a problem, or nothing
+ */
+function onSubmit(form, send) {
+  const text = /** @type {HTMLElement} */ (form.querySelector(".problem"));
+  const button = /** @type {HTMLButtonElement} */ (form.querySelector("button.main"));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    button.disabled = true;
+    text.textContent = "";
+    text.textContent = await send();
+    button.disabled = false;
+    if (!text.textContent) form.reset();
+  });
+}
+
+onSubmit(setup, async () => {
+  if (value("setup-password") !== value("setup-again")) return "The passwords are not the same.";
+  const r = await call("POST", "/api/setup", { code: value("setup-code"), password: value("setup-password") });
+  if (!r.ok) return problem(r, "That code is not right.");
+  openLive();
+  return "";
+});
+
+onSubmit(login, async () => {
+  const r = await call("POST", "/api/login", { password: value("login-password") });
+  if (!r.ok) return problem(r, "That password is not right.");
+  openLive();
+  return "";
+});
+
+get("retry", HTMLButtonElement).addEventListener("click", start);
+
+// ---- The screen of the computer ----
+
+const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState);
+const input = new InputSender(stage, (data) => live.send(data), () => live.size(), () => get("keys-open", HTMLElement).focus());
+
+function openLive() {
+  show(livePage);
+  live.start();
+  if (matchMedia("(pointer: fine)").matches) stage.focus();
+}
+
+/** @param {import("./live.js").State} state */
+function showState(state) {
+  const { width, height, fps } = live.signal;
+  /** @type {Record<typeof state, string>} */
+  const texts = {
+    connecting: "Connecting\u2026",
+    live: "",
+    "no-signal": "No signal. The computer is off or not connected.",
+    lost: "Connection lost. Trying again\u2026",
+    full: "Too many pages are open. Close one and try again.",
+    login: "",
+    unsupported: "This network blocks live video, and this browser cannot show it another way. Try Chrome, Edge or Safari.",
+  };
+  if (state === "login") {
+    show(login);
+    return;
+  }
+  notice.hidden = state === "live";
+  noticeText.textContent = texts[state];
+  noticeButton.hidden = state !== "full" && state !== "unsupported";
+  const how = live.way === "direct" ? ", without WebRTC" : "";
+  statusLine.textContent = state === "live" ? `${width} \u00d7 ${height}, ${fps} pictures per second${how}` : "";
+}
+
+noticeButton.addEventListener("click", () => live.start());
+
+get("fullscreen", HTMLButtonElement).addEventListener("click", async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await livePage.requestFullscreen().catch(() => {});
+  // Where the browser allows it, Esc, Alt+Tab and the Windows key go to the computer too.
+  const keyboard = /** @type {any} */ (navigator).keyboard;
+  keyboard?.lock?.().catch(() => {});
+  stage.focus();
+});
+document.addEventListener("fullscreenchange", () => {
+  get("fullscreen", HTMLButtonElement).textContent = document.fullscreenElement ? "Leave full screen" : "Full screen";
+});
+
+// The keyboard of a phone writes into a hidden field.
+get("keyboard", HTMLButtonElement).addEventListener("click", () => typing.focus());
+typing.addEventListener("beforeinput", (e) => {
+  if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") input.press(0, KEYS.Enter);
+  else if (e.inputType.startsWith("deleteContentBackward")) input.press(0, KEYS.Backspace);
+  else if (e.inputType === "insertText" && e.data) input.type(e.data);
+  else return;
+  e.preventDefault();
+});
+typing.addEventListener("input", (e) => {
+  // Text from suggestions arrives only after it was written.
+  if (e instanceof InputEvent && !e.isComposing && typing.value.trim()) input.type(typing.value.slice(1));
+  resetTyping();
+});
+typing.addEventListener("compositionend", () => setTimeout(() => {
+  if (typing.value.length > 1) input.type(typing.value.slice(1));
+  resetTyping();
+}));
+/** Something must be in the field, or a phone does not report the delete key. */
+function resetTyping() {
+  if (document.activeElement === typing && typing.value === " ") return;
+  typing.value = " ";
+}
+typing.addEventListener("focus", resetTyping);
+
+// ---- Special keys ----
+
+for (const [name, modifiers, key] of COMBINATIONS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = name;
+  b.addEventListener("click", () => input.press(modifiers, key));
+  get("combos", HTMLElement).append(b);
+}
+/** @type {[HTMLButtonElement, number][]} */
+const holdButtons = HOLDS.map(([name, bit]) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = name;
+  b.addEventListener("click", () => input.onhold(input.hold ^= bit));
+  get("holds", HTMLElement).append(b);
+  return [b, bit];
+});
+input.onhold = (hold) => {
+  for (const [b, bit] of holdButtons) b.setAttribute("aria-pressed", String((hold & bit) !== 0));
+};
+input.onhold(0);
+
+// ---- Settings ----
+
+get("settings-open", HTMLButtonElement).addEventListener("click", () => {
+  settings.showModal();
+  listSessions();
+});
+
+/** A short name for a browser, from what it says about itself. @param {string} agent */
+function browserName(agent) {
+  /** @param {[RegExp, string][]} list */
+  const first = (list) => list.find(([r]) => r.test(agent))?.[1];
+  const browser = first([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]);
+  const system = first([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS/, "Mac"], [/Linux/, "Linux"]]);
+  return [browser || "Unknown browser", system].filter(Boolean).join(" on ");
+}
+
+async function listSessions() {
+  const text = get("sessions-problem", HTMLElement);
+  const r = await call("GET", "/api/sessions");
+  if (r.error === "login") return show(login);
+  text.textContent = r.ok ? "" : problem(r, "");
+  if (!r.ok) return;
+  const items = r.data.map((/** @type {any} */ s) => {
+    const li = document.createElement("li");
+    const about = document.createElement("div");
+    const more = document.createElement("span");
+    const seen = s.current ? "this browser" : `last used ${duration(s.seen)} ago`;
+    more.textContent = `${s.address}, ${seen}, logged in ${duration(s.created)} ago`;
+    about.append(browserName(s.browser), more);
+    li.append(about);
+    if (!s.current) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Log out";
+      b.setAttribute("aria-label", `Log out ${browserName(s.browser)} at ${s.address}`);
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        await call("DELETE", `/api/sessions/${s.id}`);
+        listSessions();
+      });
+      li.append(b);
+    }
+    return li;
+  });
+  get("sessions", HTMLElement).replaceChildren(...items);
+}
+
+onSubmit(get("password", HTMLFormElement), async () => {
+  if (value("password-new") !== value("password-again")) return "The new passwords are not the same.";
+  const r = await call("POST", "/api/password", { old: value("password-old"), new: value("password-new") });
+  if (r.error === "login") show(login);
+  if (!r.ok) return problem(r, "The current password is not right.");
+  // The old session ended, also for the open connection.
+  settings.close();
+  openLive();
+  return "";
+});
+
+get("logout", HTMLButtonElement).addEventListener("click", async () => {
+  await call("POST", "/api/logout", {});
+  show(login);
+});
+
+start();

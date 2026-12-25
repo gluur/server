@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#16181d">
+<title>Gluur</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<noscript><p class="plain">Gluur needs JavaScript to show the screen.</p></noscript>
+
+<main id="door" class="door" hidden>
+  <div class="brand"><img src="/icon.svg" alt="" width="56" height="56"><span class="wordmark" role="img" aria-label="Gluur"></span></div>
+
+  <form id="setup" hidden>
+    <h1>Set up this device</h1>
+    <p>Type the code from the small screen of the device, then choose a password.</p>
+    <label for="setup-code">Code</label>
+    <input id="setup-code" class="code" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-2345" required>
+    <label for="setup-password">New password</label>
+    <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="setup-hint" required>
+    <p id="setup-hint" class="hint">At least 10 characters. A few words work well.</p>
+    <label for="setup-again">Password again</label>
+    <input id="setup-again" type="password" autocomplete="new-password" maxlength="200" required>
+    <p class="problem" role="alert"></p>
+    <button class="main">Set up</button>
+  </form>
+
+  <form id="login" hidden>
+    <h1>Log in</h1>
+    <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+    <label for="login-password">Password</label>
+    <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="200" required>
+    <p class="problem" role="alert"></p>
+    <button class="main">Log in</button>
+  </form>
+
+  <div id="offline" hidden>
+    <h1>The device does not answer</h1>
+    <p>Check that it has power and that you are on the same network.</p>
+    <button id="retry" class="main" type="button">Try again</button>
+  </div>
+</main>
+
+<div id="live" class="live" hidden>
+  <header class="bar">
+    <img src="/icon.svg" alt="Gluur" width="28" height="28">
+    <p id="status" class="status" role="status"></p>
+    <div class="tools">
+      <button id="keyboard" type="button" class="touch-only">Keyboard</button>
+      <button id="keys-open" type="button" popovertarget="keys">Keys</button>
+      <button id="fullscreen" type="button">Full screen</button>
+      <button id="settings-open" type="button">Settings</button>
+    </div>
+  </header>
+  <div id="stage" class="stage" tabindex="0" role="application" aria-label="Screen of the computer. Keys go to the computer. Press Ctrl, Alt, Shift and K to return to this page.">
+    <video id="video" muted playsinline autoplay disablepictureinpicture hidden></video>
+    <canvas id="canvas" hidden></canvas>
+    <div id="notice" class="notice"><p id="notice-text"></p><button id="notice-button" type="button" class="main" hidden>Try again</button></div>
+  </div>
+  <textarea id="typing" class="typing" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
+</div>
+
+<div id="keys" class="keys" popover>
+  <h2>Send keys</h2>
+  <div id="combos" class="grid"></div>
+  <h2>Hold for the next key</h2>
+  <div id="holds" class="grid four"></div>
+</div>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <header><h1 id="settings-title">Settings</h1><form method="dialog"><button>Close</button></form></header>
+
+  <section>
+    <h2>Logged-in browsers</h2>
+    <ul id="sessions" class="sessions"></ul>
+    <p id="sessions-problem" class="problem" role="alert"></p>
+  </section>
+
+  <section>
+    <h2>Change password</h2>
+    <p>All other browsers will have to log in again.</p>
+    <form id="password">
+      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <label for="password-old">Current password</label>
+      <input id="password-old" type="password" autocomplete="current-password" maxlength="200" required>
+      <label for="password-new">New password</label>
+      <input id="password-new" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="password-hint" required>
+      <p id="password-hint" class="hint">At least 10 characters.</p>
+      <label for="password-again">New password again</label>
+      <input id="password-again" type="password" autocomplete="new-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Change password</button>
+    </form>
+  </section>
+
+  <section>
+    <button id="logout" type="button">Log out</button>
+  </section>
+</dialog>
+</body>
+</html>

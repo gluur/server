@@ -1,0 +1,178 @@
+//! Each role against a hostile partner on its socket.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use common::{Client, Dir, Output, PROGRAM, eventually, lines};
+use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_core::input::ToInput;
+use gluur_core::link::{Inbox, encode};
+use gluur_core::video::{FromVideo, ToVideo};
+use hyper::StatusCode;
+
+/// One role, started by this test instead of by `gluur run`.
+struct Role {
+    child: Child,
+    control: Option<OwnedFd>,
+    output: Output,
+    dir: Dir,
+}
+
+impl Role {
+    fn start(name: &str) -> Self {
+        let dir = Dir::new();
+        for d in ["web", "sim"] {
+            std::fs::create_dir(dir.0.join(d)).unwrap();
+        }
+        let (control, theirs) = handoff::pair().unwrap();
+        let mut child = Command::new(PROGRAM)
+            .args(["role", name, "--board", "sim", "--listen", "127.0.0.1:0", "--state"])
+            .arg(&dir.0)
+            .stdin(Stdio::from(theirs))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = Output::default();
+        output.follow(child.stderr.take().unwrap());
+        Role { child, control: Some(control), output, dir }
+    }
+
+    /// Gives the role a new link and returns the other end.
+    fn link(&self, message: fn(OwnedFd) -> ToRole) -> UnixStream {
+        let (a, b) = handoff::stream_pair().unwrap();
+        handoff::send_to_role(self.control.as_ref().unwrap(), message(b)).unwrap();
+        let a = UnixStream::from(a);
+        a.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        a
+    }
+
+    fn runs(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+
+    /// The role must end by itself when the starting process is gone.
+    fn ends(mut self) {
+        self.control = None;
+        eventually("the role ends", || (!self.runs()).then_some(()));
+        assert!(self.child.wait().unwrap().success(), "{}", self.output.text());
+    }
+}
+
+impl Drop for Role {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn junk() -> Vec<Vec<u8>> {
+    let mut all = vec![
+        vec![0xff; 100],
+        vec![0; 4],
+        vec![1, 0, 0, 0, 99],
+        vec![8, 0, 0, 0, 1, 0, 0xe0, 0, 0, 0, 0, 0],
+        vec![2, 0, 0, 0, 3, 3],
+    ];
+    let mut x = 7u32;
+    for len in 5..60 {
+        all.push(
+            (0..len)
+                .map(|i| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // A plausible length now and then, so that the contents are looked at too.
+                    if i > 0 && i < 4 { 0 } else { (x >> 24) as u8 }
+                })
+                .collect(),
+        );
+    }
+    all
+}
+
+/// True if the other side closed the link.
+fn is_closed(link: &mut UnixStream) -> bool {
+    let mut buf = [0; 4096];
+    loop {
+        match link.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e) => return e.kind() == std::io::ErrorKind::ConnectionReset,
+        }
+    }
+}
+
+#[test]
+fn the_input_role_passes_on_valid_input_only() {
+    let mut role = Role::start("input");
+    let record = role.dir.0.join("sim/sim-input.log");
+    for bytes in junk() {
+        let mut link = role.link(ToRole::Input);
+        let _ = link.write_all(&bytes);
+        let _ = link.shutdown(std::net::Shutdown::Write);
+        assert!(is_closed(&mut link));
+        assert!(role.runs(), "stopped by {bytes:?}\n{}", role.output.text());
+    }
+    // Only releases, which the role adds itself when a link closes, and no made-up keys.
+    for line in lines(&record) {
+        assert_eq!(line, "release");
+    }
+    let mut link = role.link(ToRole::Input);
+    let mut bytes = Vec::new();
+    encode(&ToInput::Keyboard { modifiers: 0, keys: [4, 0, 0, 0, 0, 0] }, &mut bytes);
+    link.write_all(&bytes).unwrap();
+    eventually("good input still works", || {
+        lines(&record).last().is_some_and(|l| l == "keyboard 00 04").then_some(())
+    });
+    drop(link);
+    eventually("a closed link releases", || {
+        lines(&record).last().is_some_and(|l| l == "release").then_some(())
+    });
+    role.ends();
+}
+
+#[test]
+fn the_video_role_survives_junk() {
+    let mut role = Role::start("video");
+    for bytes in junk() {
+        let mut link = role.link(ToRole::Video);
+        let _ = link.write_all(&bytes);
+        let _ = link.shutdown(std::net::Shutdown::Write);
+        assert!(is_closed(&mut link));
+        assert!(role.runs(), "stopped by {bytes:?}\n{}", role.output.text());
+    }
+    let mut link = role.link(ToRole::Video);
+    let mut bytes = Vec::new();
+    encode(&ToVideo::Start, &mut bytes);
+    link.write_all(&bytes).unwrap();
+    let mut inbox = Inbox::<FromVideo>::default();
+    let mut pictures = 0;
+    while pictures < 5 {
+        assert!(inbox.fill(&mut link).unwrap());
+        while let Some(m) = inbox.next().unwrap() {
+            pictures += u32::from(matches!(m, FromVideo::Picture(_)));
+        }
+    }
+    role.ends();
+}
+
+#[tokio::test]
+async fn the_web_role_survives_a_hostile_video_role() {
+    let mut role = Role::start("web");
+    let control = role.control.as_ref().unwrap();
+    assert!(matches!(handoff::receive_from_web(control).unwrap(), Some(FromWeb::ShowCode(_))));
+    let address = role.output.wait("web: listening on https://").parse().unwrap();
+    for (n, bytes) in junk().into_iter().enumerate() {
+        let mut link = role.link(if n % 2 == 0 { ToRole::Video } else { ToRole::Input });
+        let _ = link.write_all(&bytes);
+        // The web role reads only from the video role.
+        drop(link);
+    }
+    assert!(role.runs(), "{}", role.output.text());
+    let mut client = Client { address, cookie: None };
+    assert_eq!(client.call("GET", "/api/state", None).await.0, StatusCode::OK);
+    role.ends();
+}

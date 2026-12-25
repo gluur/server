@@ -1,0 +1,154 @@
+//! The roles, as seen from their own process. Standard input is the link to the starting process.
+
+use std::io::{self, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use gluur_core::board::{InputSink, VideoSource};
+use gluur_core::handoff::{self, ToRole};
+use gluur_core::input::ToInput;
+use gluur_core::link::{self, Inbox, Message};
+use gluur_core::video::{FromVideo, ToVideo};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use crate::{Options, sandbox};
+
+pub fn run(role: &str, options: &Options) -> io::Result<()> {
+    sandbox::enter()?;
+    let control = io::stdin().as_fd().try_clone_to_owned()?;
+    match role {
+        "web" => gluur_web::run(gluur_web::Config {
+            listen: options.listen,
+            state: options.state.join("web"),
+            control,
+        }),
+        "video" => video(&control, &mut board_sim::video(&options.state.join("sim"))?),
+        "input" => input(&control, &options.state.join("sim")),
+        _ => Err(io::Error::other("unknown role")),
+    }
+}
+
+/// The socket to the web role, with the messages that came in so far.
+struct Link<M> {
+    socket: UnixStream,
+    inbox: Inbox<M>,
+}
+
+/// Waits until something can be read from the link or from the starting process, which may hand over a new link.
+/// `Ok(false)` means that this role must end.
+fn wait<M: Message>(
+    control: &OwnedFd,
+    link: &mut Option<Link<M>>,
+    timeout: Option<Duration>,
+) -> io::Result<bool> {
+    let mut fds = vec![PollFd::new(control, PollFlags::IN)];
+    if let Some(l) = link {
+        fds.push(PollFd::new(&l.socket, PollFlags::IN));
+    }
+    let timeout = timeout.map(|t| Timespec {
+        tv_sec: t.as_secs() as i64,
+        tv_nsec: t.subsec_nanos().into(),
+    });
+    match poll(&mut fds, timeout.as_ref()) {
+        Err(rustix::io::Errno::INTR) => return Ok(true),
+        r => r?,
+    };
+    let ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
+    if ready.get(1) == Some(&true)
+        && let Some(l) = link
+        && !matches!(l.inbox.fill(&mut l.socket), Ok(true))
+    {
+        *link = None;
+    }
+    if ready[0] {
+        match handoff::receive_in_role(control)? {
+            None => return Ok(false),
+            Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
+                *link = Some(Link { socket: fd.into(), inbox: Inbox::default() });
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The next message. A link with a bad message is closed; the starting process does not make a new one, because then the web role
+/// is broken or was taken over, and it can only come back by a restart.
+fn next<M: Message>(link: &mut Option<Link<M>>, role: &str) -> Option<M> {
+    match link.as_mut()?.inbox.next() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{role}: refused a message from the web role: {e}");
+            *link = None;
+            None
+        }
+    }
+}
+
+fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
+    let mut link: Option<Link<ToVideo>> = None;
+    let (mut watched, mut complete) = (false, false);
+    let mut told = None;
+    loop {
+        let had_link = link.is_some();
+        // While somebody watches, the wait is inside `next_picture`.
+        let pause = if watched { Duration::ZERO } else { Duration::from_millis(500) };
+        if !wait(control, &mut link, Some(pause))? {
+            return Ok(());
+        }
+        while let Some(m) = next(&mut link, "video") {
+            match m {
+                ToVideo::Start => (watched, complete) = (true, true),
+                ToVideo::Stop => {
+                    watched = false;
+                    source.pause();
+                }
+                ToVideo::Keyframe => complete = true,
+            }
+        }
+        if link.is_none() || !had_link {
+            told = None;
+            if link.is_none() && watched {
+                watched = false;
+                source.pause();
+            }
+        }
+        let Some(l) = &mut link else { continue };
+        let signal = source.signal();
+        let mut sent = Ok(());
+        if told != Some(signal) {
+            told = Some(signal);
+            sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
+        }
+        if watched
+            && sent.is_ok()
+            && let Some(p) = source.next_picture(complete, Duration::from_millis(100))?
+        {
+            complete = false;
+            sent = link::send(&mut l.socket, &FromVideo::Picture(p));
+        }
+        if sent.is_err() {
+            link = None;
+        }
+    }
+}
+
+fn input(control: &OwnedFd, state: &Path) -> io::Result<()> {
+    let mut sink = board_sim::input(state)?;
+    let mut link: Option<Link<ToInput>> = None;
+    loop {
+        let had_link = link.is_some();
+        if !wait(control, &mut link, None)? {
+            return sink.send(&ToInput::Release);
+        }
+        while let Some(m) = next(&mut link, "input") {
+            sink.send(&m)?;
+        }
+        // Without the web role nobody can let go of a key any more.
+        if had_link && link.is_none() {
+            sink.send(&ToInput::Release)?;
+        }
+        io::stderr().flush()?;
+    }
+}

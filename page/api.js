@@ -1,0 +1,55 @@
+// @ts-check
+// Requests to the device.
+
+/** @typedef {{ ok: boolean, data: any, error: string, seconds: number }} Reply */
+
+/**
+ * @param {string} method
+ * @param {string} path
+ * @param {object} [body]
+ * @returns {Promise<Reply>}
+ */
+export async function call(method, path, body) {
+  try {
+    const r = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, data, error: r.ok ? "" : data.error || "other", seconds: data.seconds || 0 };
+  } catch {
+    return { ok: false, data: {}, error: "offline", seconds: 0 };
+  }
+}
+
+/**
+ * What to tell the person.
+ * @param {Reply} reply
+ * @param {string} wrong the text for a wrong password or code
+ */
+export function problem(reply, wrong) {
+  switch (reply.error) {
+    case "wrong": return wrong;
+    case "wait": return `Too many wrong tries. Try again in ${duration(reply.seconds)}.`;
+    case "busy": return "The device is busy. Try again in a moment.";
+    case "unfit": return "Use at least 10 characters.";
+    case "state": return "This was already done. Reload the page.";
+    case "login": return "You are no longer logged in. Reload the page.";
+    case "storage": return "The device could not save this. Check its storage.";
+    case "offline": return "The device does not answer. Check the network.";
+    default: return "Something went wrong. Reload the page and try again.";
+  }
+}
+
+/** @param {number} seconds */
+export function duration(seconds) {
+  /** @param {number} n @param {string} unit */
+  const say = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (seconds < 60) return say(seconds, "second");
+  if (seconds < 3600) return say(Math.round(seconds / 60), "minute");
+  if (seconds < 86400) return say(Math.round(seconds / 3600), "hour");
+  return say(Math.round(seconds / 86400), "day");
+}

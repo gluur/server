@@ -1,0 +1,239 @@
+// @ts-check
+// Keyboard, mouse and touch, sent as the state of a USB keyboard and an absolute mouse.
+
+import { KEYS, MODIFIERS, letter } from "./keys.js";
+
+const MAX = 32767;
+/** Repeat held keys this often. When it stops, the device lets go of them after 3 seconds. */
+const REPEAT = 1000;
+const LONG_PRESS = 500;
+const TAP_MOVES = 10;
+
+export class InputSender {
+  /**
+   * @param {HTMLElement} stage
+   * @param {(data: Uint8Array) => void} send
+   * @param {() => { width: number, height: number }} size the size of the picture
+   * @param {() => void} leave called when the person wants the keyboard back
+   */
+  constructor(stage, send, size, leave) {
+    this.stage = stage;
+    this.send = send;
+    this.size = size;
+    this.leave = leave;
+    this.modifiers = 0;
+    /** Modifiers for the next key only, from the panel. */
+    this.hold = 0;
+    /** @type {(hold: number) => void} */
+    this.onhold = () => {};
+    /** @type {string[]} */
+    this.down = [];
+    this.buttons = 0;
+    this.x = MAX >> 1;
+    this.y = MAX >> 1;
+    this.wheel = 0;
+    this.pending = false;
+    /** @type {Map<number, { x: number, y: number, startX: number, startY: number }>} */
+    this.touches = new Map();
+    this.tap = false;
+    this.longPress = 0;
+
+    stage.addEventListener("keydown", (e) => this.key(e, true));
+    stage.addEventListener("keyup", (e) => this.key(e, false));
+    stage.addEventListener("blur", () => this.release());
+    window.addEventListener("blur", () => this.release());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.release(); });
+    stage.addEventListener("contextmenu", (e) => e.preventDefault());
+    stage.addEventListener("wheel", (e) => this.scroll(e), { passive: false });
+    for (const name of /** @type {const} */ (["pointerdown", "pointermove", "pointerup", "pointercancel"])) {
+      stage.addEventListener(name, (e) => {
+        if (e.target instanceof HTMLButtonElement) return;
+        if (e.pointerType === "touch") this.touch(e);
+        else this.mouse(e);
+      });
+    }
+    setInterval(() => {
+      if (this.down.length || this.modifiers) this.report();
+      else if (this.buttons) this.move();
+    }, REPEAT);
+  }
+
+  release() {
+    if (this.down.length || this.modifiers || this.buttons) this.send(Uint8Array.of(3));
+    this.down = [];
+    this.modifiers = 0;
+    this.buttons = 0;
+  }
+
+  /** Sends the keys that are down now. */
+  report() {
+    const keys = this.down.map((code) => KEYS[code]).slice(0, 6);
+    this.keyboard(this.modifiers | (keys.length ? this.hold : 0), keys);
+  }
+
+  /** @param {number} modifiers @param {number[]} keys */
+  keyboard(modifiers, keys) {
+    const data = new Uint8Array(8);
+    data[0] = 1;
+    data[1] = modifiers;
+    data.set(keys, 2);
+    this.send(data);
+  }
+
+  /** Presses and releases a key. @param {number} modifiers @param {number} key 0 for the modifiers alone */
+  press(modifiers, key) {
+    this.keyboard(modifiers | this.hold, key ? [key] : []);
+    this.keyboard(0, []);
+    this.useHold();
+  }
+
+  useHold() {
+    if (this.hold) this.onhold(this.hold = 0);
+  }
+
+  /** @param {string} text */
+  type(text) {
+    for (const c of text) {
+      const k = letter(c);
+      if (k) this.press(k[0], k[1]);
+    }
+  }
+
+  /** @param {KeyboardEvent} e @param {boolean} down */
+  key(e, down) {
+    if (e.isComposing) return;
+    e.preventDefault();
+    if (down && e.code === "KeyK" && e.ctrlKey && e.altKey && e.shiftKey) {
+      this.release();
+      this.leave();
+      return;
+    }
+    // The attached computer repeats keys by itself.
+    if (e.repeat) return;
+    const bit = MODIFIERS[e.code];
+    if (bit) {
+      this.modifiers = down ? this.modifiers | bit : this.modifiers & ~bit;
+      // Windows reports AltGr as Ctrl and Alt together.
+      if (down && e.code === "AltRight" && e.getModifierState("AltGraph")) this.modifiers &= ~MODIFIERS.ControlLeft;
+      // macOS does not tell when keys are let go while Cmd is down.
+      if (!down && e.code.startsWith("Meta")) this.down = [];
+    } else if (e.code in KEYS) {
+      const others = this.down.filter((c) => c !== e.code);
+      this.down = down ? [...others, e.code] : others;
+      // macOS reports Caps Lock as "down" when it goes on and as "up" when it goes off.
+      if (e.code === "CapsLock" && /Mac/.test(navigator.platform)) {
+        this.down = others;
+        this.press(0, KEYS.CapsLock);
+        return;
+      }
+    } else {
+      return;
+    }
+    this.report();
+    if (!down && !bit) this.useHold();
+  }
+
+  /** From a place in the window to a place on the screen. @param {{ clientX: number, clientY: number }} e */
+  aim(e) {
+    const box = this.stage.getBoundingClientRect();
+    const { width, height } = this.size();
+    if (!width || !height) return false;
+    const scale = Math.min(box.width / width, box.height / height);
+    const place = (/** @type {number} */ at, /** @type {number} */ start, /** @type {number} */ room, /** @type {number} */ size) => {
+      const part = (at - start - (room - size * scale) / 2) / (size * scale);
+      return Math.round(Math.min(1, Math.max(0, part)) * MAX);
+    };
+    this.x = place(e.clientX, box.left, box.width, width);
+    this.y = place(e.clientY, box.top, box.height, height);
+    return true;
+  }
+
+  move(wheel = 0) {
+    this.pending = false;
+    const data = new DataView(new ArrayBuffer(7));
+    data.setUint8(0, 2);
+    data.setUint8(1, this.buttons);
+    data.setUint16(2, this.x, true);
+    data.setUint16(4, this.y, true);
+    data.setInt8(6, wheel);
+    this.send(new Uint8Array(data.buffer));
+  }
+
+  /** Sends the position at most once per picture of this browser. */
+  soon() {
+    if (this.pending) return;
+    this.pending = true;
+    requestAnimationFrame(() => { if (this.pending) this.move(); });
+  }
+
+  /** @param {PointerEvent} e */
+  mouse(e) {
+    if (e.type === "pointerdown") {
+      e.preventDefault();
+      this.stage.focus();
+      try { this.stage.setPointerCapture(e.pointerId); } catch { /* it is gone already */ }
+    }
+    if (!this.aim(e)) return;
+    // The browser and USB number the buttons in the same way: left, right, middle, back, forward.
+    const buttons = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
+    if (buttons === this.buttons) return this.soon();
+    this.buttons = buttons;
+    this.move();
+  }
+
+  /** @param {WheelEvent} e */
+  scroll(e) {
+    e.preventDefault();
+    this.turn(e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY / 100 : e.deltaY / 3);
+  }
+
+  /** Whole wheel steps are sent, the rest is kept. Down is positive here and negative for USB. @param {number} steps */
+  turn(steps) {
+    this.wheel += steps;
+    const whole = Math.max(-127, Math.min(127, Math.trunc(this.wheel)));
+    if (!whole) return;
+    this.wheel -= whole;
+    this.move(-whole);
+  }
+
+  /** @param {number} button */
+  click(button) {
+    this.buttons = button;
+    this.move();
+    this.buttons = 0;
+    this.move();
+  }
+
+  /** One finger moves the pointer, a tap clicks, a long press is the right button, two fingers scroll. @param {PointerEvent} e */
+  touch(e) {
+    e.preventDefault();
+    const t = this.touches.get(e.pointerId);
+    if (e.type === "pointerdown") {
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY });
+      this.tap = this.touches.size === 1;
+      clearTimeout(this.longPress);
+      if (!this.aim(e) || !this.tap) return;
+      this.longPress = setTimeout(() => {
+        if (!this.tap) return;
+        this.tap = false;
+        navigator.vibrate?.(20);
+        this.click(2);
+      }, LONG_PRESS);
+      return;
+    }
+    if (!t) return;
+    if (e.type === "pointermove") {
+      const step = (t.y - e.clientY) / this.touches.size;
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (Math.hypot(t.x - t.startX, t.y - t.startY) > TAP_MOVES) this.tap = false;
+      if (this.touches.size === 2) this.turn(step / 20);
+      else if (!this.tap && this.aim(e)) this.soon();
+      return;
+    }
+    clearTimeout(this.longPress);
+    this.touches.delete(e.pointerId);
+    if (e.type === "pointerup" && this.tap && this.aim(e)) this.click(1);
+    this.tap = false;
+  }
+}
