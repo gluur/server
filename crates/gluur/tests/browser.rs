@@ -107,6 +107,7 @@ impl Tab {
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
+        let params_text = params.to_string();
         let mut m = json!({ "id": self.id, "method": method, "params": params });
         if !self.session.is_empty() {
             m["sessionId"] = json!(self.session);
@@ -117,7 +118,9 @@ impl Tab {
             .unwrap();
         loop {
             let m = tokio::time::timeout(Duration::from_secs(20), self.socket.next()).await;
-            let Message::Text(m) = m.expect("the browser answers").unwrap().unwrap() else {
+            let m = m
+                .unwrap_or_else(|_| panic!("the browser does not answer {method} {}", params_text));
+            let Message::Text(m) = m.unwrap().unwrap() else {
                 continue;
             };
             let m: Value = serde_json::from_str(&m).unwrap();
@@ -543,11 +546,14 @@ async fn a_captured_mouse_tells_how_far_it_moved() {
     t.click("#capture").await;
     t.until("document.pointerLockElement === document.querySelector('#stage')")
         .await;
-    for (x, buttons) in [(600, 0), (640, 0), (640, 1), (640, 0)] {
-        t.mouse("mouseMoved", &json!([x, 400]), buttons).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    // This browser without a screen reports one large movement, to the place of the press. It does not fit into one step of the mouse.
+    // The browser reports the mouse again and again although it lies still. The attached computer must not hear of that.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = server.record();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(server.record(), before, "nobody moved the mouse");
+    // Those many reports of this browser also hold up a simulated mouse, for up to 20 s on a busy machine. So the page gets the movement directly.
+    // It does not fit into one step of the mouse.
+    t.js("{ const e = { movementX: 640, movementY: 400, buttons: 1, pointerType: 'mouse', bubbles: true }; document.querySelector('#stage').dispatchEvent(new PointerEvent('pointermove', e)); }").await;
     let steps = [
         (127, 127),
         (127, 127),

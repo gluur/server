@@ -31,6 +31,8 @@ export class InputSender {
     this.buttons = 0;
     this.x = MAX >> 1;
     this.y = MAX >> 1;
+    /** The place that was sent last. */
+    this.sent = "";
     this.wheel = 0;
     /** Movement of a captured mouse that was not sent yet. */
     this.dx = 0;
@@ -81,6 +83,7 @@ export class InputSender {
     this.down = [];
     this.modifiers = 0;
     this.buttons = 0;
+    this.sent = "";
   }
 
   /** Sends the keys that are down now. */
@@ -169,6 +172,7 @@ export class InputSender {
   move(wheel = 0) {
     this.pending = false;
     if (this.captured) return this.step(wheel);
+    this.sent = `${this.x} ${this.y}`;
     const data = new DataView(new ArrayBuffer(7));
     data.setUint8(0, 2);
     data.setUint8(1, this.buttons);
@@ -189,9 +193,17 @@ export class InputSender {
     } while (Math.abs(this.dx) >= 1 || Math.abs(this.dy) >= 1);
   }
 
-  /** Sends the position at most once per picture of this browser. */
+  /** Whether the mouse is at another place than the attached computer knows. */
+  moved() {
+    return this.captured ? Math.abs(this.dx) >= 1 || Math.abs(this.dy) >= 1 : this.sent !== `${this.x} ${this.y}`;
+  }
+
+  /**
+   * Sends the position at most once per picture of this browser. Browsers also report a mouse that lies still, when something under it changes. The
+   * attached computer must not hear of that: it would never go to sleep.
+   */
   soon() {
-    if (this.pending) return;
+    if (this.pending || !this.moved()) return;
     this.pending = true;
     requestAnimationFrame(() => { if (this.pending) this.move(); });
   }
