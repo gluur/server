@@ -57,6 +57,11 @@ export function problem(reply, wrong) {
     case "busy": return "The device is busy. Try again in a moment.";
     case "unfit": return "Use at least 10 characters.";
     case "state": return "This was already done. Reload the page.";
+    case "rights": return "You are not allowed to do this.";
+    case "last": return "There must be another administrator first. Otherwise nobody could manage this device.";
+    case "user-name": return "This name cannot be used. Use at most 32 letters, digits, spaces and . _ - @.";
+    case "taken": return "There already is a user with this name.";
+    case "users": return "There are too many users. Delete one first.";
     case "login": return "You are no longer logged in. Reload the page.";
     case "storage": return "The device could not save this. Check its storage.";
     case "name": return "This name cannot be used. Use letters without accents, digits, spaces and . _ - + ( ), and .iso or .img at the end.";

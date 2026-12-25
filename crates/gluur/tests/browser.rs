@@ -398,7 +398,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.picture("login-dark").await;
     t.write("#login-password", PASSWORD).await;
     t.click("#login button").await;
-    t.sees("That password is not right.").await;
+    t.sees("The name or the password is not right.").await;
     t.js("document.querySelector('#login-password').value = ''")
         .await;
     t.write("#login-password", "another password").await;
@@ -423,6 +423,108 @@ async fn without_webrtc_the_picture_still_comes() {
     t.click("#stage").await;
     t.picture("live-direct").await;
     t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_manages_users() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup(&server).await;
+    t.click("#settings-open").await;
+    t.sees("You are admin.").await;
+    t.sees("You. Administrator").await;
+    t.click("#user-add").await;
+    t.write("#user-name", "Anna").await;
+    t.click("#set-operator").await;
+    t.write("#user-secret", "password of Anna").await;
+    t.write("#user-password", "not my password").await;
+    t.dark(false).await;
+    t.picture("user-add").await;
+    t.click("#user button.main").await;
+    t.sees("Your password is not right.").await;
+    t.js("document.querySelector('#user-password').value = ''")
+        .await;
+    t.write("#user-password", PASSWORD).await;
+    t.click("#user button.main").await;
+    t.until("document.querySelector('[aria-label=\"Change Anna\"]') !== null")
+        .await;
+    assert_eq!(
+        t.js("document.querySelector('#user-part').hidden").await,
+        true
+    );
+    t.picture("users").await;
+
+    // Anna in another browser. She takes control, and sees only what she may do.
+    let mut anna = Tab::open(&server, &[]).await;
+    anna.sees("Log in").await;
+    anna.write("#login-name", "anna").await;
+    anna.write("#login-password", "password of Anna").await;
+    anna.click("#login button").await;
+    anna.sees("1280 \u{d7} 720").await;
+    anna.click("#take-control").await;
+    anna.until("!document.querySelector('#keys-open').disabled")
+        .await;
+    anna.click("#settings-open").await;
+    anna.sees("You are Anna.").await;
+    let shown = "[...document.querySelectorAll('#settings h2')].filter(e => e.checkVisibility()).map(e => e.textContent)";
+    assert_eq!(
+        anna.js(shown).await,
+        json!(["Your logins", "Password", "Passkeys"])
+    );
+    anna.click("#settings header button").await;
+    anna.click("#drive-open").await;
+    anna.sees("The drive is empty.").await;
+    assert_eq!(
+        anna.js("document.querySelector('#image-choose').checkVisibility()")
+            .await,
+        false
+    );
+    anna.js("document.querySelector('#drive').hidePopover()")
+        .await;
+
+    // Now she only watches, at once and without a new login.
+    t.click("[aria-label=\"Change Anna\"]").await;
+    t.click("#set-custom").await;
+    t.until("document.querySelector('#right-power').checked")
+        .await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-user-change").await;
+    t.size(1280, 800, false).await;
+    t.click("#right-watch").await;
+    t.until("!document.querySelector('#right-power').checked")
+        .await;
+    t.click("#right-watch").await;
+    t.write("#user-password", PASSWORD).await;
+    t.click("#user button.main").await;
+    anna.until("!document.querySelector('#keys-open').checkVisibility()")
+        .await;
+    anna.sees("1280 \u{d7} 720").await;
+    anna.until("!document.querySelector('#watching').checkVisibility()")
+        .await;
+    anna.picture("viewer").await;
+
+    // The last administrator cannot give that up.
+    t.sees("Viewer").await;
+    t.click("[aria-label=\"Change admin\"]").await;
+    t.click("#set-viewer").await;
+    t.write("#user-password", PASSWORD).await;
+    t.click("#user button.main").await;
+    t.sees("There must be another administrator first.").await;
+    t.click("#user-cancel").await;
+
+    t.click("[aria-label=\"Change Anna\"]").await;
+    t.write("#user-password", PASSWORD).await;
+    t.click("#user-delete").await;
+    t.sees("Really delete this user").await;
+    t.click("#user-delete").await;
+    t.until("document.querySelector('[aria-label=\"Change Anna\"]') === null")
+        .await;
+    anna.until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.no_errors(&["403 (Forbidden)", "409 (Conflict)"]);
+    anna.no_errors(&[]);
 }
 
 #[tokio::test]
@@ -761,7 +863,9 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.choose_all("#certificate-files", &[&cert_file, &key_file])
         .await;
     t.click("#certificate button").await;
-    server.output.wait("web: a new certificate, SHA-256 ");
+    server
+        .output
+        .wait("web: \"admin\" sets a new certificate, SHA-256 ");
     t.until("document.querySelector('#settings')?.open === false")
         .await;
     t.sees("1280 \u{d7} 720").await;
@@ -801,7 +905,9 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.picture("login-passkey-light").await;
     t.click("#passkey-login").await;
     t.sees("1280 \u{d7} 720").await;
-    server.output.wait("web: login with a passkey from ");
+    server
+        .output
+        .wait("web: \"admin\" logs in with a passkey from ");
     // It is also there for a new visit.
     t.js("fetch('/api/logout', { method: 'POST' }).then(() => {})")
         .await;

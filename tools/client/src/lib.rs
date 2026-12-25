@@ -125,6 +125,11 @@ impl Client {
         .await
     }
 
+    pub async fn login_as(&mut self, name: &str, password: &str) -> (StatusCode, Value) {
+        let body = serde_json::json!({ "name": name, "password": password });
+        self.call("POST", "/api/login", Some(body)).await
+    }
+
     /// Opens the live connection. On failure returns the status.
     pub async fn live(&self, origin: Option<&str>) -> Result<Page, StatusCode> {
         let mut r = format!("wss://{}/api/live", self.address)

@@ -12,7 +12,7 @@ cargo run -p gluur -- run --board sim --state /tmp/gluur
 ```
 
 Open <https://127.0.0.1:8443/>. The browser warns about the certificate, because the server made it itself at the first start; its
-SHA-256 is printed so that you can compare. Type the setup code that is printed and choose a password. You then see a simulated screen that shows
+SHA-256 is printed so that you can compare. Type the setup code that is printed and choose a name and a password. You then see a simulated screen that shows
 what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received, `sim-power.log` the power buttons,
 `sim-drive.log` the virtual drive, and `sim-network.log` the network settings. The simulator never changes the network of your PC.
 

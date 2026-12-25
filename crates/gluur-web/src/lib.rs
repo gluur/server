@@ -13,6 +13,7 @@ mod media;
 mod network;
 mod passkey;
 mod quality;
+mod rights;
 mod send;
 mod update;
 
@@ -32,6 +33,9 @@ use tokio::sync::{mpsc, watch};
 use auth::{Auth, Cost};
 use cert::Certificate;
 use hub::{Hub, ToHub};
+
+pub use http::API;
+pub use rights::{Need, Rights};
 
 pub struct Config {
     /// Where to listen, for HTTPS and with the same port number for WebRTC over UDP.

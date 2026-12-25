@@ -39,7 +39,7 @@ export function bytes(n) {
 
 export class DrivePanel {
   /**
-   * @param {{ insert: (name: string, cd: boolean) => void, eject: (force: boolean) => void, login: () => void }} actions
+   * @param {{ may: (right: string) => boolean, insert: (name: string, cd: boolean) => void, eject: (force: boolean) => void, login: () => void }} actions
    */
   constructor(actions) {
     this.actions = actions;
@@ -74,7 +74,7 @@ export class DrivePanel {
     const old = JSON.stringify(this.drive);
     this.drive = drive;
     if (JSON.stringify(drive) === old) return;
-    const is = drive?.inserted ? `The computer sees ${drive.inserted} as a ${drive.cd ? "CD" : "USB disk"}.` : "The drive is empty.";
+    const is = !drive ? "" : drive.inserted ? `The computer sees ${drive.inserted} as a ${drive.cd ? "CD" : "USB disk"}.` : "The drive is empty.";
     const texts = {
       image: " The image could not be inserted.",
       cdSize: " The image is too small or too large for a CD.",
@@ -126,7 +126,9 @@ export class DrivePanel {
       b.addEventListener("click", () => this.actions.insert(image.name, cd));
       li.append(b);
     };
-    if (whole && image.name.toLowerCase().endsWith(".iso")) {
+    if (!this.actions.may("drive") || !this.drive) {
+      // Only uploads and deletes.
+    } else if (whole && image.name.toLowerCase().endsWith(".iso")) {
       // Many images of installers work both ways, and some only in one.
       const fits = image.size < (this.drive?.cdLimit ?? 0);
       if (fits) insert("As CD", true);
@@ -135,6 +137,7 @@ export class DrivePanel {
     } else if (whole) {
       insert("Insert", false);
     }
+    if (!this.actions.may("images")) return li;
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = "Delete";

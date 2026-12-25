@@ -18,9 +18,11 @@
 
   <form id="setup" hidden>
     <h1>Set up this device</h1>
-    <p>Type the code from the small screen of the device, then choose a password.</p>
+    <p>Type the code from the small screen of the device, then choose your name and password. You will be the administrator.</p>
     <label for="setup-code">Code</label>
     <input id="setup-code" class="code" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-2345" required>
+    <label for="setup-name">Name</label>
+    <input id="setup-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" value="admin" required>
     <label for="setup-password">New password</label>
     <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="setup-hint" required>
     <p id="setup-hint" class="hint">At least 10 characters. A few words work well.</p>
@@ -32,7 +34,8 @@
 
   <form id="login" hidden>
     <h1>Log in</h1>
-    <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+    <label for="login-name">Name</label>
+    <input id="login-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
     <label for="login-password">Password</label>
     <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="200" required>
     <p class="problem" role="alert"></p>
@@ -59,11 +62,11 @@
     <img src="/icon.svg" alt="Gluur" width="28" height="28">
     <p id="status" class="status" role="status"></p>
     <div class="tools">
-      <button id="keyboard" type="button" class="touch-only">Keyboard</button>
-      <button id="keys-open" type="button" popovertarget="keys">Keys</button>
-      <button id="power-open" type="button" popovertarget="power" hidden>Power</button>
-      <button id="drive-open" type="button" popovertarget="drive" hidden>Disk</button>
-      <button id="fullscreen" type="button">Full screen</button>
+      <button id="keyboard" type="button" class="touch-only" data-needs="input">Keyboard</button>
+      <button id="keys-open" type="button" data-needs="input" popovertarget="keys">Keys</button>
+      <button id="power-open" type="button" data-needs="power" popovertarget="power" hidden>Power</button>
+      <button id="drive-open" type="button" data-needs="drive images" popovertarget="drive" hidden>Disk</button>
+      <button id="fullscreen" type="button" data-needs="watch">Full screen</button>
       <button id="settings-open" type="button">Settings</button>
     </div>
   </header>
@@ -106,9 +109,9 @@
 
 <div id="drive" class="keys" popover>
   <h2>Virtual drive</h2>
-  <p id="drive-state" role="status"></p>
-  <button id="drive-eject" type="button" hidden>Eject</button>
-  <button id="drive-force" type="button" hidden></button>
+  <p id="drive-state" role="status" data-needs="watch"></p>
+  <button id="drive-eject" type="button" data-needs="drive" hidden>Eject</button>
+  <button id="drive-force" type="button" data-needs="drive" hidden></button>
   <h2>Images on the device</h2>
   <ul id="images" class="sessions"></ul>
   <p id="images-free" class="hint"></p>
@@ -119,14 +122,14 @@
     <button id="upload-stop" type="button">Stop</button>
   </div>
   <input id="image-file" type="file" accept=".iso,.img" hidden>
-  <button id="image-choose" type="button" class="main">Upload an image</button>
+  <button id="image-choose" type="button" class="main" data-needs="images">Upload an image</button>
   <p class="hint">An .iso file can appear as a CD or a USB disk, an .img file as a USB disk. The computer cannot write to them.</p>
 </div>
 
 <dialog id="settings" aria-labelledby="settings-title">
   <header><h1 id="settings-title">Settings</h1><form method="dialog"><button>Close</button></form></header>
 
-  <section id="quality" hidden>
+  <section id="quality" data-needs="settings" hidden>
     <h2 id="quality-title">Video</h2>
     <p>This is the same for everybody who watches. After a change the picture stops for a moment.</p>
     <fieldset id="quality-choice" class="choice" aria-labelledby="quality-title">
@@ -138,7 +141,8 @@
   </section>
 
   <section>
-    <h2>Logged-in browsers</h2>
+    <h2>Your logins</h2>
+    <p id="me"></p>
     <ul id="sessions" class="sessions"></ul>
     <p id="sessions-problem" class="problem" role="alert"></p>
   </section>
@@ -149,7 +153,7 @@
     <summary>Change password</summary>
     <p>All other browsers will have to log in again.</p>
     <form id="password">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="password-old">Current password</label>
       <input id="password-old" type="password" autocomplete="current-password" maxlength="200" required>
       <label for="password-new">New password</label>
@@ -172,7 +176,7 @@
     <details id="passkey-part">
     <summary>Add a passkey</summary>
     <form id="passkey">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="passkey-name">Name for the new passkey</label>
       <input id="passkey-name" autocomplete="off" maxlength="60" placeholder="My phone" required>
       <label for="passkey-password">Password</label>
@@ -183,7 +187,41 @@
     </details>
   </section>
 
-  <section id="network" hidden>
+  <section id="users" data-needs="users">
+    <h2>Users</h2>
+    <ul id="users-list" class="sessions"></ul>
+    <p id="users-problem" class="problem" role="alert"></p>
+    <button id="user-add" type="button">Add a user</button>
+    <div id="user-part" hidden>
+    <h3 id="user-title"></h3>
+    <form id="user" aria-labelledby="user-title">
+      <label for="user-name">Name</label>
+      <input id="user-name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
+      <fieldset class="choice">
+        <legend>May do</legend>
+        <label><input type="radio" name="set" id="set-viewer"><span>Viewer<small>Only watch the screen</small></span></label>
+        <label><input type="radio" name="set" id="set-operator"><span>Operator<small>Use the computer: keyboard, mouse, power and virtual drive</small></span></label>
+        <label><input type="radio" name="set" id="set-admin"><span>Administrator<small>Everything, also users and updates</small></span></label>
+        <label><input type="radio" name="set" id="set-custom"><span>Custom</span></label>
+      </fieldset>
+      <fieldset id="user-custom" class="choice inner" aria-label="Permissions" hidden></fieldset>
+      <div id="user-enabled-part" class="choice" hidden>
+        <label><input type="checkbox" id="user-enabled"><span>May log in</span></label>
+      </div>
+      <label id="user-secret-label" for="user-secret"></label>
+      <input id="user-secret" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="user-secret-hint">
+      <p id="user-secret-hint" class="hint"></p>
+      <label for="user-password">Your own password</label>
+      <input id="user-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Save</button>
+      <button id="user-cancel" type="button">Cancel</button>
+      <button id="user-delete" type="button" hidden></button>
+    </form>
+    </div>
+  </section>
+
+  <section id="network" data-needs="settings" hidden>
     <h2>Network</h2>
     <ul id="network-links" class="sessions"></ul>
     <p id="network-back" hidden>The last new settings were not confirmed in time or did not work, so the ones before are back.</p>
@@ -196,7 +234,7 @@
     <details id="wifi-part" hidden>
     <summary>Connect to a wireless network</summary>
     <form id="wifi">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="wifi-found">Network</label>
       <select id="wifi-found"></select>
       <button id="wifi-search" type="button">Search again</button>
@@ -234,7 +272,7 @@
     <details id="wifi-off-part" hidden>
     <summary>Turn Wi-Fi off</summary>
     <form id="wifi-off">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="wifi-off-password">Password of this device</label>
       <input id="wifi-off-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
@@ -244,7 +282,7 @@
     <details id="wired-part">
     <summary>Change the address of the cable connection</summary>
     <form id="wired">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <fieldset class="choice">
         <legend>Address</legend>
         <label><input type="radio" name="wired-kind" id="wired-auto" checked> Automatic, from the router</label>
@@ -268,14 +306,14 @@
     </details>
   </section>
 
-  <section>
+  <section data-needs="settings">
     <h2>Certificate</h2>
     <p id="certificate-state"></p>
     <p class="hint">SHA-256 <span id="certificate-print" class="print"></span></p>
     <details>
     <summary>Use your own certificate</summary>
     <form id="certificate">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="certificate-files">Certificate and key</label>
       <input id="certificate-files" type="file" accept=".pem,.crt,.cer,.key" multiple aria-describedby="certificate-hint" required>
       <p id="certificate-hint" class="hint">PEM files, for example fullchain.pem and privkey.pem. Choose them together.</p>
@@ -288,7 +326,7 @@
     <details id="certificate-reset-part" hidden>
     <summary>Go back to the certificate of this device</summary>
     <form id="certificate-reset">
-      <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
       <label for="certificate-reset-password">Password</label>
       <input id="certificate-reset-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
@@ -297,7 +335,7 @@
     </details>
   </section>
 
-  <section>
+  <section data-needs="updates">
     <h2>Version</h2>
     <p id="update-version"></p>
     <p id="update-failed" hidden></p>
@@ -305,7 +343,7 @@
     <details id="update-part" hidden>
       <summary>Install an update</summary>
       <form id="update">
-        <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+        <input type="text" name="username" autocomplete="username" hidden>
         <label for="update-file">Update file</label>
         <input id="update-file" type="file" accept=".update" required aria-describedby="update-hint">
         <p id="update-hint" class="hint">The device restarts, and the picture is gone for a moment. The computer keeps running. Log in within 10 minutes afterwards, or the old version comes back.</p>
@@ -318,7 +356,7 @@
     <details id="back-part" hidden>
       <summary>Go back to the version before</summary>
       <form id="back">
-        <input type="text" name="username" value="gluur" autocomplete="username" hidden>
+        <input type="text" name="username" autocomplete="username" hidden>
         <label for="back-password">Password</label>
         <input id="back-password" type="password" autocomplete="current-password" maxlength="200" required>
         <p class="problem" role="alert"></p>

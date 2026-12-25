@@ -19,6 +19,7 @@ use tokio::time::{Instant, interval, timeout};
 use crate::App;
 use crate::auth::SignedIn;
 use crate::hub::{Desk, Direct, PICTURES_WAITING, PageId, Screen, ToHub};
+use crate::rights::{Need, Rights};
 
 /// The largest message from a page. An offer is a few kilobytes.
 pub const MESSAGE_MAX: usize = 32 * 1024;
@@ -35,6 +36,8 @@ const LATE: Duration = Duration::from_millis(500);
 const CLOSE_SESSION: u16 = 4001;
 const CLOSE_FULL: u16 = 4002;
 const CLOSE_BAD: u16 = 4003;
+/// The login is still good, but the user may do more or less now.
+const CLOSE_RIGHTS: u16 = 4004;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
@@ -63,6 +66,18 @@ enum FromPage {
     Quality {
         quality: QualityName,
     },
+}
+
+impl FromPage {
+    fn needs(&self) -> Need {
+        match self {
+            FromPage::Offer { .. } | FromPage::Direct => Need::All(Rights::WATCH),
+            FromPage::Control | FromPage::Resume => Need::Any(Rights::CONTROL),
+            FromPage::Press { .. } => Need::All(Rights::POWER),
+            FromPage::Insert { .. } | FromPage::Eject { .. } => Need::All(Rights::DRIVE),
+            FromPage::Quality { .. } => Need::All(Rights::SETTINGS),
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -272,6 +287,8 @@ pub async fn run(
     let join = ToHub::Join {
         page,
         session: who.id.clone(),
+        user: who.name.clone(),
+        types: who.rights.has(Rights::INPUT),
         remote,
         pictures: pictures_in,
         accepted: accepted_in,
@@ -339,11 +356,14 @@ pub async fn run(
                     }
                 }
                 let command = match m {
+                    // Our page does not send what the user may not do.
+                    Message::Binary(_) if !who.rights.has(Rights::INPUT) => return CLOSE_BAD,
                     Message::Binary(b) => match event(&b) {
                         Some(event) => ToHub::Input { page, event },
                         None => return CLOSE_BAD,
                     },
-                    Message::Text(t) => match serde_json::from_str(&t) {
+                    Message::Text(t) => match serde_json::from_str::<FromPage>(&t) {
+                        Ok(m) if !m.needs().allows(who.rights) => return CLOSE_BAD,
                         Ok(FromPage::Direct) => ToHub::Direct { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
@@ -409,7 +429,9 @@ pub async fn run(
         code = tokio::select! {
             // First, so that nothing from a page counts once its session has ended.
             biased;
-            _ = async { while alive.changed().await.is_ok() {} } => CLOSE_SESSION,
+            _ = async { while alive.changed().await.is_ok() {} } => {
+                if app.auth.touch(&who.id) { CLOSE_RIGHTS } else { CLOSE_SESSION }
+            }
             c = both => c,
         };
         let _ = app.hub.send(ToHub::Leave { page }).await;
@@ -435,6 +457,35 @@ mod tests {
         // What follows a complete picture had to wait for it.
         l.needed = ms(800);
         assert!(l.takes(false, ms(1200)) && !l.takes(false, ms(1400)));
+    }
+
+    /// Fails when somebody adds a message and does not say here who may send it.
+    #[test]
+    fn every_message_against_every_permission() {
+        let table: [(&str, &str, &[&str]); 8] = [
+            ("offer", r#","sdp":"""#, &["watch"]),
+            ("direct", "", &["watch"]),
+            ("control", "", &["input", "power", "drive", "settings"]),
+            ("resume", "", &["input", "power", "drive", "settings"]),
+            ("press", r#","press":"short""#, &["power"]),
+            ("insert", r#","name":"a.iso","cd":true"#, &["drive"]),
+            ("eject", "", &["drive"]),
+            ("quality", r#","quality":"slow""#, &["settings"]),
+        ];
+        // The parser itself knows all that there are.
+        let error = serde_json::from_str::<FromPage>(r#"{"type":"?"}"#).err();
+        let text = error.unwrap().to_string();
+        let list = text.split_once("expected one of").unwrap().1;
+        let known: Vec<_> = list.split('`').skip(1).step_by(2).collect();
+        assert_eq!(known, table.map(|(name, ..)| name));
+        for (name, more, may) in table {
+            let m: FromPage =
+                serde_json::from_str(&format!(r#"{{"type":"{name}"{more}}}"#)).unwrap();
+            for (right, r) in Rights::NAMES {
+                assert_eq!(m.needs().allows(right), may.contains(&r), "{name} with {r}");
+            }
+            assert!(m.needs().allows(Rights::ALL) && !m.needs().allows(Rights::NONE));
+        }
     }
 
     #[test]

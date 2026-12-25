@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{PASSWORD, Server};
+use common::{PASSWORD, Server, closed};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
@@ -10,28 +10,13 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
-/// Reads until the server closes the page and returns the code.
-async fn closed(page: &mut gluur_client::Page) -> u16 {
-    let end = async {
-        while let Some(m) = page.next().await {
-            if let Ok(Message::Close(Some(c))) = m {
-                return c.code.into();
-            }
-        }
-        0
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), end)
-        .await
-        .expect("still open")
-}
-
 #[tokio::test]
 async fn from_the_first_start_to_the_end_of_a_session() {
     let server = Server::start();
     let mut c = server.client();
     assert_eq!(
         c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": true, "signedIn": false, "passkeys": false })
+        json!({ "setup": true, "signedIn": false, "user": null, "passkeys": false })
     );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
     assert_eq!(
@@ -44,10 +29,14 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     );
     assert_eq!(c.setup(&server.code(), PASSWORD).await.0, StatusCode::OK);
     server.output.wait("The setup code is no longer needed.");
+    let mut state = c.call("GET", "/api/state", None).await.1;
+    let user = state["user"].take();
     assert_eq!(
-        c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": false, "signedIn": true, "passkeys": false })
+        state,
+        json!({ "setup": false, "signedIn": true, "user": null, "passkeys": false })
     );
+    assert_eq!(user["name"], "admin");
+    assert_eq!(user["rights"].as_array().unwrap().len(), 8);
     assert_eq!(
         server.client().setup(&server.code(), PASSWORD).await.0,
         StatusCode::CONFLICT

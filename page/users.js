@@ -1,0 +1,207 @@
+// @ts-check
+// The users, and what each of them may do. The device checks everything again; here we only hide what is not possible.
+
+import { call, problem } from "./api.js";
+import { get } from "./dom.js";
+
+/** @typedef {{ id: string, name: string, rights: string[] }} Me */
+/** @typedef {Me & { enabled: boolean, passkeys: number, me: boolean, mine: boolean }} User */
+
+/** @type {[string, string][]} */
+const RIGHTS = [
+  ["watch", "Watch the screen"],
+  ["input", "Keyboard and mouse"],
+  ["power", "Power and reset"],
+  ["drive", "Insert and eject images"],
+  ["images", "Upload and delete images"],
+  ["settings", "Change video, network and certificate"],
+  ["updates", "Install updates"],
+  ["users", "Manage users"],
+];
+const ALL = RIGHTS.map(([r]) => r);
+/** Useless without the screen. */
+const SEEING = ["input", "power", "drive"];
+/** @type {[string, string, string[]][]} */
+const SETS = [
+  ["viewer", "Viewer", ["watch"]],
+  ["operator", "Operator", ["watch", "input", "power", "drive"]],
+  ["admin", "Administrator", ALL],
+];
+
+const part = get("user-part", HTMLElement);
+const title = get("user-title", HTMLElement);
+const list = get("users-list", HTMLElement);
+const wrong = get("users-problem", HTMLElement);
+const form = get("user", HTMLFormElement);
+const custom = get("user-custom", HTMLElement);
+const enabledPart = get("user-enabled-part", HTMLElement);
+const enabled = get("user-enabled", HTMLInputElement);
+const nameField = get("user-name", HTMLInputElement);
+const secret = get("user-secret", HTMLInputElement);
+const own = get("user-password", HTMLInputElement);
+const remove = get("user-delete", HTMLButtonElement);
+const formProblem = /** @type {HTMLElement} */ (form.querySelector(".problem"));
+
+/** @type {Me} */
+let me = { id: "", name: "", rights: [] };
+/** @type {User | undefined} The one that is changed now. Without one it is a new user. */
+let user;
+let sure = false;
+
+/** Whoever uses the page now. @param {Me} who */
+export function setMe(who) {
+  me = who;
+}
+
+/** @param {string[]} a @param {string[]} b */
+const same = (a, b) => a.length === b.length && a.every((r) => b.includes(r));
+
+/** @param {string[]} rights */
+const setOf = (rights) => SETS.find(([, , all]) => same(all, rights))?.[0] ?? "custom";
+
+/** @param {string} right */
+const box = (right) => get(`right-${right}`, HTMLInputElement);
+
+for (const [right, text] of RIGHTS) {
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.id = `right-${right}`;
+  label.append(input, text);
+  custom.append(label);
+  input.addEventListener("change", () => {
+    // Who uses the computer also sees it.
+    if (input.checked && SEEING.includes(right)) box("watch").checked = true;
+    if (!input.checked && right === "watch") for (const r of SEEING) box(r).checked = false;
+  });
+}
+
+/** Whether we may give this one to somebody who does not have it. @param {string} right */
+const gives = (right) => me.rights.includes(right) && (right !== "users" || same(me.rights, ALL));
+
+/** @param {string[]} rights */
+function tick(rights) {
+  for (const r of ALL) box(r).checked = rights.includes(r);
+}
+
+for (const [set, , rights] of [...SETS, /** @type {[string, string, string[]]} */ (["custom", "", []])]) {
+  get(`set-${set}`, HTMLInputElement).addEventListener("change", () => {
+    custom.hidden = set !== "custom";
+    if (set !== "custom") tick(rights);
+  });
+}
+
+/** @param {User | undefined} who */
+function open(who) {
+  user = who;
+  sure = false;
+  form.reset();
+  const has = who?.rights ?? ["watch"];
+  title.textContent = who ? `Change ${who.name}` : "Add a user";
+  nameField.value = who?.name ?? "";
+  tick(has);
+  for (const r of ALL) box(r).disabled = !gives(r) && !has.includes(r);
+  for (const [set, , rights] of SETS) {
+    get(`set-${set}`, HTMLInputElement).disabled = !rights.every((r) => gives(r) || has.includes(r));
+  }
+  const set = setOf(has);
+  get(`set-${set}`, HTMLInputElement).checked = true;
+  custom.hidden = set !== "custom";
+  enabledPart.hidden = !who;
+  enabled.checked = who?.enabled ?? true;
+  secret.required = !who;
+  get("user-secret-label", HTMLElement).textContent = who ? "New password for this user (optional)" : "Password for this user";
+  get("user-secret-hint", HTMLElement).textContent = who
+    ? "Leave it empty to keep the password. A new one logs the user out and removes the user's passkeys."
+    : "At least 10 characters. The user can change it after logging in.";
+  remove.hidden = !who;
+  remove.textContent = "Delete this user";
+  formProblem.textContent = "";
+  part.hidden = false;
+  get("user-add", HTMLElement).hidden = true;
+  part.scrollIntoView({ block: "nearest" });
+  nameField.focus();
+}
+
+export function closeUser() {
+  part.hidden = true;
+  get("user-add", HTMLElement).hidden = false;
+  form.reset();
+}
+get("user-add", HTMLButtonElement).addEventListener("click", () => open(undefined));
+get("user-cancel", HTMLButtonElement).addEventListener("click", closeUser);
+
+/** @param {import("./api.js").Reply} r */
+const told = (r) => (r.error === "gone" ? "This user is no longer there." : problem(r, "Your password is not right."));
+
+/** Adds or changes the user. Returns the text of a problem, or nothing. */
+export async function sendUser() {
+  const rights = ALL.filter((r) => box(r).checked);
+  const [name, password] = [nameField.value.trim(), own.value];
+  let r;
+  if (user) {
+    /** @type {{ name?: string, rights?: string[], enabled?: boolean, secret?: string }} */
+    const change = {};
+    if (name !== user.name) change.name = name;
+    if (!same(rights, user.rights)) change.rights = rights;
+    if (enabled.checked !== user.enabled) change.enabled = enabled.checked;
+    if (secret.value) change.secret = secret.value;
+    r = await call("POST", `/api/users/${user.id}`, { change, password });
+  } else {
+    r = await call("POST", "/api/users", { name, rights, secret: secret.value, password });
+  }
+  if (!r.ok) return told(r);
+  closeUser();
+  await listUsers();
+  return "";
+}
+
+remove.addEventListener("click", async () => {
+  formProblem.textContent = "";
+  if (!own.value) {
+    formProblem.textContent = "Type your own password first.";
+    own.focus();
+    return;
+  }
+  if (!sure) {
+    sure = true;
+    remove.textContent = "Really delete this user";
+    return;
+  }
+  remove.disabled = true;
+  const r = await call("DELETE", `/api/users/${user?.id}`, { password: own.value });
+  remove.disabled = false;
+  if (!r.ok) {
+    formProblem.textContent = told(r);
+    return;
+  }
+  closeUser();
+  listUsers();
+});
+
+export async function listUsers() {
+  const r = await call("GET", "/api/users");
+  wrong.textContent = r.ok ? "" : problem(r, "");
+  if (!r.ok) return;
+  const items = r.data.map((/** @type {User} */ u) => {
+    const li = document.createElement("li");
+    const about = document.createElement("div");
+    const more = document.createElement("span");
+    const set = SETS.find(([name]) => name === setOf(u.rights))?.[1];
+    const texts = RIGHTS.filter(([name]) => u.rights.includes(name)).map(([, text]) => text);
+    const may = set ?? (texts.join(", ") || "No permissions");
+    more.textContent = [u.me && "You", !u.enabled && "Disabled", may].filter(Boolean).join(". ");
+    about.append(u.name, more);
+    li.append(about);
+    if (u.mine) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Change";
+      b.setAttribute("aria-label", `Change ${u.name}`);
+      b.addEventListener("click", () => open(u));
+      li.append(b);
+    }
+    return li;
+  });
+  list.replaceChildren(...items);
+}

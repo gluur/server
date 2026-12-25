@@ -1,4 +1,4 @@
-//! Password, setup code, login delay and sessions.
+//! Users with their passwords, the setup code, login delay and sessions.
 
 use std::collections::HashMap;
 use std::io;
@@ -15,13 +15,19 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::files::{self, hex, random, unhex};
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
+use crate::rights::Rights;
 
 pub const PASSWORD_MIN: usize = 10;
 const PASSWORD_MAX: usize = 256;
 /// Letters and digits that are hard to confuse. Eight of them are about 40 bits.
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
+/// For each user, so that nobody can push out the sessions of somebody else.
 const SESSIONS_MAX: usize = 16;
+const USERS_MAX: usize = 32;
+const NAME_MAX: usize = 32;
+/// The name of the first user, if nobody gives another one.
+pub const FIRST: &str = "admin";
 const SESSION_IDLE: Duration = Duration::from_secs(12 * 3600);
 const SESSION_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Logins that may wait for their turn. Each check takes much memory and time, so only one runs.
@@ -46,6 +52,18 @@ pub enum Denied {
     Name,
     /// There are too many passkeys.
     Many,
+    /// The user may not do that.
+    Rights,
+    /// The last administrator must stay one.
+    Last,
+    /// A name of a user that is empty, too long or has strange characters.
+    UserName,
+    /// Another user has this name.
+    Taken,
+    /// There are too many users.
+    Users,
+    /// There is no such user.
+    Gone,
 }
 
 /// The cost of a password check. It is stored with the password, so that it can change later.
@@ -74,10 +92,154 @@ struct Stored {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct AuthFile {
+#[serde(deny_unknown_fields)]
+struct User {
+    /// Stays the same when the name changes. Passkeys carry it.
+    id: String,
+    name: String,
+    rights: Rights,
+    enabled: bool,
     password: Stored,
     #[serde(default)]
     passkeys: Vec<Passkey>,
+}
+
+impl User {
+    fn is_administrator(&self) -> bool {
+        self.enabled && self.rights == Rights::ALL
+    }
+}
+
+/// What is in the file, without what is there only for older versions.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AuthFile {
+    users: Vec<User>,
+}
+
+/// The file from before there were users. A new file also has these fields, for one administrator: when an update does not work, the version
+/// before comes back, and it must be able to read the file. It ignores the users, so only this administrator can log in there.
+#[derive(Serialize, Deserialize)]
+struct OneOwner {
+    password: Stored,
+    #[serde(default)]
+    passkeys: Vec<Passkey>,
+}
+
+impl AuthFile {
+    /// Returns also whether it was an old one. A damaged or empty file must not open the setup to everybody, so that is an error.
+    fn read(text: &str) -> Option<(Self, bool)> {
+        let file = toml::from_str::<AuthFile>(text);
+        let table: toml::Table = toml::from_str(text).ok()?;
+        if !table.contains_key("users") {
+            let old: OneOwner = toml::from_str(text).ok()?;
+            let owner = User {
+                // What the passkeys from that time carry.
+                id: "gluur".into(),
+                name: FIRST.into(),
+                rights: Rights::ALL,
+                enabled: true,
+                password: old.password,
+                passkeys: old.passkeys,
+            };
+            return Some((AuthFile { users: vec![owner] }, true));
+        }
+        let file = file.ok().filter(|f| !f.users.is_empty())?;
+        Some((file, false))
+    }
+
+    fn write(&self) -> Option<String> {
+        #[derive(Serialize)]
+        struct Both<'a> {
+            #[serde(flatten)]
+            old: OneOwner,
+            users: &'a [User],
+        }
+        let first = self.users.iter().find(|u| u.is_administrator())?;
+        let old = OneOwner {
+            password: first.password.clone(),
+            passkeys: first.passkeys.clone(),
+        };
+        let users = &self.users;
+        toml::to_string(&Both { old, users }).ok()
+    }
+
+    fn user(&self, id: &str) -> Result<&User, Denied> {
+        self.users.iter().find(|u| u.id == id).ok_or(Denied::Gone)
+    }
+
+    fn user_mut(&mut self, id: &str) -> Result<&mut User, Denied> {
+        let mut all = self.users.iter_mut();
+        all.find(|u| u.id == id).ok_or(Denied::Gone)
+    }
+
+    /// Whoever typed this name to log in. Without a name it is the only user, if there is just one.
+    fn typed(&self, name: &str) -> Option<&User> {
+        let name = name.trim().to_lowercase();
+        match &self.users[..] {
+            [one] if name.is_empty() => Some(one),
+            all => all.iter().find(|u| u.name.to_lowercase() == name),
+        }
+    }
+
+    /// A name that is good and that no other user has.
+    fn name(&self, name: &str, id: Option<&str>) -> Result<String, Denied> {
+        let name = name.trim();
+        let good = |c: char| c.is_alphanumeric() || " ._-@".contains(c);
+        if name.is_empty() || name.chars().count() > NAME_MAX || !name.chars().all(good) {
+            return Err(Denied::UserName);
+        }
+        let same = |u: &&User| u.name.to_lowercase() == name.to_lowercase();
+        match self.users.iter().find(same) {
+            Some(u) if Some(&u.id[..]) != id => Err(Denied::Taken),
+            _ => Ok(name.to_owned()),
+        }
+    }
+
+    fn administrators(&self) -> usize {
+        self.users.iter().filter(|u| u.is_administrator()).count()
+    }
+
+    fn passkeys(&self) -> impl Iterator<Item = &Passkey> {
+        self.users.iter().flat_map(|u| &u.passkeys)
+    }
+}
+
+/// For the log, without the password.
+impl std::fmt::Display for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self
+            .name
+            .as_ref()
+            .map(|n| format!("the name {:?}", n.trim()));
+        let rights = self.rights.map(|r| match r.complete().names()[..] {
+            [] => "no permissions".to_owned(),
+            ref all => format!("may {}", all.join(", ")),
+        });
+        let enabled = self
+            .enabled
+            .map(|on| if on { "enabled" } else { "disabled" }.to_owned());
+        let secret = self.secret.as_ref().map(|_| "a new password".to_owned());
+        let all: Vec<_> = [name, rights, enabled, secret]
+            .into_iter()
+            .flatten()
+            .collect();
+        f.write_str(&all.join("; "))
+    }
+}
+
+/// What somebody changes about a user. What is `None` stays as it is.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub rights: Option<Rights>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// A new password for that user.
+    #[serde(default)]
+    pub secret: Option<String>,
 }
 
 fn hash(password: &str, salt: &[u8], cost: Cost) -> Option<[u8; 32]> {
@@ -110,8 +272,18 @@ impl Stored {
 /// Slows down guessing, for each address apart, so that a guesser does not lock out the owner.
 #[derive(Default)]
 struct Throttle {
-    tries: HashMap<IpAddr, (u32, Instant)>,
+    tries: HashMap<IpAddr, Tries>,
 }
+
+struct Tries {
+    wrong: u32,
+    last: Instant,
+    /// Whose password it was, if it was always the same user.
+    of: Option<String>,
+}
+
+/// Stands for the setup code in [`Tries::of`]. No user has this id.
+const CODE: &str = "";
 
 impl Throttle {
     const FREE: u32 = 3;
@@ -139,10 +311,10 @@ impl Throttle {
     }
 
     fn check(&self, ip: IpAddr, now: Instant) -> Result<(), Denied> {
-        let Some((wrong, last)) = self.tries.get(&Self::key(ip)) else {
+        let Some(t) = self.tries.get(&Self::key(ip)) else {
             return Ok(());
         };
-        let end = *last + Self::delay(*wrong);
+        let end = t.last + Self::delay(t.wrong);
         if now < end {
             Err(Denied::Wait(end - now))
         } else {
@@ -150,28 +322,48 @@ impl Throttle {
         }
     }
 
-    fn wrong(&mut self, ip: IpAddr, now: Instant) {
-        self.tries.retain(|_, (_, last)| now < *last + Self::FORGET);
+    /// `of`: the user whose password was guessed, if there is one.
+    fn wrong(&mut self, ip: IpAddr, of: Option<&str>, now: Instant) {
+        self.tries.retain(|_, t| now < t.last + Self::FORGET);
         if self.tries.len() >= Self::ADDRESSES
             && let Some(oldest) = self
                 .tries
                 .iter()
-                .min_by_key(|(_, (_, t))| *t)
+                .min_by_key(|(_, t)| t.last)
                 .map(|(k, _)| *k)
         {
             self.tries.remove(&oldest);
         }
-        let e = self.tries.entry(Self::key(ip)).or_insert((0, now));
-        *e = (e.0.saturating_add(1), now);
+        let t = self.tries.entry(Self::key(ip)).or_insert_with(|| Tries {
+            wrong: 0,
+            last: now,
+            of: of.map(str::to_owned),
+        });
+        t.wrong = t.wrong.saturating_add(1);
+        t.last = now;
+        if t.of.as_deref() != of {
+            t.of = None;
+        }
     }
 
-    fn right(&mut self, ip: IpAddr) {
-        self.tries.remove(&Self::key(ip));
+    /// Forgets the wrong tries for this user only. Otherwise a user could log in after every third guess at the password of another one,
+    /// and guess for ever.
+    fn right(&mut self, ip: IpAddr, of: &str) {
+        let key = Self::key(ip);
+        if self
+            .tries
+            .get(&key)
+            .is_some_and(|t| t.of.as_deref() == Some(of))
+        {
+            self.tries.remove(&key);
+        }
     }
 }
 
 struct Session {
     id: String,
+    /// The id of the user.
+    user: String,
     /// SHA-256 of the cookie, so that the cookie itself is nowhere in memory.
     token: [u8; 32],
     created: Instant,
@@ -180,7 +372,7 @@ struct Session {
     browser: String,
     /// The passkey that opened it.
     passkey: Option<String>,
-    /// Dropping this ends everything that runs in the session.
+    /// Dropping this ends everything that runs in the session. It is also replaced when the rights change.
     alive: watch::Sender<()>,
 }
 
@@ -196,17 +388,50 @@ pub struct SessionInfo {
     pub current: bool,
 }
 
-/// Proof that a request belongs to a session.
+/// Proof that a request belongs to a session, and what its user may do.
 #[derive(Clone)]
 pub struct SignedIn {
     pub id: String,
-    /// Its `changed` fails when the session ends.
+    pub user: String,
+    pub name: String,
+    pub rights: Rights,
+    /// Its `changed` fails when the session ends or when the rights change.
     pub alive: watch::Receiver<()>,
+}
+
+impl SignedIn {
+    /// It may have ended while something took long.
+    pub fn still(&self) -> Result<(), Denied> {
+        self.alive
+            .has_changed()
+            .map(|_| ())
+            .map_err(|_| Denied::Rights)
+    }
+
+    /// Writes down who did something.
+    pub fn log(&self, what: &str) {
+        crate::log(&format!("{:?} {what}", self.name));
+    }
+}
+
+/// A user as the page shows it.
+#[derive(Debug, Serialize)]
+pub struct UserInfo {
+    pub id: String,
+    pub name: String,
+    pub rights: Rights,
+    pub enabled: bool,
+    pub passkeys: usize,
+    pub me: bool,
+    /// Whoever asks may change this user.
+    pub mine: bool,
 }
 
 struct Inner {
     /// What is in the file. `None` before the setup.
     saved: Option<AuthFile>,
+    /// For names that nobody has: to check it takes as long as for a real one.
+    nobody: Stored,
     code: Option<String>,
     sessions: Vec<Session>,
     throttle: Throttle,
@@ -265,21 +490,36 @@ fn fit(password: &str) -> Result<(), Denied> {
 impl Auth {
     pub fn load(state: &Path, cost: Cost) -> io::Result<Self> {
         let file = state.join("auth.toml");
-        let saved = match std::fs::read_to_string(&file) {
-            // A damaged or empty file must not open the setup to everybody, so this is an error.
+        let (saved, old) = match std::fs::read_to_string(&file) {
             Ok(s) => {
-                let f = toml::from_str(&s);
-                Some(f.map_err(|_| io::Error::other("auth.toml is damaged"))?)
+                let read = AuthFile::read(&s);
+                let (f, old) = read.ok_or_else(|| io::Error::other("auth.toml is damaged"))?;
+                (Some(f), old)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
             Err(e) => return Err(e),
         };
+        if let Some(f) = saved.as_ref().filter(|_| old) {
+            let text = f
+                .write()
+                .ok_or_else(|| io::Error::other("no administrator"))?;
+            // It replaces the file in one step. If that fails, the next start does it again.
+            match files::save(&file, text.as_bytes()) {
+                Ok(()) => crate::log(&format!("the owner is now the user {FIRST:?}")),
+                Err(e) => crate::log(&format!("the new form of auth.toml cannot be stored: {e}")),
+            }
+        }
         let code = saved.is_none().then(new_code);
         Ok(Auth {
             file,
             cost,
             inner: Mutex::new(Inner {
                 saved,
+                nobody: Stored {
+                    cost,
+                    salt: hex(&random::<16>()),
+                    hash: hex(&random::<32>()),
+                },
                 code,
                 sessions: Vec::new(),
                 throttle: Throttle::default(),
@@ -327,8 +567,10 @@ impl Auth {
         ip: IpAddr,
         browser: &str,
         code: &str,
+        name: &str,
         password: String,
     ) -> Result<String, Denied> {
+        let name = AuthFile::default().name(name, None)?;
         {
             let mut inner = self.inner();
             inner.throttle.check(ip, Instant::now())?;
@@ -336,7 +578,7 @@ impl Auth {
                 return Err(Denied::State);
             };
             if !bool::from(tidy(code).as_bytes().ct_eq(want.as_bytes())) {
-                inner.throttle.wrong(ip, Instant::now());
+                inner.throttle.wrong(ip, Some(CODE), Instant::now());
                 return Err(Denied::Wrong);
             }
         }
@@ -351,65 +593,103 @@ impl Auth {
         if inner.code.is_none() {
             return Err(Denied::State);
         }
-        let file = AuthFile {
+        let first = User {
+            id: hex(&random::<8>()),
+            name,
+            rights: Rights::ALL,
+            enabled: true,
             password: stored,
             passkeys: Vec::new(),
         };
-        self.store(&mut inner, file)?;
+        let id = first.id.clone();
+        self.store(&mut inner, AuthFile { users: vec![first] })?;
         inner.code = None;
-        inner.throttle.right(ip);
-        Ok(inner.open(ip, browser, None))
+        inner.throttle.right(ip, CODE);
+        Ok(inner.open(ip, browser, &id, None))
     }
 
     fn store(&self, inner: &mut Inner, file: AuthFile) -> Result<(), Denied> {
-        let text = toml::to_string(&file).map_err(|_| Denied::Storage)?;
+        let text = file.write().ok_or(Denied::Storage)?;
         files::save(&self.file, text.as_bytes()).map_err(|_| Denied::Storage)?;
         inner.saved = Some(file);
         Ok(())
     }
 
-    /// Whether this is the password. A login alone is not enough to change who can get in.
-    pub async fn check(&self, ip: IpAddr, password: String) -> Result<(), Denied> {
+    /// Whether this is the password of whoever is logged in. A login alone is not enough to change something important.
+    pub async fn check(&self, ip: IpAddr, who: &SignedIn, password: String) -> Result<(), Denied> {
+        let stored = {
+            let inner = self.inner();
+            inner.file()?.user(&who.user)?.password.clone()
+        };
+        let whose = Some((who.user.clone(), stored));
+        self.compare(ip, whose, password).await?;
+        // The rights may have changed in the meantime.
+        who.still()
+    }
+
+    /// `whose`: the id of the user and the password. `None`: nobody has it, but the check takes as long.
+    async fn compare(
+        &self,
+        ip: IpAddr,
+        whose: Option<(String, Stored)>,
+        password: String,
+    ) -> Result<(), Denied> {
+        let (id, stored) = whose.unzip();
         let stored = {
             let inner = self.inner();
             inner.throttle.check(ip, Instant::now())?;
-            let saved = inner.saved.as_ref().ok_or(Denied::State)?;
-            saved.password.clone()
+            stored.unwrap_or_else(|| inner.nobody.clone())
         };
         let right = password.len() <= PASSWORD_MAX
             && self.slowly(ip, move || stored.matches(&password)).await?;
         let mut inner = self.inner();
-        if right {
-            inner.throttle.right(ip);
-            Ok(())
-        } else {
-            inner.throttle.wrong(ip, Instant::now());
-            Err(Denied::Wrong)
+        match id {
+            Some(id) if right => {
+                inner.throttle.right(ip, &id);
+                Ok(())
+            }
+            id => {
+                inner.throttle.wrong(ip, id.as_deref(), Instant::now());
+                Err(Denied::Wrong)
+            }
         }
     }
 
-    /// Returns the cookie value of the new session.
+    /// Returns the cookie value of the new session. An unknown name, a disabled user and a wrong password look the same.
     pub async fn login(
         &self,
         ip: IpAddr,
         browser: &str,
+        name: &str,
         password: String,
     ) -> Result<String, Denied> {
-        self.check(ip, password).await?;
-        Ok(self.inner().open(ip, browser, None))
+        let whose = {
+            let inner = self.inner();
+            let user = inner.file()?.typed(name).filter(|u| u.enabled);
+            user.map(|u| (u.id.clone(), u.password.clone()))
+        };
+        self.compare(ip, whose.clone(), password).await?;
+        let mut inner = self.inner();
+        // The user may have been changed in the meantime.
+        let (id, stored) = whose.ok_or(Denied::Wrong)?;
+        let user = inner.file()?.user(&id).map_err(|_| Denied::Wrong)?;
+        if !user.enabled || user.password.hash != stored.hash {
+            return Err(Denied::Wrong);
+        }
+        Ok(inner.open(ip, browser, &id, None))
     }
 
     /// Whether there is a passkey for this name.
     pub fn has_passkeys(&self, site: &Site) -> bool {
         let inner = self.inner();
-        let saved = inner.saved.iter().flat_map(|s| &s.passkeys);
-        saved.into_iter().any(|p| p.site == site.name)
+        let mut all = inner.saved.iter().flat_map(AuthFile::passkeys);
+        all.any(|p| p.site == site.name)
     }
 
-    pub fn passkeys(&self) -> Vec<PasskeyInfo> {
+    pub fn passkeys(&self, who: &SignedIn) -> Vec<PasskeyInfo> {
         let inner = self.inner();
-        let saved = inner.saved.iter().flat_map(|s| &s.passkeys);
-        let info = saved.map(|p| PasskeyInfo {
+        let mine = inner.file().and_then(|f| f.user(&who.user));
+        let info = mine.iter().flat_map(|u| &u.passkeys).map(|p| PasskeyInfo {
             id: p.id.clone(),
             name: p.name.clone(),
             site: p.site.clone(),
@@ -421,16 +701,15 @@ impl Auth {
     pub async fn new_passkey(
         &self,
         ip: IpAddr,
+        who: &SignedIn,
         password: String,
-        session: &str,
     ) -> Result<String, Denied> {
-        self.check(ip, password).await?;
+        self.check(ip, who, password).await?;
         let inner = self.inner();
-        let saved = inner.saved.as_ref().ok_or(Denied::State)?;
-        if saved.passkeys.len() >= PASSKEYS_MAX {
+        if inner.file()?.user(&who.user)?.passkeys.len() >= PASSKEYS_MAX {
             return Err(Denied::Many);
         }
-        let purpose = format!("new {session}");
+        let purpose = format!("new {}", who.id);
         Ok(inner.questions.ask(&purpose, Instant::now()))
     }
 
@@ -438,11 +717,11 @@ impl Auth {
     pub async fn permit(
         &self,
         ip: IpAddr,
+        who: &SignedIn,
         password: String,
-        session: &str,
     ) -> Result<String, Denied> {
-        self.check(ip, password).await?;
-        let purpose = format!("update {session}");
+        self.check(ip, who, password).await?;
+        let purpose = format!("update {}", who.id);
         Ok(self.inner().questions.ask(&purpose, Instant::now()))
     }
 
@@ -453,27 +732,35 @@ impl Auth {
         inner.questions.redeem(permit, &purpose, Instant::now())
     }
 
-    pub fn add_passkey(&self, new: &New, session: &str, site: &Site) -> Result<(), Denied> {
+    pub fn add_passkey(&self, new: &New, who: &SignedIn, site: &Site) -> Result<(), Denied> {
         let mut inner = self.inner();
-        let purpose = format!("new {session}");
+        who.still()?;
+        let purpose = format!("new {}", who.id);
         let made = inner.questions.accept(new, &purpose, site, Instant::now());
         let made = made.ok_or(Denied::Wrong)?;
-        let mut file = inner.saved.clone().ok_or(Denied::State)?;
-        file.passkeys.retain(|p| p.id != made.id);
-        if file.passkeys.len() >= PASSKEYS_MAX {
+        let mut file = inner.file()?.clone();
+        // It says who logs in, so two users cannot have the same.
+        let of_others = |u: &User| u.id != who.user && u.passkeys.iter().any(|p| p.id == made.id);
+        if file.users.iter().any(of_others) {
+            return Err(Denied::Wrong);
+        }
+        let mine = &mut file.user_mut(&who.user)?.passkeys;
+        mine.retain(|p| p.id != made.id);
+        if mine.len() >= PASSKEYS_MAX {
             return Err(Denied::Many);
         }
-        file.passkeys.push(made);
+        mine.push(made);
         self.store(&mut inner, file)
     }
 
-    /// Removes a passkey and ends the sessions that it opened. `false` if there is none with this id.
-    pub fn remove_passkey(&self, id: &str) -> Result<bool, Denied> {
+    /// Removes an own passkey and ends the sessions that it opened. `false` if there is none with this id.
+    pub fn remove_passkey(&self, who: &SignedIn, id: &str) -> Result<bool, Denied> {
         let mut inner = self.inner();
-        let mut file = inner.saved.clone().ok_or(Denied::State)?;
-        let before = file.passkeys.len();
-        file.passkeys.retain(|p| p.id != id);
-        if file.passkeys.len() == before {
+        let mut file = inner.file()?.clone();
+        let mine = &mut file.user_mut(&who.user)?.passkeys;
+        let before = mine.len();
+        mine.retain(|p| p.id != id);
+        if mine.len() == before {
             return Ok(false);
         }
         self.store(&mut inner, file)?;
@@ -497,59 +784,191 @@ impl Auth {
         let now = Instant::now();
         let mut inner = self.inner();
         inner.throttle.check(ip, now)?;
-        let mut file = inner.saved.clone().ok_or(Denied::State)?;
-        let passkey = file.passkeys.iter_mut().find(|p| p.id == answer.id);
-        let right = passkey.and_then(|p| {
+        let mut file = inner.file()?.clone();
+        let users = file.users.iter_mut().filter(|u| u.enabled);
+        let mut all = users.flat_map(|u| u.passkeys.iter_mut().map(|p| (&u.id, p)));
+        let right = all.find(|(_, p)| p.id == answer.id).and_then(|(id, p)| {
             let count = inner.questions.verify(answer, p, LOGIN, site, now)?;
-            Some(p.used(count))
+            Some((id.clone(), p.used(count)))
         });
-        let Some(counted) = right else {
-            inner.throttle.wrong(ip, now);
+        let Some((user, counted)) = right else {
+            inner.throttle.wrong(ip, None, now);
             return Err(Denied::Wrong);
         };
         // Without room for the new count the person can still get in.
         if counted && self.store(&mut inner, file).is_err() {
             crate::log("could not store the counter of a passkey");
         }
-        inner.throttle.right(ip);
-        Ok(inner.open(ip, browser, Some(answer.id.clone())))
+        inner.throttle.right(ip, &user);
+        Ok(inner.open(ip, browser, &user, Some(answer.id.clone())))
     }
 
-    /// Changes the password, ends all sessions and returns the cookie value of a new one.
+    /// Changes the own password, ends all sessions of this user and returns the cookie value of a new one.
     pub async fn change_password(
         &self,
         ip: IpAddr,
         browser: &str,
+        who: &SignedIn,
         old: String,
         new: String,
     ) -> Result<String, Denied> {
         fit(&new)?;
-        self.check(ip, old).await?;
-        let cost = self.cost;
-        let stored = self
-            .slowly(ip, move || Stored::new(&new, cost))
-            .await?
-            .ok_or(Denied::Storage)?;
+        self.check(ip, who, old).await?;
+        let stored = self.stored(ip, new).await?;
         let mut inner = self.inner();
-        let mut file = inner.saved.clone().ok_or(Denied::State)?;
-        file.password = stored;
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        file.user_mut(&who.user)?.password = stored;
         self.store(&mut inner, file)?;
-        inner.sessions.clear();
-        Ok(inner.open(ip, browser, None))
+        inner.sessions.retain(|s| s.user != who.user);
+        Ok(inner.open(ip, browser, &who.user, None))
+    }
+
+    async fn stored(&self, ip: IpAddr, password: String) -> Result<Stored, Denied> {
+        let cost = self.cost;
+        let made = self.slowly(ip, move || Stored::new(&password, cost));
+        made.await?.ok_or(Denied::Storage)
+    }
+
+    // ---- Users ----
+
+    pub fn users(&self, who: &SignedIn) -> Result<Vec<UserInfo>, Denied> {
+        let inner = self.inner();
+        let info = inner.file()?.users.iter().map(|u| UserInfo {
+            id: u.id.clone(),
+            name: u.name.clone(),
+            rights: u.rights,
+            enabled: u.enabled,
+            passkeys: u.passkeys.len(),
+            me: u.id == who.user,
+            mine: who.rights.has(u.rights),
+        });
+        Ok(info.collect())
+    }
+
+    /// Adds a user. Whoever does it proved the own password before.
+    pub async fn add_user(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        name: &str,
+        rights: Rights,
+        secret: String,
+    ) -> Result<(), Denied> {
+        fit(&secret)?;
+        let rights = rights.complete();
+        may_give(who, Rights::NONE, rights)?;
+        // Before the slow part, and once more after it.
+        self.inner().file()?.name(name, None)?;
+        let password = self.stored(ip, secret).await?;
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        if file.users.len() >= USERS_MAX {
+            return Err(Denied::Users);
+        }
+        let name = file.name(name, None)?;
+        file.users.push(User {
+            id: hex(&random::<8>()),
+            name,
+            rights,
+            enabled: true,
+            password,
+            passkeys: Vec::new(),
+        });
+        self.store(&mut inner, file)
+    }
+
+    /// Returns the name before. Changes a user, and what is open for that user follows at once. Whoever does it proved the own password before.
+    pub async fn change_user(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        id: &str,
+        change: Change,
+    ) -> Result<String, Denied> {
+        // Without this, a stranger's password would be hashed for nothing.
+        may_change(who, self.inner().file()?.user(id)?)?;
+        let password = match change.secret {
+            Some(s) => {
+                fit(&s)?;
+                Some(self.stored(ip, s).await?)
+            }
+            None => None,
+        };
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let administrators = file.administrators();
+        may_change(who, file.user(id)?)?;
+        let name = change.name.map(|n| file.name(&n, Some(id))).transpose()?;
+        let user = file.user_mut(id)?;
+        let old = user.name.clone();
+        if let Some(rights) = change.rights.map(Rights::complete) {
+            may_give(who, user.rights, rights)?;
+            user.rights = rights;
+        }
+        if let Some(name) = name {
+            user.name = name;
+        }
+        if let Some(enabled) = change.enabled {
+            user.enabled = enabled;
+        }
+        // Whoever knew the old password may also have added a passkey.
+        let out = password.is_some() || !user.enabled;
+        if let Some(p) = password {
+            user.password = p;
+            user.passkeys.clear();
+        }
+        if administrators > 0 && file.administrators() == 0 {
+            return Err(Denied::Last);
+        }
+        self.store(&mut inner, file)?;
+        inner.sessions.retain(|s| !out || s.user != id);
+        for s in inner.sessions.iter_mut().filter(|s| s.user == id) {
+            // What runs ends and begins again with the new rights. The login stays.
+            s.alive = watch::Sender::new(());
+        }
+        Ok(old)
+    }
+
+    /// Returns the name of the deleted user.
+    pub fn delete_user(&self, who: &SignedIn, id: &str) -> Result<String, Denied> {
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let user = file.user(id)?;
+        may_change(who, user)?;
+        let name = user.name.clone();
+        let administrators = file.administrators();
+        file.users.retain(|u| u.id != id);
+        if administrators > 0 && file.administrators() == 0 {
+            return Err(Denied::Last);
+        }
+        self.store(&mut inner, file)?;
+        inner.sessions.retain(|s| s.user != id);
+        Ok(name)
     }
 
     /// Finds the session of a cookie and notes that it is in use.
     pub fn session(&self, cookie: &str) -> Option<SignedIn> {
         let token: [u8; 32] = Sha256::digest(unhex::<32>(cookie)?).into();
         let mut inner = self.inner();
+        let inner = &mut *inner;
         inner.prune(Instant::now());
-        let s = inner
-            .sessions
-            .iter_mut()
-            .find(|s| s.token.ct_eq(&token).into())?;
+        let mut all = inner.sessions.iter_mut();
+        let s = all.find(|s| s.token.ct_eq(&token).into())?;
+        // Each request sees the rights of this moment. Without a user there are none.
+        let user = inner.saved.as_ref()?.user(&s.user).ok()?;
+        if !user.enabled {
+            return None;
+        }
         s.seen = Instant::now();
         Some(SignedIn {
             id: s.id.clone(),
+            user: s.user.clone(),
+            name: user.name.clone(),
+            rights: user.rights,
             alive: s.alive.subscribe(),
         })
     }
@@ -567,48 +986,69 @@ impl Auth {
         }
     }
 
-    pub fn end(&self, id: &str) -> bool {
+    /// Ends a session of this user.
+    pub fn end(&self, user: &str, id: &str) -> bool {
         let mut inner = self.inner();
         let before = inner.sessions.len();
-        inner.sessions.retain(|s| s.id != id);
+        inner.sessions.retain(|s| s.id != id || s.user != user);
         inner.sessions.len() < before
     }
 
-    pub fn list(&self, current: &str) -> Vec<SessionInfo> {
+    /// The sessions of whoever asks.
+    pub fn list(&self, who: &SignedIn) -> Vec<SessionInfo> {
         let mut inner = self.inner();
         inner.prune(Instant::now());
-        inner
-            .sessions
-            .iter()
-            .map(|s| SessionInfo {
-                id: s.id.clone(),
-                created: s.created.elapsed().as_secs(),
-                seen: s.seen.elapsed().as_secs(),
-                address: s.address.to_string(),
-                browser: s.browser.clone(),
-                current: s.id == current,
-            })
-            .collect()
+        let mine = inner.sessions.iter().filter(|s| s.user == who.user);
+        let info = mine.map(|s| SessionInfo {
+            id: s.id.clone(),
+            created: s.created.elapsed().as_secs(),
+            seen: s.seen.elapsed().as_secs(),
+            address: s.address.to_string(),
+            browser: s.browser.clone(),
+            current: s.id == who.id,
+        });
+        info.collect()
     }
 }
 
+/// Nobody can change a user who may do more: with a new password one could log in as that user.
+fn may_change(who: &SignedIn, user: &User) -> Result<(), Denied> {
+    let may = who.rights.has(Rights::USERS) && who.rights.has(user.rights);
+    may.then_some(()).ok_or(Denied::Rights)
+}
+
+/// Nobody gives more than they have, and only administrators let others manage users.
+fn may_give(who: &SignedIn, before: Rights, after: Rights) -> Result<(), Denied> {
+    let more = after.without(before);
+    let managing = more.has(Rights::USERS) && who.rights != Rights::ALL;
+    let may = who.rights.has(Rights::USERS) && who.rights.has(more) && !managing;
+    may.then_some(()).ok_or(Denied::Rights)
+}
+
 impl Inner {
+    fn file(&self) -> Result<&AuthFile, Denied> {
+        self.saved.as_ref().ok_or(Denied::State)
+    }
+
     fn prune(&mut self, now: Instant) {
         self.sessions
             .retain(|s| now < s.seen + SESSION_IDLE && now < s.created + SESSION_AGE);
     }
 
-    fn open(&mut self, ip: IpAddr, browser: &str, passkey: Option<String>) -> String {
+    fn open(&mut self, ip: IpAddr, browser: &str, user: &str, passkey: Option<String>) -> String {
         let now = Instant::now();
         self.prune(now);
-        if self.sessions.len() >= SESSIONS_MAX
-            && let Some(i) = (0..self.sessions.len()).min_by_key(|i| self.sessions[*i].seen)
+        let all = self.sessions.iter().enumerate();
+        let mine = all.filter(|(_, s)| s.user == user);
+        if mine.clone().count() >= SESSIONS_MAX
+            && let Some((i, _)) = mine.min_by_key(|(_, s)| s.seen)
         {
             self.sessions.remove(i);
         }
         let cookie: [u8; 32] = random();
         self.sessions.push(Session {
             id: hex(&random::<8>()),
+            user: user.to_owned(),
             token: Sha256::digest(cookie).into(),
             created: now,
             seen: now,
@@ -654,7 +1094,10 @@ mod tests {
     async fn ready(dir: &Dir) -> (Auth, String) {
         let a = Auth::load(&dir.0, CHEAP).unwrap();
         let code = a.code().unwrap();
-        let cookie = a.setup(IP, "Test", &code, PASSWORD.into()).await.unwrap();
+        let cookie = a
+            .setup(IP, "Test", &code, FIRST, PASSWORD.into())
+            .await
+            .unwrap();
         (a, cookie)
     }
 
@@ -662,26 +1105,32 @@ mod tests {
     async fn setup_needs_the_code_and_works_once() {
         let dir = Dir::new();
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        assert_eq!(a.login(IP, "", PASSWORD.into()).await, Err(Denied::State));
         assert_eq!(
-            a.setup(IP, "", "AAAA-AAAA", PASSWORD.into()).await,
+            a.login(IP, "", "", PASSWORD.into()).await,
+            Err(Denied::State)
+        );
+        assert_eq!(
+            a.setup(IP, "", "AAAA-AAAA", FIRST, PASSWORD.into()).await,
             Err(Denied::Wrong)
         );
         assert_eq!(
-            a.setup(IP, "", "", PASSWORD.into()).await,
+            a.setup(IP, "", "", FIRST, PASSWORD.into()).await,
             Err(Denied::Wrong)
         );
         let code = a.code().unwrap();
         assert_eq!(
-            a.setup(IP, "", &code, "short".into()).await,
+            a.setup(IP, "", &code, FIRST, "short".into()).await,
             Err(Denied::Unfit)
         );
         // Typed by hand.
         let typed = code.to_lowercase().replace('-', " ");
-        let cookie = a.setup(IP, "", &typed, PASSWORD.into()).await.unwrap();
+        let cookie = a
+            .setup(IP, "", &typed, FIRST, PASSWORD.into())
+            .await
+            .unwrap();
         assert!(a.session(&cookie).is_some());
         assert_eq!(
-            a.setup(IP, "", &code, PASSWORD.into()).await,
+            a.setup(IP, "", &code, FIRST, PASSWORD.into()).await,
             Err(Denied::State)
         );
         assert!(a.code().is_none());
@@ -690,7 +1139,7 @@ mod tests {
         let b = Auth::load(&dir.0, CHEAP).unwrap();
         assert!(b.code().is_none() && !b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
-        assert!(b.login(IP, "", PASSWORD.into()).await.is_ok());
+        assert!(b.login(IP, "", "", PASSWORD.into()).await.is_ok());
     }
 
     #[tokio::test]
@@ -699,8 +1148,8 @@ mod tests {
         let a = Auth::load(&dir.0, CHEAP).unwrap();
         let code = a.code().unwrap();
         let (x, y) = tokio::join!(
-            a.setup(IP, "", &code, "first password".into()),
-            a.setup(OTHER, "", &code, "second password".into())
+            a.setup(IP, "", &code, "one", "first password".into()),
+            a.setup(OTHER, "", &code, "two", "second password".into())
         );
         assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1);
     }
@@ -733,16 +1182,16 @@ mod tests {
         let (a, _) = ready(&dir).await;
         for _ in 0..3 {
             assert_eq!(
-                a.login(OTHER, "", "wrong password".into()).await,
+                a.login(OTHER, "", "", "wrong password".into()).await,
                 Err(Denied::Wrong)
             );
         }
         // Also the right password has to wait now.
         assert!(matches!(
-            a.login(OTHER, "", PASSWORD.into()).await,
+            a.login(OTHER, "", "", PASSWORD.into()).await,
             Err(Denied::Wait(_))
         ));
-        assert!(a.login(IP, "", PASSWORD.into()).await.is_ok());
+        assert!(a.login(IP, "", "", PASSWORD.into()).await.is_ok());
     }
 
     #[test]
@@ -751,7 +1200,7 @@ mod tests {
         let mut now = Instant::now();
         let mut last = Duration::ZERO;
         for _ in 0..40 {
-            t.wrong(IP, now);
+            t.wrong(IP, Some("a"), now);
             let wait = match t.check(IP, now) {
                 Err(Denied::Wait(d)) => d,
                 _ => Duration::ZERO,
@@ -762,14 +1211,25 @@ mod tests {
             assert!(t.check(IP, now).is_ok());
         }
         assert_eq!(last, Throttle::LONGEST);
-        t.right(IP);
+        t.wrong(IP, Some("a"), now);
+        // A login as somebody else does not help.
+        t.right(IP, "b");
+        assert!(t.check(IP, now).is_err());
+        t.right(IP, "a");
+        assert!(t.check(IP, now).is_ok());
+        for of in [Some("a"), Some("b"), Some("a"), None] {
+            t.wrong(IP, of, now);
+        }
+        t.right(IP, "a");
+        assert!(t.check(IP, now).is_err());
+        t.tries.clear();
         assert!(t.tries.is_empty());
         // Neighbours in one IPv6 network count as one; many networks do not fill the memory.
-        t.wrong("2001:db8::1".parse().unwrap(), now);
-        t.wrong("2001:db8::2".parse().unwrap(), now);
+        t.wrong("2001:db8::1".parse().unwrap(), None, now);
+        t.wrong("2001:db8::2".parse().unwrap(), None, now);
         assert_eq!(t.tries.len(), 1);
         for i in 0..5000u16 {
-            t.wrong(Ipv6Addr::new(0x2001, i, 0, 0, 0, 0, 0, 1).into(), now);
+            t.wrong(Ipv6Addr::new(0x2001, i, 0, 0, 0, 0, 0, 1).into(), None, now);
         }
         assert!(t.tries.len() <= Throttle::ADDRESSES);
     }
@@ -779,34 +1239,43 @@ mod tests {
         let dir = Dir::new();
         let (a, first) = ready(&dir).await;
         let second = a
-            .login(IP, "Other\n browser", PASSWORD.into())
+            .login(IP, "Other\n browser", "", PASSWORD.into())
             .await
             .unwrap();
         let (one, two) = (a.session(&first).unwrap(), a.session(&second).unwrap());
-        let list = a.list(&one.id);
+        let list = a.list(&one);
         assert_eq!(list.len(), 2);
         assert_eq!(list.iter().filter(|s| s.current).count(), 1);
         assert_eq!(list[1].browser, "Other browser");
 
         let mut alive = two.alive.clone();
-        assert!(a.end(&two.id));
-        assert!(!a.end(&two.id));
+        assert!(a.end(&two.user, &two.id));
+        assert!(!a.end(&two.user, &two.id));
         assert!(
             alive.changed().await.is_err(),
             "open connections must notice it"
         );
         assert!(a.session(&second).is_none());
 
-        let wrong = a.change_password(IP, "", "not the old one".into(), "a new password".into());
+        let wrong = a.change_password(
+            IP,
+            "",
+            &one,
+            "not the old one".into(),
+            "a new password".into(),
+        );
         assert_eq!(wrong.await, Err(Denied::Wrong));
         let third = a
-            .change_password(IP, "", PASSWORD.into(), "a new password".into())
+            .change_password(IP, "", &one, PASSWORD.into(), "a new password".into())
             .await
             .unwrap();
         assert!(a.session(&first).is_none());
         assert!(a.session(&third).is_some());
-        assert_eq!(a.login(IP, "", PASSWORD.into()).await, Err(Denied::Wrong));
-        assert!(a.login(IP, "", "a new password".into()).await.is_ok());
+        assert_eq!(
+            a.login(IP, "", "", PASSWORD.into()).await,
+            Err(Denied::Wrong)
+        );
+        assert!(a.login(IP, "", "", "a new password".into()).await.is_ok());
     }
 
     #[tokio::test]
@@ -814,14 +1283,16 @@ mod tests {
         use crate::passkey::tests::{SoftKey, site};
         let dir = Dir::new();
         let (a, first) = ready(&dir).await;
-        let me = a.session(&first).unwrap().id;
+        let me = a.session(&first).unwrap();
         let (key, site) = (SoftKey::new(), site());
-        let wrong = a.new_passkey(IP, "wrong password".into(), &me).await;
+        let wrong = a.new_passkey(IP, &me, "wrong password".into()).await;
         assert_eq!(wrong, Err(Denied::Wrong));
-        let question = a.new_passkey(IP, PASSWORD.into(), &me).await.unwrap();
+        let question = a.new_passkey(IP, &me, PASSWORD.into()).await.unwrap();
         let new = key.make(&question, &site);
         // The question belongs to one session, and nobody can use one for a login.
-        assert_eq!(a.add_passkey(&new, "other", &site), Err(Denied::Wrong));
+        let other = a.login(IP, "", "", PASSWORD.into()).await.unwrap();
+        let other = a.session(&other).unwrap();
+        assert_eq!(a.add_passkey(&new, &other, &site), Err(Denied::Wrong));
         let public = key.make(&a.passkey_question(), &site);
         assert_eq!(a.add_passkey(&public, &me, &site), Err(Denied::Wrong));
         assert_eq!(a.add_passkey(&new, &me, &site), Ok(()));
@@ -831,8 +1302,11 @@ mod tests {
 
         // They are still there after a restart and with a new password.
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        let new = a.change_password(IP, "", PASSWORD.into(), "a new password".into());
+        let first = a.login(IP, "", "", PASSWORD.into()).await.unwrap();
+        let me = a.session(&first).unwrap();
+        let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
         let owner = new.await.unwrap();
+        let me = a.session(&owner).unwrap();
         let answer = key.answer(&a.passkey_question(), &site);
         let cookie = a.passkey_login(IP, "", &answer, &site).unwrap();
         assert!(a.session(&cookie).is_some());
@@ -850,29 +1324,291 @@ mod tests {
         let r = a.passkey_login(OTHER, "", &answer, &site);
         assert!(matches!(r, Err(Denied::Wait(_))));
 
-        let id = a.passkeys()[0].id.clone();
-        assert_eq!(a.remove_passkey("other"), Ok(false));
-        assert_eq!(a.remove_passkey(&id), Ok(true));
+        let id = a.passkeys(&me)[0].id.clone();
+        assert_eq!(a.remove_passkey(&me, "other"), Ok(false));
+        assert_eq!(a.remove_passkey(&me, &id), Ok(true));
         assert!(a.session(&cookie).is_none());
         assert!(a.session(&owner).is_some());
         assert_eq!(a.passkey_login(IP, "", &answer, &site), Err(Denied::Wrong));
     }
 
+    /// `[password]` and maybe `[[passkeys]]` were all there was.
     #[tokio::test]
-    async fn a_file_from_before_passkeys_still_works() {
+    async fn the_owner_from_before_users_becomes_an_administrator() {
+        use crate::passkey::tests::{SoftKey, site};
         let dir = Dir::new();
-        ready(&dir).await;
-        let path = dir.0.join("auth.toml");
-        let text = std::fs::read_to_string(&path).unwrap();
-        let old: String = text
-            .lines()
-            .filter(|l| !l.starts_with("passkeys"))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        assert_ne!(old, text);
-        std::fs::write(&path, old).unwrap();
+        let (a, first) = ready(&dir).await;
+        let me = a.session(&first).unwrap();
+        let (key, site) = (SoftKey::new(), site());
+        let question = a.new_passkey(IP, &me, PASSWORD.into()).await.unwrap();
+        a.add_passkey(&key.make(&question, &site), &me, &site)
+            .unwrap();
+        #[derive(Serialize)]
+        struct Old {
+            password: Stored,
+            passkeys: Vec<Passkey>,
+        }
+        let user = a.inner().file().unwrap().users[0].clone();
+        for passkeys in [user.passkeys, Vec::new()] {
+            let count = passkeys.len();
+            let old = Old {
+                password: user.password.clone(),
+                passkeys,
+            };
+            let mut text = toml::to_string(&old).unwrap();
+            if count == 0 {
+                // Even older: there were no passkeys either.
+                text = text.replace("passkeys = []\n", "");
+                assert!(!text.contains("passkeys"));
+            }
+            let path = dir.0.join("auth.toml");
+            std::fs::write(&path, &text).unwrap();
+            let mut ids = Vec::new();
+            // The second time it is a new file already.
+            for _ in 0..2 {
+                let a = Auth::load(&dir.0, CHEAP).unwrap();
+                assert!(!a.needs_setup() && a.code().is_none());
+                assert_ne!(std::fs::read_to_string(&path).unwrap(), text);
+                // The version before can still read it.
+                let now = std::fs::read_to_string(&path).unwrap();
+                let before: OneOwner = toml::from_str(&now).unwrap();
+                assert!(before.password.matches(PASSWORD) && before.passkeys.len() == count);
+                // The owner knows no name.
+                for name in ["", "admin", " Admin "] {
+                    let c = a.login(IP, "", name, PASSWORD.into()).await.unwrap();
+                    let who = a.session(&c).unwrap();
+                    assert_eq!((who.rights, &who.name[..]), (Rights::ALL, "admin"));
+                    assert_eq!(a.passkeys(&who).len(), count);
+                    ids.push(who.user);
+                }
+                if count == 1 {
+                    let answer = key.answer(&a.passkey_question(), &site);
+                    assert!(a.passkey_login(IP, "", &answer, &site).is_ok());
+                }
+            }
+            ids.dedup();
+            assert_eq!(ids, ["gluur"]);
+        }
+    }
+
+    /// Adds a user and logs in.
+    async fn add(a: &Auth, by: &SignedIn, name: &str, rights: Rights) -> (SignedIn, String) {
+        a.add_user(IP, by, name, rights, PASSWORD.into())
+            .await
+            .unwrap();
+        let c = a.login(IP, "", name, PASSWORD.into()).await.unwrap();
+        (a.session(&c).unwrap(), c)
+    }
+
+    fn rights(r: Rights) -> Change {
+        Change {
+            rights: Some(r),
+            ..Change::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_gives_more_than_they_have() {
+        let dir = Dir::new();
+        let (a, first) = ready(&dir).await;
+        let admin = a.session(&first).unwrap();
+        let some = Rights::WATCH.and(Rights::POWER).and(Rights::USERS);
+        let (manager, _) = add(&a, &admin, "Manager", some).await;
+        let (viewer, _) = add(&a, &admin, "Viewer", Rights::WATCH).await;
+        let no = Err(Denied::Rights);
+        let add = |who: SignedIn, r: Rights| {
+            let a = &a;
+            async move { a.add_user(IP, &who, "new", r, PASSWORD.into()).await }
+        };
+        for (who, r) in [
+            (&viewer, Rights::NONE),
+            (&viewer, Rights::WATCH),
+            (&manager, Rights::ALL),
+            (&manager, Rights::UPDATES),
+            // This one has it, but is no administrator.
+            (&manager, Rights::USERS),
+        ] {
+            assert_eq!(add(who.clone(), r).await, no, "{r:?}");
+        }
+        // Whoever may do more cannot be changed, and with that not taken over.
+        for change in [
+            Change {
+                secret: Some("a new password".into()),
+                ..Change::default()
+            },
+            Change {
+                enabled: Some(false),
+                ..Change::default()
+            },
+            Change {
+                name: Some("x".into()),
+                ..Change::default()
+            },
+            rights(Rights::NONE),
+        ] {
+            let r = a.change_user(IP, &manager, &admin.user, change).await;
+            assert_eq!(r, Err(Denied::Rights));
+        }
+        assert_eq!(a.delete_user(&manager, &admin.user), Err(Denied::Rights));
+        let id = &viewer.user;
+        for r in [Rights::ALL, Rights::INPUT, Rights::USERS] {
+            let given = a.change_user(IP, &manager, id, rights(r)).await;
+            assert_eq!(given, Err(Denied::Rights));
+        }
+        // Neither for oneself.
+        let more = rights(some.and(Rights::UPDATES));
+        let own = a.change_user(IP, &manager, &manager.user, more).await;
+        assert_eq!(own, Err(Denied::Rights));
+        // Power brings the screen with it.
+        let give = a.change_user(IP, &manager, id, rights(Rights::POWER));
+        assert_eq!(give.await, Ok("Viewer".into()));
+        let c = a.login(IP, "", "viewer", PASSWORD.into()).await.unwrap();
+        let viewer = a.session(&c).unwrap();
+        assert_eq!(viewer.rights, Rights::POWER.and(Rights::WATCH));
+        assert_eq!(a.delete_user(&manager, id), Ok("Viewer".into()));
+        assert_eq!(a.delete_user(&manager, id), Err(Denied::Gone));
+        assert!(viewer.still().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_change_reaches_open_sessions_at_once() {
+        let dir = Dir::new();
+        let (a, first) = ready(&dir).await;
+        let admin = a.session(&first).unwrap();
+        let (one, cookie) = add(&a, &admin, "one", Rights::WATCH.and(Rights::IMAGES)).await;
+        let (two, _) = add(&a, &admin, "two", Rights::WATCH).await;
+        let id = one.user.clone();
+
+        // Fewer rights: what runs ends, and the login stays.
+        a.change_user(IP, &admin, &id, rights(Rights::WATCH))
+            .await
+            .unwrap();
+        assert!(one.still().is_err() && two.still().is_ok() && admin.still().is_ok());
+        // A right password does not help somebody whose rights just changed.
+        let late = a.check(IP, &one, PASSWORD.into()).await;
+        assert_eq!(late, Err(Denied::Rights));
+        let one = a.session(&cookie).unwrap();
+        assert_eq!(one.rights, Rights::WATCH);
+
+        // Disabled: the login ends, and a new one looks like a wrong password.
+        let enabled = |on| Change {
+            enabled: Some(on),
+            ..Change::default()
+        };
+        a.change_user(IP, &admin, &id, enabled(false))
+            .await
+            .unwrap();
+        assert!(one.still().is_err() && a.session(&cookie).is_none());
+        let r = a.login(OTHER, "", "one", PASSWORD.into()).await;
+        assert_eq!(r, Err(Denied::Wrong));
+        a.change_user(IP, &admin, &id, enabled(true)).await.unwrap();
+        assert!(a.session(&cookie).is_none());
+        let c = a.login(IP, "", "one", PASSWORD.into()).await.unwrap();
+
+        // A new password from somebody else.
+        let change = Change {
+            secret: Some("a new password".into()),
+            name: Some("ONE more".into()),
+            ..Change::default()
+        };
+        a.change_user(IP, &admin, &id, change).await.unwrap();
+        assert!(a.session(&c).is_none());
+        // Also after a restart.
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        assert!(a.login(IP, "", PASSWORD.into()).await.is_ok());
+        let r = a.login(IP, "", "one more", "a new password".into()).await;
+        assert!(r.is_ok());
+        let r = a.login(IP, "", "one", "a new password".into()).await;
+        assert_eq!(r, Err(Denied::Wrong));
+    }
+
+    #[tokio::test]
+    async fn one_administrator_stays() {
+        let dir = Dir::new();
+        let (a, first) = ready(&dir).await;
+        let admin = a.session(&first).unwrap();
+        let off = || Change {
+            enabled: Some(false),
+            ..Change::default()
+        };
+        let less = || rights(Rights::ALL.without(Rights::UPDATES));
+        let refused = async |who: &SignedIn| {
+            for c in [off(), less()] {
+                let r = a.change_user(IP, who, &admin.user, c).await;
+                assert_eq!(r, Err(Denied::Last));
+            }
+            assert_eq!(a.delete_user(who, &admin.user), Err(Denied::Last));
+        };
+        refused(&admin).await;
+        let (second, _) = add(&a, &admin, "second", Rights::ALL).await;
+        a.change_user(IP, &admin, &second.user, off())
+            .await
+            .unwrap();
+        // One that is disabled does not count.
+        refused(&admin).await;
+        let on = Change {
+            enabled: Some(true),
+            ..Change::default()
+        };
+        a.change_user(IP, &admin, &second.user, on).await.unwrap();
+        a.change_user(IP, &admin, &admin.user, less())
+            .await
+            .unwrap();
+        assert!(admin.still().is_err());
+    }
+
+    #[tokio::test]
+    async fn names_are_checked_and_an_unknown_one_takes_as_long() {
+        let dir = Dir::new();
+        // Expensive enough to see a difference.
+        let cost = Cost {
+            memory_kib: 8 * 1024,
+            passes: 2,
+        };
+        let a = Auth::load(&dir.0, cost).unwrap();
+        let code = a.code().unwrap();
+        let bad = ["", " ", "a\nb", "a\"b", &"x".repeat(33)[..]];
+        for name in bad {
+            let r = a.setup(IP, "", &code, name, PASSWORD.into()).await;
+            assert_eq!(r, Err(Denied::UserName), "{name:?}");
+        }
+        let c = a.setup(IP, "", &code, " Zoë ", PASSWORD.into()).await;
+        let me = a.session(&c.unwrap()).unwrap();
+        assert_eq!(me.name, "Zoë");
+        let new = async |name: &str| {
+            a.add_user(IP, &me, name, Rights::NONE, PASSWORD.into())
+                .await
+        };
+        for name in bad {
+            assert_eq!(new(name).await, Err(Denied::UserName));
+        }
+        assert_eq!(new("ZOË").await, Err(Denied::Taken));
+        // With two users an empty name is nobody.
+        assert_eq!(new("two").await, Ok(()));
+        // The other tests run at the same time. So the names take turns, and the fastest try of each counts.
+        let names = ["two", "three", ""];
+        let mut best = [Duration::MAX; 3];
+        let alike = |b: &[Duration; 3]| b.iter().max() < b.iter().min().map(|m| *m * 2).as_ref();
+        for round in 0..30 {
+            for (name, best) in names.iter().zip(&mut best) {
+                let from = Instant::now();
+                let r = a.login(IP, "", name, "wrong password".into()).await;
+                *best = from.elapsed().min(*best);
+                assert_eq!(r, Err(Denied::Wrong));
+                a.inner().throttle.tries.clear();
+            }
+            if round >= 4 && alike(&best) {
+                break;
+            }
+        }
+        assert!(alike(&best), "{best:?}");
+        for i in 0..USERS_MAX - 2 {
+            // Without the slow password.
+            let mut inner = a.inner();
+            let mut user = inner.file().unwrap().users[1].clone();
+            (user.id, user.name) = (i.to_string(), i.to_string());
+            inner.saved.as_mut().unwrap().users.push(user);
+        }
+        assert_eq!(new("too many").await, Err(Denied::Users));
     }
 
     #[tokio::test]
@@ -883,21 +1619,24 @@ mod tests {
             assert!(a.session(junk).is_none());
         }
         for _ in 0..40 {
-            a.inner().open(IP, "", None);
+            a.inner().open(IP, "", "somebody else", None);
         }
-        assert_eq!(a.list("").len(), SESSIONS_MAX);
+        assert_eq!(a.inner().sessions.len(), 1 + SESSIONS_MAX);
+        // They did not push out this one.
+        assert!(a.session(&first).is_some());
     }
 
     #[test]
     fn old_sessions_end() {
         let mut inner = Inner {
             saved: None,
+            nobody: Stored::new("", CHEAP).unwrap(),
             code: None,
             sessions: vec![],
             throttle: Throttle::default(),
             questions: Questions::default(),
         };
-        inner.open(IP, "", None);
+        inner.open(IP, "", "", None);
         let now = Instant::now();
         inner.prune(now + SESSION_IDLE - Duration::from_secs(5));
         assert_eq!(inner.sessions.len(), 1);

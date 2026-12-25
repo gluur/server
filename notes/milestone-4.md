@@ -9,7 +9,7 @@ Date: 2026-12-25. Everything here was tested with the simulated board only. Ther
 ## How it works
 
 - A person uploads an `.iso` (a CD) or `.img` file (a USB disk) in the browser. The computer can only read it.
-- The page with control inserts and ejects. Listing, uploading and deleting only need a login.
+- The page with control inserts and ejects. Uploading and deleting need the permission `images`, see `users.md`.
 - The web role keeps the images in `<state>/web/images`. It gives the input role an **open file, never a path**, so neither the input role nor
   a driver that works for it can be made to read another file, such as the password.
 - The input role takes only an ordinary file that is not empty and was opened for reading only.

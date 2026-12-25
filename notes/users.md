@@ -1,0 +1,77 @@
+# Users and permissions
+
+There can be several users, each with selectable permissions.
+
+## Who may do what
+
+| Permission | What it allows |
+|---|---|
+| `watch` | the screen |
+| `input` | keyboard and mouse, also pasted text |
+| `power` | the power and the reset button |
+| `drive` | insert and eject images |
+| `images` | upload and delete images |
+| `settings` | network, certificate and the choice of the video |
+| `updates` | install a version and go back |
+| `users` | add, change and delete users |
+
+`input`, `power` and `drive` always bring `watch` with them. The page offers three sets: Viewer (`watch`), Operator (`watch`, `input`, `power`, `drive`) and Administrator (all), or
+single permissions. The device knows no sets: an administrator is somebody who has everything. Everybody cares for the own password, passkeys and logins, and sees only those.
+
+- The first user comes from the setup and is an administrator.
+- The video choice needs `settings` and also control of the computer, because it is the same for all viewers. So an operator cannot change it.
+- A page gets control by itself only if its user has `input`. Others with `power`, `drive` or `settings` can take it. Whoever may only watch never has it.
+
+## Rules for managing users
+
+- It needs the own password, each time.
+- Nobody gives more than they have, and only an administrator gives `users`.
+- Nobody changes a user who may do something that they may not. Otherwise somebody with `users` could set a new password for an administrator and log in with it.
+- The last enabled administrator cannot be deleted, disabled or made less.
+- A new password from somebody else also removes the passkeys of that user, because whoever knew the old one may have added one.
+
+## Where it is checked
+
+`crates/gluur-web/src/http.rs` has one table of all requests, each with what it needs. The table makes the routes, so a request that is not in it does not exist. The messages of an
+open page have the same in `live.rs`. The rights are read again for each request.
+
+A change takes effect at once. It ends open pages, uploads and updates of that user, and with a page its video, held keys and control. When only the permissions or the name changed, the
+login stays and the page comes back by itself with the new rights. A disabled or deleted user, or one with a new password, is logged out. A request whose body arrives slowly is
+checked again after it.
+
+The other roles cannot check users: they only know the web role. They check what they always did, for example that no press is longer than allowed. So whoever takes over the web role
+has the rights of every user. That was so before too.
+
+## Logging in
+
+- A name that nobody has, a disabled user and a wrong password give the same answer after the same time.
+- If there is only one user, the name may be empty. That is for the owner from before there were users, who has no name.
+- Wrong tries still delay only the address they come from, 5 minutes at most, so a stranger cannot lock out a user from elsewhere. A right login now forgets the wrong tries only for the
+  same user. Otherwise a user could log in after every third guess at the password of an administrator, and guess for ever.
+- Each user can have 16 logins at once. There can be 32 users.
+
+## The file
+
+`auth.toml` had one password and the passkeys. At the first start it gets the users, and the owner becomes the administrator `admin` with the same password and passkeys. The file is replaced
+in one step.
+
+It still has the old fields too, for the first administrator. When an update fails its trial, the version before comes back and must read the file. In that version only this administrator
+can log in, and a new password there drops the other users.
+
+## The way back when all administrators lost access
+
+It needs the card in hand: the `[admin]` part of `gluur.toml` on the configuration partition. That part is not built yet; it comes with `gluur import-config`. Until then the only way is
+to delete `web/auth.toml` as root, which also deletes all users.
+
+## The log
+
+It has who logged in, from where, and who did what with power, drive, images, video, network, certificate, updates and users. It never has passwords or keys, and for a failed login not
+the name either, because people type their password there by mistake.
+
+## Tests
+
+- `crates/gluur/tests/users.rs` has a table of every request against every permission, written by hand. The test fails when a request is missing from it. `live.rs` has the same for the
+  messages. Both run through all permissions one by one.
+- Also there: a change ends video, keys, an upload and a slow request at once.
+- In `auth.rs`: moving the old file, also after a second start and for the version before; the rules above; the same time for an unknown name.
+- In a browser: adding, changing and deleting a user while that user watches.

@@ -5,7 +5,7 @@
 /** Give WebRTC this long to show a picture. */
 const PATIENCE = 6000;
 
-/** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
+/** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "rights" | "unsupported"} State */
 
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
@@ -140,6 +140,7 @@ export class Live {
       this.resume ||= this.control.mine;
       this.setControl(NOBODY);
       if (e.code === 4001) return this.set("login");
+      if (e.code === 4004) return this.set("rights");
       if (e.code === 4002) return this.set("full");
       this.tries++;
       this.set("lost");

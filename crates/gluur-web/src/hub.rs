@@ -94,6 +94,10 @@ pub enum ToHub {
         page: PageId,
         /// The login of this page.
         session: String,
+        /// The name of the user, for the log.
+        user: String,
+        /// The user may use keyboard and mouse, so the page gets control if nobody has it.
+        types: bool,
         remote: IpAddr,
         pictures: mpsc::Sender<Direct>,
         accepted: oneshot::Sender<bool>,
@@ -156,6 +160,7 @@ pub enum ToHub {
 
 struct Page {
     session: String,
+    user: String,
     remote: IpAddr,
     pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
@@ -167,6 +172,11 @@ struct Page {
 }
 
 impl Page {
+    /// Writes down who did something.
+    fn log(&self, what: &str) {
+        crate::log(&format!("{:?} at {} {what}", self.user, self.remote));
+    }
+
     fn watches(&self) -> bool {
         self.direct || self.viewer.as_ref().is_some_and(Viewer::is_connected)
     }
@@ -430,6 +440,8 @@ impl Hub {
             ToHub::Join {
                 page,
                 session,
+                user,
+                types,
                 remote,
                 pictures,
                 accepted,
@@ -438,6 +450,7 @@ impl Hub {
                 if ok {
                     let p = Page {
                         session,
+                        user,
                         remote,
                         pictures,
                         viewer: None,
@@ -448,7 +461,7 @@ impl Hub {
                     self.pages.insert(page, p);
                 }
                 let _ = accepted.send(ok);
-                if ok && self.controller().is_none() {
+                if ok && types && self.controller().is_none() {
                     self.give_control(Some(page));
                 }
             }
@@ -498,7 +511,7 @@ impl Hub {
                 let old = self.controller();
                 let mine = |p: PageId| self.pages.get(&p).is_some_and(|p| p.session == me.session);
                 if old != Some(page) && (!again || old.is_none_or(mine)) {
-                    crate::log(&format!("the page from {} controls now", me.remote));
+                    me.log("controls the computer now");
                     self.give_control(Some(page));
                 }
             }
@@ -515,7 +528,7 @@ impl Hub {
             }
             ToHub::Press { page, press } => {
                 if let Some(p) = self.pages.get(&page) {
-                    crate::log(&format!("{} asks for a {press:?} press", p.remote));
+                    p.log(&format!("asks for a {press:?} press"));
                 }
                 self.pass_on(ToInput::Press(press));
             }
@@ -526,17 +539,22 @@ impl Hub {
                 file,
             } => {
                 if let Some(p) = self.pages.get(&page) {
-                    crate::log(&format!("{} inserts {}", p.remote, image.name()));
+                    p.log(&format!("inserts {}", image.name()));
                 }
                 let Some(file) = file else {
                     return self.drive_problem();
                 };
                 self.tell_drive(&ToDrive::Insert { image, cd }, Some(&file));
             }
-            ToHub::Eject { force, .. } => self.tell_drive(&ToDrive::Eject { force }, None),
+            ToHub::Eject { page, force } => {
+                if let Some(p) = self.pages.get(&page) {
+                    p.log(if force { "ejects by force" } else { "ejects" });
+                }
+                self.tell_drive(&ToDrive::Eject { force }, None);
+            }
             ToHub::Quality { page, quality } => {
                 if let Some(p) = self.pages.get(&page) {
-                    crate::log(&format!("{} chooses: {}", p.remote, quality.name()));
+                    p.log(&format!("chooses: {}", quality.name()));
                 }
                 self.show_desk(|d| d.quality = d.quality.and(Some(quality)));
             }

@@ -10,6 +10,7 @@ import { Live } from "./live.js";
 import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
 import { goBack, install, restarted, showVersion } from "./update.js";
+import { closeUser, listUsers, sendUser, setMe } from "./users.js";
 
 const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
@@ -54,7 +55,27 @@ async function start() {
   if (r.data.setup) return show(setup);
   get("passkey-login", HTMLElement).hidden = !r.data.passkeys || Boolean(obstacle());
   if (!r.data.signedIn) return show(login);
+  enter(r.data.user);
   openLive();
+}
+
+/** @type {import("./users.js").Me} Whoever is logged in. */
+let me = { id: "", name: "", rights: [] };
+
+/** @param {string} right */
+const may = (right) => me.rights.includes(right);
+
+/** Shows only what this user may do. The device checks it too. @param {import("./users.js").Me} who */
+function enter(who) {
+  me = who;
+  setMe(me);
+  for (const e of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-needs]"))) {
+    e.classList.toggle("forbidden", !(e.dataset.needs ?? "").split(" ").some(may));
+  }
+  // For programs that keep passwords. The attribute stays when a form is reset.
+  for (const e of document.querySelectorAll("input[name=username][hidden]")) e.setAttribute("value", me.name);
+  get("me", HTMLElement).textContent = `You are ${me.name}.`;
+  if (!may("users")) closeUser();
 }
 
 /**
@@ -77,16 +98,16 @@ function onSubmit(form, send) {
 
 onSubmit(setup, async () => {
   if (value("setup-password") !== value("setup-again")) return "The passwords are not the same.";
-  const r = await call("POST", "/api/setup", { code: value("setup-code"), password: value("setup-password") });
+  const r = await call("POST", "/api/setup", { code: value("setup-code"), name: value("setup-name"), password: value("setup-password") });
   if (!r.ok) return problem(r, "That code is not right.");
-  openLive();
+  await start();
   return "";
 });
 
 onSubmit(login, async () => {
-  const r = await call("POST", "/api/login", { password: value("login-password") });
-  if (!r.ok) return problem(r, "That password is not right.");
-  openLive();
+  const r = await call("POST", "/api/login", { name: value("login-name"), password: value("login-password") });
+  if (!r.ok) return problem(r, "The name or the password is not right.");
+  await start();
   return "";
 });
 
@@ -94,7 +115,7 @@ get("passkey-login", HTMLButtonElement).addEventListener("click", async () => {
   const text = /** @type {HTMLElement} */ (login.querySelector(".problem"));
   text.textContent = "";
   text.textContent = await passkeyLogin();
-  if (!text.textContent) openLive();
+  if (!text.textContent) start();
 });
 
 get("retry", HTMLButtonElement).addEventListener("click", start);
@@ -102,11 +123,19 @@ get("retry", HTMLButtonElement).addEventListener("click", start);
 // ---- The screen of the computer ----
 
 const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState, showControl);
-const input = new InputSender(stage, (data) => live.send(data), () => live.size(), () => get("keys-open", HTMLElement).focus());
+const input = new InputSender(stage, (data) => { if (may("input")) live.send(data); }, () => live.size(), () => get("keys-open", HTMLElement).focus());
 
 function openLive() {
   show(livePage);
-  live.start();
+  if (may("watch")) {
+    live.start();
+  } else {
+    live.stop();
+    notice.hidden = false;
+    noticeText.textContent = "You may not see the screen of the computer.";
+    noticeButton.hidden = true;
+    statusLine.textContent = "";
+  }
   backToScreen();
   confirmNetwork();
 }
@@ -137,10 +166,16 @@ function showState(state) {
     lost: "Connection lost. Trying again\u2026",
     full: "Too many pages are open. Close one and try again.",
     login: "",
+    rights: "",
     unsupported: "This network blocks live video, and this browser cannot show it another way. Try Chrome, Edge or Safari.",
   };
   if (state === "login") {
     show(login);
+    return;
+  }
+  // Somebody changed what this user may do.
+  if (state === "rights") {
+    start();
     return;
   }
   notice.hidden = state === "live";
@@ -203,13 +238,15 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
   const works = mine && ready;
+  const controls = ["input", "power", "drive", "settings"].some(may);
   if (!mine) input.forget();
-  get("watching", HTMLElement).hidden = works || !connected;
+  get("watching", HTMLElement).hidden = works || !connected || !controls;
   get("watching-text", HTMLElement).textContent = mine
     ? "Keyboard and mouse do not work at the moment. Gluur is starting them again."
     : taken ? "Another browser controls the computer." : "Nobody controls the computer.";
   get("take-control", HTMLButtonElement).hidden = mine;
-  for (const id of ["keyboard", "keys-open", "power-open", "drive-open"]) get(id, HTMLButtonElement).disabled = !works;
+  get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
+  for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
   for (const id of ["keyboard", "keys-open"]) get(id, HTMLButtonElement).hidden = !usb;
   const usbTexts = {
     none: "This device has no keyboard and mouse for the computer.",
@@ -219,12 +256,13 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   };
   const usbText = usbTexts[usb ?? "none"];
   const usbLine = get("usb", HTMLElement);
-  usbLine.hidden = !works || !usbText || live.state !== "live";
+  usbLine.hidden = !works || !may("input") || !usbText || live.state !== "live";
   if (usbLine.textContent !== usbText) usbLine.textContent = usbText;
   get("power-open", HTMLButtonElement).hidden = !power;
-  get("drive-open", HTMLButtonElement).hidden = !inDrive;
-  drive.show(inDrive);
-  if (!works || !inDrive) drivePanel.hidePopover();
+  get("drive-open", HTMLButtonElement).hidden = !inDrive && may("watch");
+  // Who has no control can only upload and delete.
+  drive.show(works ? inDrive : null);
+  if (!works && !may("images")) drivePanel.hidePopover();
   if (!works) keysPanel.hidePopover();
   if (!works || !power) return powerPanel.hidePopover();
 
@@ -286,6 +324,7 @@ powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
 // ---- The virtual drive ----
 
 const drive = new DrivePanel({
+  may,
   insert: (name, cd) => live.insert(name, cd),
   eject: (force) => live.eject(force),
   login: () => show(login),
@@ -346,16 +385,20 @@ function openSettings() {
   settings.showModal();
   listSessions();
   listPasskeys();
-  showCertificate();
-  showVersion();
-  showNetwork().then(fillNetwork);
+  if (may("users")) listUsers();
+  closeUser();
+  if (may("updates")) showVersion();
+  if (may("settings")) {
+    showCertificate();
+    showNetwork().then(fillNetwork);
+  }
   for (const d of settings.querySelectorAll("details")) d.open = false;
 }
 get("settings-open", HTMLButtonElement).addEventListener("click", openSettings);
 
 /** Somebody who comes with new network settings must confirm them, so show that at once. */
 async function confirmNetwork() {
-  if ((await showNetwork()) !== "trial" || settings.open || livePage.hidden) return;
+  if (!may("settings") || (await showNetwork()) !== "trial" || settings.open || livePage.hidden) return;
   openSettings();
   get("network", HTMLElement).scrollIntoView();
 }
@@ -459,7 +502,7 @@ async function listPasskeys() {
 }
 
 onSubmit(get("passkey", HTMLFormElement), async () => {
-  const r = await addPasskey(value("passkey-name"), value("passkey-password"), passkeys);
+  const r = await addPasskey(value("passkey-name"), value("passkey-password"), passkeys, me);
   if (typeof r === "string") return r;
   if (r.error === "login") show(login);
   if (!r.ok) return problem(r, "The password is not right.");
@@ -524,6 +567,8 @@ onSubmit(get("back", HTMLFormElement), async () => {
   if (!text) restarting("Starting the version before\u2026", "Log in again afterwards.");
   return text;
 });
+
+onSubmit(get("user", HTMLFormElement), sendUser);
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {
   await call("POST", "/api/logout", {});

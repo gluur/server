@@ -9,19 +9,23 @@ use std::task::Poll;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State, WebSocketUpgrade};
+use axum::extract::{
+    DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State, WebSocketUpgrade,
+};
+use axum::handler::Handler;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{self, get};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
@@ -30,11 +34,12 @@ use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
-use crate::auth::{Denied, PasskeyInfo, SessionInfo, SignedIn};
+use crate::auth::{Change, Denied, FIRST, PasskeyInfo, SessionInfo, SignedIn, UserInfo};
 use crate::cert::{self, Certificate};
 use crate::media::{NewImage, Problem, Received};
 use crate::network;
 use crate::passkey::{Answer, New, Site};
+use crate::rights::{Need, Rights};
 use crate::update::Failed;
 use crate::{App, files, live};
 
@@ -124,6 +129,12 @@ impl From<Denied> for Refusal {
             Denied::Storage => Refusal(StatusCode::INTERNAL_SERVER_ERROR, "storage", None),
             Denied::Name => Refusal(StatusCode::CONFLICT, "address", None),
             Denied::Many => Refusal(StatusCode::CONFLICT, "passkeys", None),
+            Denied::Rights => Refusal(StatusCode::FORBIDDEN, "rights", None),
+            Denied::Last => Refusal(StatusCode::CONFLICT, "last", None),
+            Denied::UserName => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "user-name", None),
+            Denied::Taken => Refusal(StatusCode::CONFLICT, "taken", None),
+            Denied::Users => Refusal(StatusCode::CONFLICT, "users", None),
+            Denied::Gone => Refusal(StatusCode::NOT_FOUND, "gone", None),
         }
     }
 }
@@ -137,13 +148,51 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-impl FromRequestParts<Arc<App>> for SignedIn {
+/// Before every request of the API: only who may do it gets further.
+async fn permit(
+    State((app, need)): State<(Arc<App>, Need)>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let who = cookie(request.headers()).and_then(|c| app.auth.session(c));
+    if need != Need::Nothing {
+        let Some(who) = &who else {
+            return Refusal(StatusCode::UNAUTHORIZED, "login", None).into_response();
+        };
+        if !need.allows(who.rights) {
+            return Refusal::from(Denied::Rights).into_response();
+        }
+    }
+    if let Some(who) = who {
+        request.extensions_mut().insert(who);
+    }
+    next.run(request).await
+}
+
+/// `permit` has found out who it is.
+impl<S: Sync> FromRequestParts<S> for SignedIn {
     type Rejection = Refusal;
 
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Refusal> {
-        cookie(&parts.headers)
-            .and_then(|c| app.auth.session(c))
-            .ok_or(Refusal(StatusCode::UNAUTHORIZED, "login", None))
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Refusal> {
+        let who = parts.extensions.get::<SignedIn>().cloned();
+        who.ok_or(Refusal(StatusCode::UNAUTHORIZED, "login", None))
+    }
+}
+
+/// The body of a request. It can take long to arrive, so afterwards the user must still have the same rights.
+struct Given<T>(T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Given<T> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let who = request.extensions().get::<SignedIn>().cloned();
+        let body = Json::<T>::from_request(request, state).await;
+        let Json(body) = body.map_err(IntoResponse::into_response)?;
+        if let Some(Err(d)) = who.map(|w| w.still()) {
+            return Err(Refusal::from(d).into_response());
+        }
+        Ok(Given(body))
     }
 }
 
@@ -272,6 +321,7 @@ const ASSETS: &[Asset] = assets! {
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",
+    "/users.js" "users.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
     "/wordmark.svg" "wordmark.svg" "image/svg+xml",
 };
@@ -290,36 +340,68 @@ fn asset(a: &'static Asset, tag: &HeaderValue, headers: &HeaderMap) -> Response 
     r
 }
 
+/// Makes the list of all requests, so that none can exist without saying what it needs.
+macro_rules! api {
+    ($($method:ident $path:literal $need:expr => $handler:expr;)*) => {
+        /// Method, path and what it needs.
+        pub const API: &[(&str, &str, Need)] = &[$((stringify!($method), $path, $need),)*];
+
+        fn api(app: &Arc<App>) -> Router<Arc<App>> {
+            Router::new()$(.route(
+                $path,
+                routing::$method($handler)
+                    .route_layer(middleware::from_fn_with_state((app.clone(), $need), permit)),
+            ))*
+        }
+    };
+}
+
+const SETTINGS: Need = Need::All(Rights::SETTINGS);
+const IMAGES: Need = Need::All(Rights::IMAGES);
+const UPDATES: Need = Need::All(Rights::UPDATES);
+const USERS: Need = Need::All(Rights::USERS);
+
+api! {
+    get "/api/state" Need::Nothing => state;
+    post "/api/setup" Need::Nothing => setup;
+    post "/api/login" Need::Nothing => login;
+    post "/api/passkey-login/new" Need::Nothing => passkey_question;
+    post "/api/passkey-login" Need::Nothing => passkey_login;
+    // Everybody cares for the own login.
+    post "/api/logout" Need::Login => logout;
+    post "/api/password" Need::Login => password;
+    get "/api/sessions" Need::Login => sessions;
+    delete "/api/sessions/{id}" Need::Login => end_session;
+    get "/api/passkeys" Need::Login => passkeys;
+    post "/api/passkeys" Need::Login => add_passkey;
+    post "/api/passkeys/new" Need::Login => new_passkey;
+    delete "/api/passkeys/{id}" Need::Login => remove_passkey;
+    get "/api/users" USERS => users;
+    post "/api/users" USERS => new_user;
+    post "/api/users/{id}" USERS => change_user;
+    delete "/api/users/{id}" USERS => delete_user;
+    get "/api/certificate" SETTINGS => certificate;
+    // This one has a larger body.
+    post "/api/certificate" SETTINGS => new_certificate.layer(DefaultBodyLimit::max(2 * cert::SIZE));
+    post "/api/certificate/reset" SETTINGS => reset_certificate;
+    get "/api/network" SETTINGS => show_network;
+    post "/api/network" SETTINGS => new_network;
+    post "/api/network/scan" SETTINGS => scan_network;
+    post "/api/network/keep" SETTINGS => keep_network;
+    get "/api/update" UPDATES => version;
+    put "/api/update" UPDATES => update;
+    post "/api/update/permit" UPDATES => update_permit;
+    post "/api/update/back" UPDATES => go_back;
+    get "/api/images" Need::Any(Rights::DRIVE.and(Rights::IMAGES)) => images;
+    post "/api/images" IMAGES => new_image;
+    put "/api/images/{name}" IMAGES => image_part;
+    delete "/api/images/{name}" IMAGES => delete_image;
+    // Its messages need more, see `live`.
+    get "/api/live" Need::All(Rights::WATCH) => live_connection;
+}
+
 pub fn router(app: Arc<App>) -> Router {
-    let mut r = Router::new()
-        .route("/api/state", get(state))
-        .route("/api/setup", post(setup))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout))
-        .route("/api/password", post(password))
-        .route("/api/sessions", get(sessions))
-        .route("/api/sessions/{id}", delete(end_session))
-        .route("/api/passkeys", get(passkeys).post(add_passkey))
-        .route("/api/passkeys/new", post(new_passkey))
-        .route("/api/passkeys/{id}", delete(remove_passkey))
-        .route("/api/passkey-login", post(passkey_login))
-        .route("/api/passkey-login/new", post(passkey_question))
-        .route(
-            "/api/certificate",
-            get(certificate)
-                .post(new_certificate)
-                .layer(DefaultBodyLimit::max(2 * cert::SIZE)),
-        )
-        .route("/api/certificate/reset", post(reset_certificate))
-        .route("/api/update", get(version).put(update))
-        .route("/api/update/permit", post(update_permit))
-        .route("/api/update/back", post(go_back))
-        .route("/api/network", get(show_network).post(new_network))
-        .route("/api/network/scan", post(scan_network))
-        .route("/api/network/keep", post(keep_network))
-        .route("/api/images", get(images).post(new_image))
-        .route("/api/images/{name}", put(image_part).delete(delete_image))
-        .route("/api/live", get(live_connection));
+    let mut r = api(&app);
     for a in ASSETS {
         let tag = format!("\"{}\"", files::hex(&Sha256::digest(a.data)[..8]));
         let tag = HeaderValue::try_from(tag).expect("a quoted number");
@@ -348,6 +430,7 @@ async fn state(
     let state = json!({
         "setup": app.auth.needs_setup(),
         "signedIn": who.is_ok(),
+        "user": who.ok().map(|w| json!({ "id": w.user, "name": w.name, "rights": w.rights })),
         "passkeys": site.is_ok_and(|s| app.auth.has_passkeys(&s)),
     });
     Json(state).into_response()
@@ -363,6 +446,9 @@ fn with_cookie(value: &str, keep: bool) -> Response {
 #[serde(deny_unknown_fields)]
 struct Setup {
     code: String,
+    /// Of the first user.
+    #[serde(default)]
+    name: Option<String>,
     password: String,
 }
 
@@ -370,11 +456,12 @@ async fn setup(
     State(app): State<Arc<App>>,
     ends: Ends,
     Browser(browser): Browser,
-    Json(b): Json<Setup>,
+    Given(b): Given<Setup>,
 ) -> Result<Response, Refusal> {
+    let (ip, name) = (ends.remote.ip(), b.name.as_deref().unwrap_or(FIRST));
     let c = app
         .auth
-        .setup(ends.remote.ip(), &browser, &b.code, b.password)
+        .setup(ip, &browser, &b.code, name, b.password)
         .await?;
     app.hide_code();
     crate::log("the setup is done");
@@ -384,6 +471,9 @@ async fn setup(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
+    /// Not needed if there is only one user.
+    #[serde(default)]
+    name: String,
     password: String,
 }
 
@@ -391,17 +481,20 @@ async fn login(
     State(app): State<Arc<App>>,
     ends: Ends,
     Browser(browser): Browser,
-    Json(b): Json<Login>,
+    Given(b): Given<Login>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip().to_canonical();
-    match app.auth.login(ip, &browser, b.password).await {
+    match app.auth.login(ip, &browser, &b.name, b.password).await {
         Ok(c) => {
-            crate::log(&format!("login from {ip}"));
+            if let Some(who) = app.auth.session(&c) {
+                who.log(&format!("logs in from {ip}"));
+            }
             Ok(with_cookie(&c, true))
         }
         Err(d) => {
             if d == Denied::Wrong {
-                crate::log(&format!("wrong password from {ip}"));
+                // Not the name: people type their password there by mistake.
+                crate::log(&format!("wrong name or password from {ip}"));
             }
             Err(d.into())
         }
@@ -409,7 +502,7 @@ async fn login(
 }
 
 async fn logout(State(app): State<Arc<App>>, who: SignedIn) -> Response {
-    app.auth.end(&who.id);
+    app.auth.end(&who.user, &who.id);
     with_cookie("", false)
 }
 
@@ -422,21 +515,21 @@ struct NewPassword {
 
 async fn password(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     ends: Ends,
     Browser(browser): Browser,
-    Json(b): Json<NewPassword>,
+    Given(b): Given<NewPassword>,
 ) -> Result<Response, Refusal> {
     let c = app
         .auth
-        .change_password(ends.remote.ip(), &browser, b.old, b.new)
+        .change_password(ends.remote.ip(), &browser, &who, b.old, b.new)
         .await?;
-    crate::log("the password was changed; all other sessions ended");
+    who.log("has a new password; all other sessions of this user ended");
     Ok(with_cookie(&c, true))
 }
 
-async fn passkeys(State(app): State<Arc<App>>, _: SignedIn) -> Json<Vec<PasskeyInfo>> {
-    Json(app.auth.passkeys())
+async fn passkeys(State(app): State<Arc<App>>, who: SignedIn) -> Json<Vec<PasskeyInfo>> {
+    Json(app.auth.passkeys(&who))
 }
 
 #[derive(Deserialize)]
@@ -450,10 +543,10 @@ async fn new_passkey(
     who: SignedIn,
     _: Site,
     ends: Ends,
-    Json(b): Json<Password>,
+    Given(b): Given<Password>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip();
-    let question = app.auth.new_passkey(ip, b.password, &who.id).await?;
+    let question = app.auth.new_passkey(ip, &who, b.password).await?;
     Ok(Json(json!({ "question": question })).into_response())
 }
 
@@ -461,22 +554,22 @@ async fn add_passkey(
     State(app): State<Arc<App>>,
     who: SignedIn,
     site: Site,
-    Json(b): Json<New>,
+    Given(b): Given<New>,
 ) -> Result<Response, Refusal> {
-    app.auth.add_passkey(&b, &who.id, &site)?;
-    crate::log(&format!("a new passkey for {}", site.name));
+    app.auth.add_passkey(&b, &who, &site)?;
+    who.log(&format!("adds a passkey for {}", site.name));
     Ok(Json(json!({})).into_response())
 }
 
 async fn remove_passkey(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     Path(id): Path<String>,
 ) -> Result<Response, Refusal> {
-    if !app.auth.remove_passkey(&id)? {
+    if !app.auth.remove_passkey(&who, &id)? {
         return Err(Refusal(StatusCode::NOT_FOUND, "gone", None));
     }
-    crate::log("a passkey was removed");
+    who.log("removes a passkey");
     Ok(Json(json!({})).into_response())
 }
 
@@ -489,15 +582,14 @@ async fn passkey_login(
     site: Site,
     ends: Ends,
     Browser(browser): Browser,
-    Json(b): Json<Answer>,
+    Given(b): Given<Answer>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip().to_canonical();
     let result = app.auth.passkey_login(ip, &browser, &b, &site);
-    let what = match &result {
-        Ok(_) => "login with a passkey",
-        Err(_) => "refused a passkey",
-    };
-    crate::log(&format!("{what} from {ip}"));
+    match result.as_ref().ok().and_then(|c| app.auth.session(c)) {
+        Some(who) => who.log(&format!("logs in with a passkey from {ip}")),
+        None => crate::log(&format!("refused a passkey from {ip}")),
+    }
     Ok(with_cookie(&result?, true))
 }
 
@@ -516,11 +608,11 @@ struct NewCertificate {
 
 async fn new_certificate(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     ends: Ends,
-    Json(b): Json<NewCertificate>,
+    Given(b): Given<NewCertificate>,
 ) -> Result<Response, Refusal> {
-    app.auth.check(ends.remote.ip(), b.password).await?;
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
     let works = b.text.len() <= cert::SIZE && app.certificate.replace(&b.text).map_err(storage)?;
     if !works {
@@ -528,24 +620,28 @@ async fn new_certificate(
         return Err(Refusal(code, "certificate", None));
     }
     let fingerprint = app.certificate.info().0;
-    crate::log(&format!("a new certificate, SHA-256 {fingerprint}"));
+    who.log(&format!("sets a new certificate, SHA-256 {fingerprint}"));
     Ok(Json(json!({})).into_response())
 }
 
 async fn reset_certificate(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     ends: Ends,
-    Json(b): Json<Password>,
+    Given(b): Given<Password>,
 ) -> Result<Response, Refusal> {
-    app.auth.check(ends.remote.ip(), b.password).await?;
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
     app.certificate.reset().map_err(storage)?;
-    crate::log("back to the certificate that this device made");
+    who.log("goes back to the certificate that this device made");
     Ok(Json(json!({})).into_response())
 }
 
-async fn version(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
+    // Usually the live connection says so, but this user may not have one.
+    if !who.rights.has(Rights::WATCH) {
+        app.updates.used();
+    }
     let i = &app.updates.info;
     let name = |v: Option<gluur_update::Version>| v.map(|v| v.to_string());
     let info = json!({
@@ -562,10 +658,10 @@ async fn update_permit(
     State(app): State<Arc<App>>,
     who: SignedIn,
     ends: Ends,
-    Json(b): Json<Password>,
+    Given(b): Given<Password>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip();
-    let permit = app.auth.permit(ip, b.password, &who.id).await?;
+    let permit = app.auth.permit(ip, &who, b.password).await?;
     Ok(Json(json!({ "permit": permit })).into_response())
 }
 
@@ -579,20 +675,20 @@ async fn update(
     if !permit.is_some_and(|p| app.auth.is_permitted(p, &who.id)) {
         return Err(Denied::Wrong.into());
     }
-    let version = app.updates.install(body, who.alive).await?;
-    crate::log(&format!("version {version} is installed and starts now"));
+    let version = app.updates.install(body, who.alive.clone()).await?;
+    who.log(&format!("installed version {version}, which starts now"));
     Ok(Json(json!({ "version": version.to_string() })).into_response())
 }
 
 async fn go_back(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     ends: Ends,
-    Json(b): Json<Password>,
+    Given(b): Given<Password>,
 ) -> Result<Response, Refusal> {
-    app.auth.check(ends.remote.ip(), b.password).await?;
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
     app.updates.back()?;
-    crate::log("back to the version before");
+    who.log("goes back to the version before");
     Ok(Json(json!({})).into_response())
 }
 
@@ -627,45 +723,117 @@ async fn show_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Respon
 
 async fn new_network(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     ends: Ends,
-    Json(b): Json<network::New>,
+    Given(b): Given<network::New>,
 ) -> Result<Response, Refusal> {
     let ip = ends.remote.ip();
     let (password, settings) = b.split();
-    app.auth.check(ip, password).await?;
+    app.auth.check(ip, &who, password).await?;
     // The role checks it again, but it would close the link to a web role that sends nonsense.
     if !settings.is_possible() {
         return Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "network", None));
     }
     let answer = ask_net(&app, ToNet::Try(settings)).await?;
-    crate::log(&format!("new network settings from {}", ip.to_canonical()));
+    who.log(&format!(
+        "tries new network settings from {}",
+        ip.to_canonical()
+    ));
     Ok(answer)
 }
 
-async fn scan_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
-    ask_net(&app, ToNet::Scan).await
+async fn scan_network(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
+    let answer = ask_net(&app, ToNet::Scan).await?;
+    who.log("looked for wireless networks");
+    Ok(answer)
 }
 
 /// Who comes here has reached the device with the new settings. The net role refuses it before they are in use.
-async fn keep_network(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
-    ask_net(&app, ToNet::Keep).await
+async fn keep_network(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
+    let answer = ask_net(&app, ToNet::Keep).await?;
+    who.log("keeps the new network settings");
+    Ok(answer)
 }
 
 async fn sessions(State(app): State<Arc<App>>, who: SignedIn) -> Json<Vec<SessionInfo>> {
-    Json(app.auth.list(&who.id))
+    Json(app.auth.list(&who))
 }
 
 async fn end_session(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     Path(id): Path<String>,
 ) -> Result<Response, Refusal> {
-    if app.auth.end(&id) {
+    if app.auth.end(&who.user, &id) {
         Ok(Json(json!({})).into_response())
     } else {
         Err(Refusal(StatusCode::NOT_FOUND, "gone", None))
     }
+}
+
+async fn users(State(app): State<Arc<App>>, who: SignedIn) -> Result<Json<Vec<UserInfo>>, Refusal> {
+    Ok(Json(app.auth.users(&who)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewUser {
+    name: String,
+    rights: Rights,
+    /// The password of the new user.
+    secret: String,
+    /// The password of whoever asks.
+    password: String,
+}
+
+async fn new_user(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<NewUser>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip();
+    app.auth.check(ip, &who, b.password).await?;
+    let added = app.auth.add_user(ip, &who, &b.name, b.rights, b.secret);
+    added.await?;
+    let rights = b.rights.complete().names().join(", ");
+    who.log(&format!("adds the user {:?}: {rights}", b.name.trim()));
+    Ok(Json(json!({})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeUser {
+    change: Change,
+    password: String,
+}
+
+async fn change_user(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Path(id): Path<String>,
+    Given(b): Given<ChangeUser>,
+) -> Result<Response, Refusal> {
+    let ip = ends.remote.ip();
+    app.auth.check(ip, &who, b.password).await?;
+    let what = b.change.to_string();
+    let name = app.auth.change_user(ip, &who, &id, b.change).await?;
+    who.log(&format!("changes the user {name:?}: {what}"));
+    Ok(Json(json!({})).into_response())
+}
+
+async fn delete_user(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Path(id): Path<String>,
+    Given(b): Given<Password>,
+) -> Result<Response, Refusal> {
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    let name = app.auth.delete_user(&who, &id)?;
+    who.log(&format!("deletes the user {name:?}"));
+    Ok(Json(json!({})).into_response())
 }
 
 async fn images(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
@@ -675,7 +843,7 @@ async fn images(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Re
 async fn new_image(
     State(app): State<Arc<App>>,
     _: SignedIn,
-    Json(b): Json<NewImage>,
+    Given(b): Given<NewImage>,
 ) -> Result<Json<Received>, Refusal> {
     Ok(Json(app.images.begin(b).await?))
 }
@@ -721,7 +889,7 @@ async fn image_part(
 
 async fn delete_image(
     State(app): State<Arc<App>>,
-    _: SignedIn,
+    who: SignedIn,
     Path(name): Path<String>,
 ) -> Result<Response, Refusal> {
     let drive = app.desk.borrow().drive.clone();
@@ -729,7 +897,7 @@ async fn delete_image(
     if inserted.is_some_and(|(i, _)| i.name() == name) {
         return Err(Problem::Inserted.into());
     }
-    crate::log(&format!("deletes the image {name:?}"));
+    who.log(&format!("deletes the image {name:?}"));
     app.images.delete(name).await?;
     Ok(Json(json!({})).into_response())
 }

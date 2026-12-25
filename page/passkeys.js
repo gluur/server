@@ -30,10 +30,11 @@ export function obstacle() {
  * Makes a passkey on this phone, computer or security key.
  * @param {string} name
  * @param {string} password
- * @param {string[]} known the ids of the ones that the device has
+ * @param {string[]} known the ids of the ones that the user has
+ * @param {import("./users.js").Me} me
  * @returns {Promise<import("./api.js").Reply | string>} a string is the text of a problem
  */
-export async function addPasskey(name, password, known) {
+export async function addPasskey(name, password, known, me) {
   const r = await call("POST", "/api/passkeys/new", { password });
   if (!r.ok) return r;
   /** @type {PublicKeyCredential} */
@@ -42,8 +43,8 @@ export async function addPasskey(name, password, known) {
     made = /** @type {PublicKeyCredential} */ (await navigator.credentials.create({
       publicKey: {
         rp: { id: location.hostname, name: "Gluur" },
-        // Always the same, so that a key that keeps one for each person replaces the older one.
-        user: { id: new TextEncoder().encode("gluur"), name: "gluur", displayName: "Gluur" },
+        // Stays the same for a user, so that a key that keeps one for each person replaces the older one.
+        user: { id: new TextEncoder().encode(me.id), name: me.name, displayName: me.name },
         challenge: decode(r.data.question),
         pubKeyCredParams: [-7, -8, -257].map((alg) => ({ type: "public-key", alg })),
         authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },

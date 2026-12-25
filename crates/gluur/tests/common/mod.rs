@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use gluur_client::{Client, Page, text};
 use hyper::StatusCode;
 use rustix::process::{Pid, Signal, kill_process};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 pub const PASSWORD: &str = "a good password";
@@ -201,6 +201,34 @@ pub fn lines(file: &Path) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// Reads until the server closes the page and returns the code.
+pub async fn closed(page: &mut Page) -> u16 {
+    let end = async {
+        while let Some(m) = page.next().await {
+            if let Ok(Message::Close(Some(c))) = m {
+                return c.code.into();
+            }
+        }
+        0
+    };
+    tokio::time::timeout(Duration::from_secs(10), end)
+        .await
+        .expect("still open")
+}
+
+/// Adds a user who may do this, and logs in as that user with [`PASSWORD`].
+pub async fn user(admin: &mut Client, name: &str, rights: &[&str]) -> Client {
+    let new = json!({ "name": name, "rights": rights, "secret": PASSWORD, "password": PASSWORD });
+    let r = admin.call("POST", "/api/users", Some(new)).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    let mut c = Client {
+        address: admin.address,
+        cookie: None,
+    };
+    assert_eq!(c.login_as(name, PASSWORD).await.0, StatusCode::OK);
+    c
 }
 
 /// Sends without looking whether the other side is still there.
