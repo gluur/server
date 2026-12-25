@@ -2,6 +2,7 @@
 //!
 //! The path of a picture: receiver (MIPI) - video input (VI) - scaler (VPSS) - encoder - memory that we read.
 
+mod bridge;
 mod counters;
 #[allow(unsafe_code)]
 mod kernel;
@@ -116,4 +117,20 @@ pub fn hold_capture_node() -> io::Result<impl Drop> {
     let mut kernel = kernel::Logged::new(kernel::Hardware::new().map_err(io::Error::from)?);
     kernel::Kernel::open(&mut kernel, kernel::Node::Vi).map_err(io::Error::from)?;
     Ok(kernel)
+}
+
+const BRIDGE_VARIANT: &str = "/etc/kvm/hdmi_version";
+
+/// What the HDMI bridge says about the signal: its size, or `None` without a signal. An error if we may not ask this bridge; then
+/// nothing was sent to it.
+pub fn bridge_signal() -> io::Result<Option<Size>> {
+    let text = std::fs::read_to_string(BRIDGE_VARIANT)
+        .map_err(|e| io::Error::new(e.kind(), format!("{BRIDGE_VARIANT}: {e}")))?;
+    if bridge::Variant::parse(&text) != bridge::Variant::Ux {
+        return Err(io::Error::other(format!(
+            "the spec allows no access to a bridge of variant {:?}, only to ux",
+            text.trim()
+        )));
+    }
+    bridge::signal(&mut kernel::BridgeBus::open()?)
 }

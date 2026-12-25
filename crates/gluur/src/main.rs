@@ -27,6 +27,7 @@ Gluur: see and control a computer from a browser.
 Usage: gluur run --board <name> --state <folder> [options]
        gluur test-roles --board <name> --state <folder>
        gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
+       gluur test-bridge
        gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|hasty --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
@@ -184,6 +185,22 @@ fn main() -> ExitCode {
                 Ok(Ok(false)) => return ExitCode::FAILURE,
                 r => r.map(|r| r.map(|_| ())),
             }
+        }
+        Some("test-bridge") if args.len() == 1 => {
+            return match board_sg2002::bridge_signal() {
+                Ok(Some(s)) => {
+                    println!("ok    the bridge reports {}x{}", s.width, s.height);
+                    ExitCode::SUCCESS
+                }
+                Ok(None) => {
+                    println!("ok    the bridge reports no signal");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    println!("FAIL  {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         // Used by `test-capture`.
         Some("hold") if args.len() > 1 => {

@@ -130,11 +130,16 @@ not known. The requests to the drivers and their order were the same as in the t
 the encoder stayed open from the start until the process ended, and the counters in `/proc/cvitek/vi_dbg` were opened once and read only
 after the start. The own user, folder and filter were new too.
 
-Found afterwards by reading: the encoder's driver reads its firmware file for each new encoder, in the root folder of the calling
-process. The video role was already in its empty folder, so its first encoder must have failed. The role then took everything down within
+A possible explanation, from reading only. It rests on statements of the kernel side that no approved spec has yet, so they are
+**unverified**: the encoder's driver reads its firmware file for each new encoder, in the root folder of the calling process. The video
+role was already in its empty folder, so its first encoder would have failed. In that case the role took everything down within
 moments after capture had started, closed the capture device before the others, and did not wait for the thread that reads the counters.
-The kernel side says that the last close of the capture device switches off clocks and that a late access can then stop the chip. That
-fits, but it is not proven. Changed since:
+Also unverified: that the last close of the capture device switches off clocks and that a late access or interrupt can then stop the
+chip; that two processes that overlap on that device are unsafe; that for the driver an encoder device that stays open is the same as
+closing and opening it; that the driver keeps the encoder of a killed process; and that a signal during the wait for a picture can leave
+a lock behind. A revision of the spec about stopping capture is on its way. Until then nothing more is built on these statements.
+
+Changed in 5b42b9c, as a precaution:
 
 - The video role's folder has a copy of the firmware, which only root can change.
 - Teardown waits for the thread with the counters, stops capture, closes the other devices, waits 200 ms and closes the capture device last.
@@ -143,6 +148,19 @@ fits, but it is not proven. Changed since:
 
 `tools/card-steps.sh` now does one new thing at a time, and each step is on the disk before it is done. Since then the video role closes
 the encoder's device before the memory pools go away, as the spec says (6.2). Whether that matters is not known.
+
+## Picture size from the HDMI bridge
+
+`crates/board-sg2002/src/bridge.rs` asks the bridge whether there is a signal and how large the picture is, following
+`nanokvm-go/specs/s3-bridge.md`. Tested against a simulated bridge that accepts only what the spec lists; never tried on hardware.
+`gluur test-bridge` does it once. The server does not use it yet, for three reasons:
+
+- The spec allows access only to the variant `ux`, and no register of that variant has been observed yet. On `c`, `d` and `ue` even
+  reading is forbidden, so there the size stays unknown until the spec allows more.
+- Capture of another size than 1920x1080 has never worked in our tests (video-interface.md, 5.8).
+- A new size means to stop and start capture, and that waits for the result of the split test.
+
+We leave out one optional write that the stock software does (register 0x10, "watchdog" of the bridge). Whether that matters is open.
 
 ## What each role needs
 

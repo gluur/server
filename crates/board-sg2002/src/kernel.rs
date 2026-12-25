@@ -420,6 +420,41 @@ impl Drop for Map {
     }
 }
 
+/// The I2C bus of the HDMI bridge.
+pub struct BridgeBus(File);
+
+impl BridgeBus {
+    pub fn open() -> io::Result<Self> {
+        const BUS: &str = "/dev/i2c-4";
+        const ADDRESS: libc::c_ulong = 0x2b;
+        /// `I2C_SLAVE` of Linux. It fails if a driver uses this address; we never force it.
+        const SET_ADDRESS: u32 = 0x0703;
+        let file = OpenOptions::new().read(true).write(true).open(BUS)?;
+        // SAFETY: the argument of this request is a number.
+        if unsafe { libc::ioctl(file.as_raw_fd(), SET_ADDRESS as _, ADDRESS) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(BridgeBus(file))
+    }
+}
+
+impl crate::bridge::Bus for BridgeBus {
+    // Each call is one transfer, so a short one must not be continued.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match io::Write::write(&mut self.0, bytes)? {
+            n if n == bytes.len() => Ok(()),
+            _ => Err(io::ErrorKind::WriteZero.into()),
+        }
+    }
+
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        match io::Read::read(&mut self.0, bytes)? {
+            n if n == bytes.len() => Ok(()),
+            _ => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
