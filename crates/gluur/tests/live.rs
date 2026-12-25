@@ -243,3 +243,24 @@ async fn the_page_hears_when_no_picture_comes() {
     assert_eq!(text(&mut page, "signal").await["missing"], false);
     assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
 }
+
+#[tokio::test]
+async fn the_page_hears_when_a_driver_does_not_answer() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    assert_eq!(text(&mut page, "signal").await["stuck"], false);
+    assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
+    server.screen("hangs");
+    while text(&mut page, "signal").await["stuck"] != true {}
+    server
+        .output
+        .wait("start: a video driver does not answer. The device must restart");
+    // A page that comes later hears it too.
+    let mut other = c.page().await;
+    while text(&mut other, "signal").await["stuck"] != true {}
+    server.screen("");
+    while text(&mut page, "signal").await["stuck"] != false {}
+    server.output.wait("start: the video hardware is there");
+    assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
+}

@@ -24,6 +24,7 @@ Usage: gluur-watch <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-watch <address:port> <setup code or -> update <file>
        gluur-watch <address:port> <setup code or -> visit <version expected>
        gluur-watch <address:port> <setup code> attached <vendor:product> [keys,drive,letters,cable]
+       gluur-watch <address:port> <setup code> viewers <how many> [busy]
        gluur-watch look <vendor:product>
        gluur-watch writes <seconds> [wake]
 
@@ -39,6 +40,8 @@ others are steps of tools/card-hands.sh.
 
 With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
 setup, which is in the file gluur-watch.password.
+
+With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work.
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
@@ -233,7 +236,12 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
     }
 
     let mut page = c.page().await;
-    let signal = text(&mut page, "signal").await;
+    let begin = Instant::now();
+    let mut signal = text(&mut page, "signal").await;
+    // Just after its start the server has not measured it yet.
+    while signal["known"] == false && signal["stuck"] != true && begin.elapsed().as_secs() < 15 {
+        signal = text(&mut page, "signal").await;
+    }
     r.check(
         signal["width"].as_u64() > Some(0),
         &format!("signal {signal}"),
@@ -251,6 +259,79 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
     for (i, p) in all.iter().enumerate() {
         // Three may be more than the board can do at a high rate. That is to be seen, not an error.
         r.pictures(&format!("viewer {} of 3", i + 1), p, 0.5);
+    }
+    r.failed
+}
+
+/// New connections, one after another, so that the web role has work. Returns how many.
+async fn work(c: &Client, end: &tokio::sync::Notify) -> u32 {
+    let mut count = 0;
+    let all = async {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), c.try_connect()).await {
+                Ok(Ok(_)) => count += 1,
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    };
+    tokio::select! {
+        () = all => {}
+        () = end.notified() => {}
+    }
+    count
+}
+
+/// One viewer after another, each until its first picture, so that the encoder starts so many times: s9-encoder-start.md, 4.
+async fn one_by_one(address: SocketAddr, code: &str, count: usize, busy: usize) -> u32 {
+    let mut r = Report {
+        failed: 0,
+        expected: 30.0,
+    };
+    let Some(c) = enter(address, code, &password()).await else {
+        r.check(false, "no login");
+        return r.failed;
+    };
+    let end = tokio::sync::Notify::new();
+    let test = async {
+        let mut times = Vec::new();
+        for i in 1..=count {
+            let mut page = c.page().await;
+            let p = watch(&mut page, 1, Duration::from_secs(10)).await;
+            let Some(t) = p.at.first() else {
+                let s = tokio::time::timeout(Duration::from_secs(1), text(&mut page, "signal"));
+                let s = s.await.unwrap_or(Value::Null);
+                r.check(false, &format!("viewer {i}: no picture in 10 s; it says {s}. Look at the server before any other test"));
+                break;
+            };
+            times.push(*t);
+            drop(page);
+            // The encoder stops when nobody watches.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        times.sort();
+        let text = format!(
+            "{} of {count} viewers got a picture; the first came after {:.0} ms in the middle, {:.0} ms at most",
+            times.len(),
+            part(&times, 50),
+            part(&times, 100)
+        );
+        r.check(times.len() == count, &text);
+        if r.failed == 0 {
+            let mut page = c.page().await;
+            let p = watch(&mut page, usize::MAX, Duration::from_secs(20)).await;
+            let text = format!(
+                "then 20 s: {:.1} pictures/s, longest gap {:.0} ms",
+                p.rate(),
+                part(&p.gaps(), 100)
+            );
+            r.check(p.at.len() > 1, &text);
+        }
+        end.notify_waiters();
+    };
+    let (made, ()) = tokio::join!(join_all((0..busy).map(|_| work(&c, &end))), test);
+    if busy > 0 {
+        let made: u32 = made.iter().sum();
+        println!("info  meanwhile {made} new connections, {busy} at once");
     }
     r.failed
 }
@@ -338,6 +419,14 @@ fn main() -> ExitCode {
                 _ => update::visit(address, code, rest).await,
             }
         }));
+    }
+    if let [address, code, "viewers", count, rest @ ..] =
+        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let (Ok(address), Ok(count)) = (address.parse(), count.parse())
+        && matches!(rest, [] | ["busy"])
+    {
+        let busy = if rest.is_empty() { 0 } else { 4 };
+        return end(runtime().block_on(one_by_one(address, code, count, busy)));
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
         return end(hands::look(&args[1]));

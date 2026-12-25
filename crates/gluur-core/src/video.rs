@@ -43,8 +43,10 @@ impl Message for ToVideo {
 /// What the video input sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Signal {
-    /// No computer is connected, or it is off.
+    /// Not measured yet.
     #[default]
+    Unknown,
+    /// No computer is connected, or it is off.
     None,
     Active {
         width: u16,
@@ -90,6 +92,7 @@ impl Message for FromVideo {
     fn write(&self, out: &mut Vec<u8>) {
         match self {
             FromVideo::Signal(Signal::None) => out.push(1),
+            FromVideo::Signal(Signal::Unknown) => out.push(5),
             FromVideo::Signal(Signal::Active { width, height, fps }) => {
                 out.push(2);
                 for v in [width, height, fps] {
@@ -138,6 +141,7 @@ impl Message for FromVideo {
                 let (width, height) = size(f)?;
                 FromVideo::Only { width, height }
             }
+            5 => FromVideo::Signal(Signal::Unknown),
             k => return Err(Bad::Kind(k)),
         })
     }
@@ -169,6 +173,7 @@ mod tests {
     #[test]
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
+        round(FromVideo::Signal(Signal::Unknown));
         round(FromVideo::Only {
             width: 1920,
             height: 1080,

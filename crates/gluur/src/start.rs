@@ -16,9 +16,15 @@ use crate::sandbox::{self, Role};
 
 const NAMES: [&str; 4] = ["web", "video", "input", "drive"];
 const WEB: usize = 0;
+const VIDEO: usize = 1;
 const INPUT: usize = 2;
 /// Wait this long before a role is started again.
 const PAUSE: Duration = Duration::from_secs(1);
+/// The video role is tried again after twice the pause each time, up to this. Each try uses the hardware, and often only a restart of the
+/// device helps.
+const LONGEST: Duration = Duration::from_secs(60);
+/// It worked if it ran for so long.
+const WORKED: Duration = Duration::from_secs(20);
 
 /// Starts a role. It ends when the returned socket closes.
 pub fn spawn(name: &str, options: &Options) -> io::Result<(Child, OwnedFd)> {
@@ -37,6 +43,8 @@ struct Running {
     running: Option<(Child, OwnedFd)>,
     /// When to start it.
     start: Instant,
+    /// How long to wait after its end.
+    pause: Duration,
 }
 
 impl Running {
@@ -52,6 +60,14 @@ impl Running {
         }
     }
 
+    fn wait(&mut self, worked: bool) {
+        if worked || self.name != "video" {
+            self.pause = PAUSE;
+        }
+        self.start = Instant::now() + self.pause;
+        self.pause = (2 * self.pause).min(LONGEST);
+    }
+
     /// Notices the end of the process.
     fn check(&mut self) -> io::Result<()> {
         if let Some((child, _)) = &mut self.running
@@ -59,7 +75,8 @@ impl Running {
         {
             gluur_core::log!("start: the {} role ended ({status})", self.name);
             self.running = None;
-            self.start = Instant::now() + PAUSE;
+            let ran = self.start.elapsed();
+            self.wait(ran > WORKED);
         }
         Ok(())
     }
@@ -293,6 +310,48 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
     Ok(())
 }
 
+/// The video hardware does not answer, or another process has it.
+#[derive(Default)]
+struct Stuck {
+    is: bool,
+    told: bool,
+}
+
+impl Stuck {
+    /// Before a new video role: whether another process uses the hardware. That can be a role of an earlier server that hangs in a driver.
+    fn in_use(&mut self, options: &Options) -> bool {
+        let user = (options.board != "sim")
+            .then(board_sg2002::video_user)
+            .flatten();
+        if let Some(user) = &user
+            && !self.is
+        {
+            gluur_core::log!(
+                "start: no video, because the hardware is in use by {user}. If that does not end, the device must restart. The next tries come seldom"
+            );
+        }
+        self.set(user.is_some());
+        user.is_some()
+    }
+
+    fn set(&mut self, is: bool) {
+        if self.is && !is {
+            gluur_core::log!("start: the video hardware is there again");
+        }
+        self.is = is;
+    }
+
+    fn tell(&mut self, web: &Running, new: bool) {
+        if new {
+            self.told = false;
+        }
+        if self.told != self.is && web.running.is_some() {
+            web.give(ToRole::VideoStuck(self.is));
+            self.told = self.is;
+        }
+    }
+}
+
 /// The process that installs an update, and what follows from that.
 struct Updating<'a> {
     launcher: Option<&'a OwnedFd>,
@@ -380,11 +439,13 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         role: None,
         wish: None,
     };
+    let mut stuck = Stuck::default();
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
         name,
         running: None,
         start: now,
+        pause: PAUSE,
     });
     loop {
         let mut new = [false; NAMES.len()];
@@ -404,10 +465,16 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             }
             let wanted = options.video || role.name != "video";
             if wanted && role.running.is_none() && Instant::now() >= role.start {
+                if role.name == "video" && stuck.in_use(options) {
+                    role.wait(false);
+                    continue;
+                }
+                role.start = Instant::now();
                 role.spawn(options)?;
                 *new = true;
             }
         }
+        stuck.tell(&roles[WEB], new[WEB]);
         for i in 1..NAMES.len() {
             let both = roles[WEB].running.is_some() && roles[i].running.is_some();
             if both && (new[WEB] || new[i]) {
@@ -421,6 +488,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         for (c, flags) in controls.iter().zip([PollFlags::IN, PollFlags::empty()]) {
             fds.extend(c.map(|c| PollFd::new(c, flags)));
         }
+        let video = roles[VIDEO].running.as_ref().map(|(_, c)| c);
+        fds.extend(video.map(|c| PollFd::new(c, PollFlags::IN)));
         // The launcher says nothing more, but it can go away.
         fds.extend(launcher.iter().map(|l| PollFd::new(l, PollFlags::IN)));
         let timeout = Timespec {
@@ -435,6 +504,26 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         if launcher.is_some() && ready.pop() == Some(true) {
             end(&mut roles, &mut watch);
             return Ok(());
+        }
+        if let Some(c) = video
+            && ready.pop() == Some(true)
+        {
+            match handoff::receive_stuck(c) {
+                Ok(Some(is)) => {
+                    if is {
+                        gluur_core::log!(
+                            "start: a video driver does not answer. The device must restart; nothing else ends that"
+                        );
+                    }
+                    stuck.set(is);
+                }
+                // It ends, and `check` sees that in a moment.
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => {
+                    gluur_core::log!("start: {e}");
+                    std::thread::sleep(wait);
+                }
+            }
         }
         if controls[1].is_some() && ready.last() == Some(&true) {
             watch.release();

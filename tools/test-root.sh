@@ -74,6 +74,22 @@ if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the f
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi
 mkdir foreign; echo x >foreign/file
 if ./gluur run --board sim --state drive --images /tmp/test/foreign --listen 127.0.0.1:8445 2>&1 | grep 'used for something else'; then echo "ok    no folder of somebody else"; else echo "FAIL  it takes a folder of somebody else"; fi
+echo "== another process has the video hardware"
+sleep 300 3</dev/cvi-vi & holder=$!
+./gluur run --board nanokvm-pcie --buttons-at /tmp/test/no-lines --state /tmp/test/inuse --listen 127.0.0.1:8447 >inuse.txt 2>&1 & P=$!
+count() { if [ "$(grep -c "$2" inuse.txt)" "$1" "$3" ]; then echo "ok    $(grep -c "$2" inuse.txt) times: $2"; else echo "FAIL  $(grep -c "$2" inuse.txt) times: $2"; cat inuse.txt; fi; }
+sleep 12; count -eq 'no video, because the hardware is in use by process' 1; count -eq 'video role' 0; count -eq 'web: listening' 1
+kill $holder; sleep 25; count -eq 'the video hardware is there again' 1
+# These are no real drivers, so the role ends each time.
+count -ge 'video role ended' 1; count -le 'video role ended' 4
+kill $P; sleep 2
+echo "== the tests of the card with many starts"
+rm live.txt; touch live.txt
+BOARD=sim sh card-live.sh viewers >live.txt 2>&1 & v=$!
+n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+./gluur-watch 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" viewers 5 busy
+if grep -q '^FAIL' live.txt; then cat live.txt; else echo "ok    the script says nothing bad"; fi
+kill $v $(cat live-server.pid 2>/dev/null) 2>/dev/null; sleep 5
 echo "== updates"
 A=127.0.0.1:8446
 begin() { ./gluur run --board sim --state up --versions /tmp/test/versions --update-key "$(cat update.pub)" --trial-time 60 --listen $A >>up.txt 2>&1 & P=$!; }

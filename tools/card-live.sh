@@ -4,12 +4,18 @@
 #   sh card-live.sh [seconds] [pictures/s] [kbit/s] [on|off]     one server; the last one is the crypto engine
 #   sh card-live.sh load                                         one server after another, each with more to send
 #   sh card-live.sh load60                                       the same at 60 pictures/s, for one viewer
+#   sh card-live.sh starts                                       ten servers one after another, for one viewer each
+#   sh card-live.sh viewers                                      one server for five minutes, for many viewers one after another
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC, with the code that this prints:
 #   ./gluur-watch <address>:8443 <setup code> <pictures/s> 10
 #   ./gluur-watch <address>:8443 <setup code> 30 8 load 9
 #   ./gluur-watch <address>:8443 <setup code> 60 8 load 2 1      for load60
+#   ./gluur-watch <address>:8443 <setup code> 30 5 load 10 1     for starts
+#   ./gluur-watch <address>:8443 <setup code> viewers 50 [busy]  for viewers
+#
+# It never makes a USB device, and the server gets no lines for the power buttons.
 #
 # Set FILTER=off if the kernel cannot filter system calls. Set BOARD for another board than nanokvm-pcie. Works in its own folder only, next to the program `gluur`, and ends by itself.
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
@@ -74,6 +80,16 @@ rights() (
     done
     [ $count = 4 ] || echo "FAIL  $count roles run, and not 4"
 )
+# The simulated board has its own. Otherwise a folder that is not there, so that nothing touches the lines.
+[ "$board" = sim ] && lines= || lines="--buttons-at $here/no-lines"
+# A role that hangs in a driver does not end, also when it is killed. Then only a restart of the device helps.
+stuck() {
+    for p in $(roles); do
+        [ "$(awk '$1 == "State:" { print $2 }' "/proc/$p/status")" = D ] || continue
+        sleep 3
+        [ "$(awk '$1 == "State:" { print $2 }' "/proc/$p/status" 2>/dev/null)" = D ] && echo "$p"
+    done
+}
 watching() { sed -n 's/^web: \([0-9]*\) watching$/\1/p' "$log"; }
 
 # serve <name> <seconds at most> <options of the server>. With the name "live" it does not end before the time is over.
@@ -82,7 +98,8 @@ serve() {
     left=$2
     shift 2
     echo "info  $name: $*"
-    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
+    # shellcheck disable=SC2086
+    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 $lines --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
     pid=$!
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
@@ -116,9 +133,11 @@ serve() {
     tries=0
     while [ -n "$(roles)" ] && [ $tries -lt 10 ]; do sleep 1; tries=$((tries + 1)); done
     if [ -z "$(roles)" ]; then echo "ok    $name: all roles ended after $tries s"; else echo "FAIL  $name: still there: $(roles)"; fi
+    if [ -n "$(stuck)" ]; then echo "FAIL  $name: a role hangs in a driver. Restart the device; no more tests until then"; hangs=yes; fi
     if grep -q 'role ended (' "$log"; then echo "FAIL  $name: a role ended during the test"; fi
     if [ -r /proc/cvitek/vb ] && ! grep -q 'not inited' /proc/cvitek/vb; then echo "FAIL  $name: video memory is still in use"; fi
     sed "s/^/log   $name: /" "$log"
+    [ -z "$hangs" ] || exit 1
 }
 trap 'kill $pid 2>/dev/null; exit 1' INT TERM HUP
 
@@ -148,13 +167,25 @@ test_load60() {
         sleep 4
     done
 }
+test_starts() {
+    last=1
+    run=0
+    while [ $run -lt 10 ]; do
+        run=$((run + 1))
+        serve "run $run" 60 --fps 30
+        sleep 4
+    done
+}
+test_viewers() {
+    serve "live viewers" 300 --fps 30
+}
 test_roles() {
     ./gluur test-roles --board "$board" --state "$state" --filter "$filter"
     rm -rf "$state"
     ./gluur test-video 10 --board "$board" --state "$state" --filter "$filter"
 }
 echo "info  $(./gluur --version), board $board" >live-version.txt
-case "$1" in load | load60 | roles)
+case "$1" in load | load60 | starts | viewers | roles)
     { cat live-version.txt; "test_$1"; } 2>&1 | tee "live-$1.txt"
     ;;
 *)

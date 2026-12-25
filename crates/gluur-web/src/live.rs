@@ -115,6 +115,8 @@ enum ToPage {
     /// The offer was no good; the page should ask for a direct connection.
     Refused,
     Signal {
+        /// It was measured. Without that, a width of 0 means nothing.
+        known: bool,
         width: u16,
         height: u16,
         fps: u16,
@@ -122,6 +124,8 @@ enum ToPage {
         only: Option<(u16, u16)>,
         /// There is a signal, but no picture comes.
         missing: bool,
+        /// The video hardware does not answer.
+        stuck: bool,
     },
     Control {
         /// This page has control.
@@ -145,15 +149,17 @@ fn text(m: &ToPage) -> Message {
 
 fn screen(s: Screen) -> Message {
     let (width, height, fps) = match s.signal {
-        Signal::None => (0, 0, 0),
+        Signal::Unknown | Signal::None => (0, 0, 0),
         Signal::Active { width, height, fps } => (width, height, fps),
     };
     text(&ToPage::Signal {
+        known: s.signal != Signal::Unknown,
         width,
         height,
         fps,
         only: s.only,
         missing: s.missing,
+        stuck: s.stuck,
     })
 }
 

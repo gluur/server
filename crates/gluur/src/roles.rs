@@ -12,8 +12,8 @@ use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
 use gluur_core::power::{Button, FromInput, PowerState, Presser, Usb};
-use gluur_core::steps;
 use gluur_core::video::{FromVideo, ToVideo};
+use gluur_core::{busy, steps};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::SendFlags;
 
@@ -66,6 +66,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             let mut source = video_source(options)?;
             sandbox::enter(&Place::new(Role::Video, options), layers)?;
             source.confined();
+            tell_when_stuck(&control)?;
             steps::mark("ready");
             let result = video(&control, &mut *source);
             steps::mark("take the video down");
@@ -307,7 +308,7 @@ fn wait<M: Message>(
     if ready[0] {
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
-            Some(ToRole::Drive(_) | ToRole::Update(_)) => {}
+            Some(ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_)) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),
@@ -334,6 +335,25 @@ fn next_message<M: Message>(link: &mut Option<Link<M>>, role: &str) -> Option<M>
 }
 
 const RETRY: Duration = Duration::from_secs(2);
+
+/// Requests to the video drivers take a second at most. s9-encoder-start.md, 3.
+const STUCK: Duration = Duration::from_secs(2);
+
+/// Tells the starting process when a driver does not answer. The role itself cannot do that any more, and it cannot end either.
+fn tell_when_stuck(control: &OwnedFd) -> io::Result<()> {
+    let to = control.try_clone()?;
+    let mut told = false;
+    std::thread::Builder::new().spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let stuck = busy::longer_than(STUCK);
+            if stuck != told && handoff::send_stuck(&to, stuck).is_ok() {
+                told = stuck;
+            }
+        }
+    })?;
+    Ok(())
+}
 
 fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let mut link: Option<Link<ToVideo>> = None;

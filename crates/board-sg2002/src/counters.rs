@@ -26,6 +26,8 @@ pub struct Counters {
 #[derive(Default)]
 struct Shared {
     fps: AtomicU32,
+    /// The first measurement is complete.
+    measured: AtomicBool,
     captured: AtomicBool,
     stop: AtomicBool,
 }
@@ -71,6 +73,7 @@ impl Counters {
         self.thread = Some(std::thread::spawn(move || {
             let mut last = 0;
             let mut first = true;
+            let mut reads = 0;
             while !shared.stop.load(Ordering::Relaxed) {
                 if first {
                     steps::note("first read of the video input counters");
@@ -86,8 +89,10 @@ impl Counters {
                     steps::note(format!("read, {now} pictures/s"));
                 }
                 // One odd second does not count.
-                if now == last {
+                reads += 1;
+                if settled(now, last, reads) {
                     shared.fps.store(now, Ordering::Relaxed);
+                    shared.measured.store(true, Ordering::Relaxed);
                 }
                 last = now;
                 std::thread::sleep(Duration::from_millis(300));
@@ -98,6 +103,11 @@ impl Counters {
     /// 0 without a signal.
     pub fn fps(&self) -> u32 {
         self.shared.fps.load(Ordering::Relaxed)
+    }
+
+    /// Whether [`Counters::fps`] means something yet.
+    pub fn measured(&self) -> bool {
+        self.shared.measured.load(Ordering::Relaxed)
     }
 
     /// Waits until nothing reads any more, which takes up to about a second: the kernel must not look at the video input for us while its
@@ -126,7 +136,13 @@ impl Counters {
     #[cfg(test)]
     pub fn set(&self, fps: u32) {
         self.shared.fps.store(fps, Ordering::Relaxed);
+        self.shared.measured.store(true, Ordering::Relaxed);
     }
+}
+
+/// Whether to believe this reading. A rate that never stays the same must not look like no signal for ever.
+fn settled(now: u32, last: u32, reads: u32) -> bool {
+    (reads > 1 && now == last) || (reads == 5 && now > 0)
 }
 
 /// Reads a file of the kernel from the start. It is made anew each time.
@@ -204,6 +220,13 @@ pub fn other_user() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_reading_is_not_enough() {
+        assert!(!settled(0, 0, 1) && !settled(60, 0, 1) && !settled(60, 37, 2));
+        assert!(settled(0, 0, 2) && settled(60, 60, 3) && settled(58, 56, 5));
+        assert!(!settled(0, 60, 5));
+    }
 
     #[test]
     fn a_file_is_read_again_from_the_start() {

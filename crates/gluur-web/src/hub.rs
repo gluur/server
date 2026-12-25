@@ -55,6 +55,8 @@ pub struct Screen {
     pub only: Option<(u16, u16)>,
     /// There is a signal, but no picture comes.
     pub missing: bool,
+    /// The video hardware does not answer; only a restart of the device helps.
+    pub stuck: bool,
 }
 
 /// What the pages show about keyboard, mouse, power and the drive.
@@ -134,6 +136,7 @@ pub enum ToHub {
         page: PageId,
     },
     VideoRole(UnixStream),
+    VideoStuck(bool),
     InputRole(UnixStream),
     DriveRole(UnixStream),
 }
@@ -493,6 +496,7 @@ impl Hub {
                 self.drive = Some(s);
                 self.show_desk(|d| d.drive = None);
             }
+            ToHub::VideoStuck(is) => self.show(|screen| screen.stuck = is),
             ToHub::VideoRole(s) => {
                 let (from, to) = s.into_split();
                 self.video = Some(VideoRole {
@@ -660,7 +664,13 @@ impl Hub {
             }
         }
         self.video = None;
-        self.show(|screen| *screen = Screen::default());
+        // Only the starting process knows whether that is over.
+        self.show(|screen| {
+            *screen = Screen {
+                stuck: screen.stuck,
+                ..Screen::default()
+            }
+        });
     }
 
     fn show(&self, change: impl FnOnce(&mut Screen)) {
@@ -765,7 +775,9 @@ impl Hub {
             self.video = None;
         }
         let missing = ok && watched && now >= self.last_picture + MISSING;
-        self.show(|screen| screen.missing = missing && screen.signal != Signal::None);
+        self.show(|screen| {
+            screen.missing = missing && matches!(screen.signal, Signal::Active { .. })
+        });
     }
 
     fn send_packets(&mut self, now: Instant) {

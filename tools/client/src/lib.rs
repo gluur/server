@@ -36,12 +36,15 @@ impl Client {
     }
 
     pub async fn connect(&self) -> TlsStream<TcpStream> {
-        let tcp = TcpStream::connect(self.address).await.unwrap();
+        self.try_connect().await.unwrap()
+    }
+
+    /// The server may refuse when there are too many.
+    pub async fn try_connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
+        let tcp = TcpStream::connect(self.address).await?;
         let name = ServerName::try_from("gluur.local").unwrap();
-        tokio_rustls::TlsConnector::from(trusting())
-            .connect(name, tcp)
-            .await
-            .unwrap()
+        let tls = tokio_rustls::TlsConnector::from(trusting());
+        tls.connect(name, tcp).await
     }
 
     /// Sends a request exactly as given, with only the host and the cookie added.

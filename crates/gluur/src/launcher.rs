@@ -139,6 +139,10 @@ fn follow(
     }
 }
 
+/// A process that hangs in a driver does not even end when it is killed. Then go on without it after this: the new version sees that the video
+/// hardware is in use and leaves it alone, but everything else works.
+const HANGS: Duration = Duration::from_secs(5);
+
 /// Waits until no process of the version is left. Two must never use the video hardware at once.
 fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
     let group = Pid::from_child(child);
@@ -162,6 +166,15 @@ fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
             gluur_core::log!("start: the old processes do not end, so they are killed");
             let _ = kill_process_group(group, Signal::KILL);
             killed = true;
+        }
+        if let Some(status) = status
+            && killed
+            && start.elapsed() > END + HANGS
+        {
+            gluur_core::log!(
+                "start: a process hangs in a driver and does not end. The device must restart"
+            );
+            return Ok(status);
         }
         std::thread::sleep(Duration::from_millis(20));
     }

@@ -128,6 +128,8 @@ function showState(state) {
   const texts = {
     connecting: "Connecting\u2026",
     live: "",
+    looking: "Looking for a signal\u2026",
+    stuck: "The video hardware of the device does not answer. Restart the device. Keyboard, mouse and power still work.",
     "no-signal": `No signal. The computer is off or not connected.${size}`,
     "no-picture": `The computer sends a signal, but no picture arrives.${size}`,
     lost: "Connection lost. Trying again\u2026",
@@ -147,7 +149,7 @@ function showState(state) {
   const more = document.createElement("span");
   more.className = "more";
   more.textContent = `, ${fps} pictures per second${how}`;
-  statusLine.replaceChildren(...(state === "live" ? [`${width} \u00d7 ${height}`, more] : []));
+  statusLine.replaceChildren(...(state === "live" && width ? [`${width} \u00d7 ${height}`, more] : []));
 }
 
 noticeButton.addEventListener("click", () => live.start());

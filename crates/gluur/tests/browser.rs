@@ -122,6 +122,11 @@ impl Tab {
             };
             let m: Value = serde_json::from_str(&m).unwrap();
             if m["id"] == json!(self.id) {
+                // The page was just being replaced by the next one, so there is no answer yet.
+                let gone = m["error"]["message"] == "Inspected target navigated or closed";
+                if gone && method == "Runtime.evaluate" {
+                    return Value::Null;
+                }
                 assert!(m["error"].is_null(), "{method}: {}", m["error"]);
                 return m["result"].clone();
             }
@@ -191,9 +196,20 @@ impl Tab {
             "document.querySelector({s})?.checkVisibility() === true"
         ))
         .await;
-        let at = self
-            .js(&format!("(() => {{ const e = document.querySelector({s}); e.scrollIntoView({{block: 'nearest'}}); const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }})()"))
-            .await;
+        // Lists above it may still come in and push it away.
+        let place = format!(
+            "(() => {{ const e = document.querySelector({s}); if (!e) return null; e.scrollIntoView({{block: 'nearest'}}); const b = e.getBoundingClientRect(); const at = [b.x + b.width / 2, b.y + b.height / 2]; return e.contains(document.elementFromPoint(...at)) ? at : null; }})()"
+        );
+        let (mut at, end) = (Value::Null, Instant::now() + Duration::from_secs(10));
+        loop {
+            let now = self.js(&place).await;
+            if now == at && !now.is_null() {
+                break;
+            }
+            assert!(Instant::now() < end, "{selector} cannot be clicked: {now}");
+            at = now;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         self.mouse("mousePressed", &at, 1).await;
         self.mouse("mouseReleased", &at, 0).await;
     }
@@ -371,6 +387,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.sees("1280 \u{d7} 720").await;
 
     t.click("#settings-open").await;
+    t.sees("This device runs version").await;
     t.click("#logout").await;
     t.until("document.querySelector('#login').checkVisibility()")
         .await;
@@ -565,6 +582,10 @@ async fn a_missing_picture_is_explained() {
     server.screen("stuck");
     t.sees("sends a signal, but no picture arrives").await;
     t.picture("no-picture").await;
+    server.screen("hangs");
+    t.sees("The video hardware of the device does not answer")
+        .await;
+    t.picture("stuck").await;
     server.screen("");
     t.sees("1280 \u{d7} 720").await;
     t.no_errors(&[]);
@@ -732,6 +753,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
 
     // Without a finger, a face or a PIN there is no login.
     t.click("#settings-open").await;
+    t.sees("This device runs version").await;
     t.click("#logout").await;
     let p = json!({ "authenticatorId": phone, "isUserVerified": false });
     t.call("WebAuthn.setUserVerified", p).await;
@@ -785,8 +807,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.click("#update button").await;
     t.sees("Starting the new version").await;
     t.picture("update-restart-light").await;
-    t.sees("Log in").await;
-    t.until("document.querySelector('#login').checkVisibility()")
+    t.until("document.querySelector('#login')?.checkVisibility() === true")
         .await;
     t.write("#login-password", PASSWORD).await;
     t.click("#login button").await;

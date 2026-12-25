@@ -103,6 +103,15 @@ impl VideoSource for SimVideo {
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
+        let hangs = || {
+            let mut kind = [0; 5];
+            self.kind.read_at(&mut kind, 0).is_ok() && kind == *b"hangs"
+        };
+        gluur_core::busy::during(|| {
+            while hangs() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
         let period = Duration::from_secs(1) / u32::from(FPS);
         let now = (self.start.elapsed().as_nanos() / period.as_nanos()) as u64;
         self.tick = now.max(self.tick + 1);

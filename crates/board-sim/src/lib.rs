@@ -35,7 +35,8 @@ fn computer_file(state: &Path) -> PathBuf {
     state.join("sim-computer")
 }
 
-/// A test can write what the screen does: `busy`, much changes, or `stuck`, no pictures come although there is a signal.
+/// A test can write what the screen does: `busy`, much changes, `stuck`, no pictures come although there is a signal, or `hangs`, like a
+/// driver that does not answer until something else is written.
 pub fn screen_file(state: &Path) -> PathBuf {
     state.join("sim-screen")
 }

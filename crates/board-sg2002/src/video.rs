@@ -135,6 +135,11 @@ struct Encoder {
     failures: u32,
 }
 
+/// From each start of the encoder to the first request for a picture or its stop. At least 50 ms: s9-encoder-start.md, 3. Without the right
+/// to raise priorities, the worker in the kernel may otherwise never begin, and then a stop waits without end. This makes that unlikely
+/// and does not rule it out, so it is longer than it must be.
+pub(crate) const WORKER: Duration = Duration::from_millis(100);
+const _: () = assert!(WORKER.as_millis() >= 50);
 /// From the end of capture to the close of its device. At least 50 ms: s6-capture-stop.md, 5.3.
 const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
 /// Wait at most this long for the first complete picture before capture stops. To stop during that picture may be able to stall the
@@ -415,7 +420,10 @@ impl Video {
         set_lowest_quantiser(&mut rate, LOWEST_QUANTISER, LOWEST_QUANTISER_COMPLETE);
         k.one(ENC_SET_RATE, &mut rate)?;
         k.bind(true, SCALER_TO_ENCODER)?;
-        k.one(ENC_START, &mut (-1i32).to_le_bytes())
+        let started = k.one(ENC_START, &mut (-1i32).to_le_bytes());
+        // Also after an error: what follows then is a stop.
+        std::thread::sleep(WORKER);
+        started
     }
 
     fn destroy_encoder(&mut self) {
@@ -510,7 +518,6 @@ impl Video {
     }
 
     fn next(&mut self, complete: bool, timeout: Duration) -> Result<Option<Picture>, Fail> {
-        let end = Instant::now() + timeout;
         // The computer changed its picture rate: the scaler would pass on too many or too few.
         // Small differences are measuring errors.
         let now = self.counters.fps();
@@ -530,6 +537,8 @@ impl Video {
         } else if complete {
             self.want_complete()?;
         }
+        // The start of the encoder does not count.
+        let end = Instant::now() + timeout;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -581,6 +590,8 @@ impl VideoSource for Video {
 
     fn signal(&mut self) -> Signal {
         match self.counters.fps() {
+            // The first measurement takes some seconds.
+            0 if !self.counters.measured() => Signal::Unknown,
             0 => Signal::None,
             fps => Signal::Active {
                 width: SIZE.width as u16,

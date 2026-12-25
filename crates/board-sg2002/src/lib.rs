@@ -93,6 +93,11 @@ pub fn board(name: &str) -> Option<Receiver> {
     })
 }
 
+/// Another process that uses the video hardware. This needs root to see all of them.
+pub fn video_user() -> Option<String> {
+    counters::other_user()
+}
+
 /// Brings up the video input. This needs root. Nobody else may use the video hardware.
 pub fn video(settings: Settings) -> io::Result<Video> {
     if !settings.trial.shared

@@ -5,7 +5,7 @@
 /** Give WebRTC this long to show a picture. */
 const PATIENCE = 6000;
 
-/** @typedef {"connecting" | "live" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
+/** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "unsupported"} State */
 
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean }} Power */
@@ -31,8 +31,8 @@ export class Live {
     this.resume = false;
     /** @type {State} */
     this.state = "connecting";
-    /** @type {{ width: number, height: number, fps: number, only: [number, number] | null, missing: boolean }} */
-    this.signal = { width: 0, height: 0, fps: 0, only: null, missing: false };
+    /** @type {{ known: boolean, stuck: boolean, width: number, height: number, fps: number, only: [number, number] | null, missing: boolean }} */
+    this.signal = { known: false, stuck: false, width: 0, height: 0, fps: 0, only: null, missing: false };
     /** @type {"" | "webrtc" | "direct"} */
     this.way = "";
     this.tries = 0;
@@ -155,8 +155,11 @@ export class Live {
   }
 
   show() {
-    if (!this.signal.width) this.set("no-signal");
-    else if (this.signal.missing) this.set("no-picture");
+    const { known, stuck, width, missing } = this.signal;
+    if (stuck) this.set("stuck");
+    else if (!known) this.set(this.shown ? "live" : "looking");
+    else if (!width) this.set("no-signal");
+    else if (missing) this.set("no-picture");
     else if (this.shown) this.set("live");
     else this.set("connecting");
   }

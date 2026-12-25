@@ -4,6 +4,7 @@
 //! is ours: a role that was taken over must not be able to do more than its messages allow.
 
 pub mod board;
+pub mod busy;
 pub mod handoff;
 pub mod input;
 pub mod link;

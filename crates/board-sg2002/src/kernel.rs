@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
-use gluur_core::steps;
+use gluur_core::{busy, steps};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
 use crate::layout::{ENC_COMPLETE, ENC_GET_PICTURE, ENC_RELEASE_PICTURE};
@@ -337,7 +337,7 @@ impl<K: Kernel> Kernel for Logged<K> {
                 r.name
             )
         };
-        let result = self.log(what, |k| k.call(r, parts));
+        let result = busy::during(|| self.log(what, |k| k.call(r, parts)));
         // Refused requests are often normal, for example when there is nothing to remove.
         if let Err(f) = &result
             && r != ENC_GET_PICTURE

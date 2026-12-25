@@ -25,6 +25,8 @@ pub enum ToRole {
     Drive(OwnedFd),
     /// For the update role: an update comes from here. For the web role: send it there.
     Update(OwnedFd),
+    /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
+    VideoStuck(bool),
 }
 
 /// From the web role.
@@ -64,6 +66,10 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Input(fd) => (2, fd),
         ToRole::Drive(fd) => (3, fd),
         ToRole::Update(fd) => (4, fd),
+        ToRole::VideoStuck(is) => {
+            rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
+            return Ok(());
+        }
     };
     let fds = [fd.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -99,7 +105,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         _ => None,
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    if got.bytes != 1
+    if got.bytes != if data[0] == 5 { 2 } else { 1 }
         || got
             .flags
             .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
@@ -107,6 +113,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         return bad("bad message");
     }
     match (data[0], fd) {
+        (5, None) if data[1] < 2 => Ok(Some(ToRole::VideoStuck(data[1] == 1))),
         (1, Some(fd)) => Ok(Some(ToRole::Video(fd))),
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
@@ -129,6 +136,26 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
+}
+
+/// The video role says whether its driver does not answer.
+pub fn send_stuck(to: impl AsFd, stuck: bool) -> io::Result<()> {
+    rustix::net::send(to, &[u8::from(stuck)], SendFlags::NOSIGNAL)?;
+    Ok(())
+}
+
+/// `None` means that the video role ended.
+pub fn receive_stuck(from: impl AsFd) -> io::Result<Option<bool>> {
+    let mut data = [0; 1];
+    let (_, n) = rustix::net::recv(from, &mut data, RecvFlags::TRUNC)?;
+    match (n, data[0]) {
+        (0, _) => Ok(None),
+        (1, stuck @ 0..=1) => Ok(Some(stuck == 1)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad message from the video role",
+        )),
+    }
 }
 
 /// The next message from the web role. `None` means that it ended. The code may only have characters that are safe to print.

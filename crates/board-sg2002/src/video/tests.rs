@@ -15,6 +15,7 @@ struct State {
     scaler: bool,
     encoder: bool,
     running: bool,
+    started: Option<Instant>,
     held: bool,
     pins: bool,
     /// The devices for capture that are open.
@@ -116,9 +117,16 @@ impl Kernel for Fake {
                 put32(parts[0].bytes, 228, 51);
                 put32(parts[0].bytes, 236, 51);
             }
-            ENC_START => s.running = true,
+            ENC_START => (s.running, s.started) = (true, Some(Instant::now())),
+            // The real one waits without end then, if the worker has not begun.
+            ENC_STOP if s.running => {
+                let since = s.started.unwrap().elapsed();
+                assert!(since.as_millis() >= 50, "a stop too soon: {since:?}");
+            }
             ENC_GET_PICTURE => {
                 assert!(s.running && !s.held, "the picture before was not released");
+                let since = s.started.unwrap().elapsed();
+                assert!(since.as_millis() >= 50, "too soon: {since:?}");
                 if s.pictures.is_empty() {
                     return fail(NOTHING_YET);
                 }
@@ -209,6 +217,8 @@ fn pictures_come_and_everything_is_taken_down() {
     let (v, counters) = start(&fake);
     let mut v = v.unwrap();
     fake.0.borrow_mut().confined = true;
+    assert_eq!(v.signal(), Signal::Unknown);
+    counters.set(0);
     assert_eq!(v.signal(), Signal::None);
     counters.set(60);
     assert_eq!(

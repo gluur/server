@@ -41,7 +41,7 @@ impl Role {
             control: Some(control),
             socket,
             inbox: Inbox::default(),
-            signal: Signal::None,
+            signal: Signal::Unknown,
         })
     }
 
@@ -251,7 +251,7 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     );
     let wanted = match role.signal {
         Signal::Active { fps, .. } => f64::from(fps),
-        Signal::None => 0.0,
+        Signal::None | Signal::Unknown => 0.0,
     };
     r.check(wanted > 0.0, "the board reports a signal");
     r.check(

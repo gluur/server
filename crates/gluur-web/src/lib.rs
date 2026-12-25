@@ -193,6 +193,7 @@ async fn links(
         let command = match message {
             None => return Ok(()),
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
+            Some(ToRole::VideoStuck(is)) => ToHub::VideoStuck(is),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
             Some(ToRole::Update(fd)) => {
