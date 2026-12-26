@@ -47,3 +47,12 @@ IPv6 with fixed addresses, VLANs, networks with a user name (802.1X), several kn
 ## Tests
 
 `crates/gluur-net` (trial, files, leases, the settings of `wpa_supplicant`), `crates/gluur/tests/network.rs`, `browser.rs`, and `tools/test-net.sh`: a virtual machine with the real programs, a router and a simulated radio.
+
+## IPv6
+
+`--listen [::]:443` takes every address, IPv6 and IPv4, with one socket for each of TCP and UDP. The web role still opens them before it gives up its rights, and gets no new ones. A kernel without
+IPv6 gets IPv4 only, and the log says so. The normal address stays 127.0.0.1.
+
+- With IPv6 there is often no NAT. Most home routers block connections from outside, but if one does not, the login page can be reached from the internet.
+- With several addresses of the same kind the kernel chooses from which one the video goes out. If that is another one than the browser opened, WebRTC does not connect and the page uses its other way. Not tested.
+- The programs are looked for in /usr/sbin, /usr/bin, /sbin and /bin, and nowhere else.

@@ -338,3 +338,38 @@ async fn a_login_needs_the_code_of_the_app() {
     );
     assert_eq!(login(None).await, (200, String::new()));
 }
+
+#[tokio::test]
+async fn the_setup_code_is_in_a_file_until_the_setup() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = common::Dir::new();
+    let (file, other) = (dir.0.join("setup-code"), dir.0.join("other"));
+    // What is there already is replaced, and a link is not followed.
+    std::fs::write(&other, "untouched").unwrap();
+    symlink(&other, &file).unwrap();
+    let mut server = Server::with(&["--setup-code-file", file.to_str().unwrap()]);
+    let code = server.code();
+    let read = || std::fs::read_to_string(&file).ok();
+    let text = common::eventually("the file", read);
+    assert_eq!(text, format!("{code}\n"));
+    let m = std::fs::symlink_metadata(&file).unwrap();
+    assert!(m.is_file() && m.permissions().mode() & 0o777 == 0o600);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "untouched");
+
+    // A web role that starts again has another code.
+    let role = server.role("web").unwrap();
+    let role = rustix::process::Pid::from_raw(role.cast_signed()).unwrap();
+    rustix::process::kill_process(role, rustix::process::Signal::KILL).unwrap();
+    let new = common::eventually("another code", || read().filter(|t| *t != text));
+    // On another port, because it may choose.
+    server.address = common::eventually("the server is there", || {
+        let at = server.output.wait("web: listening on https://");
+        let at = at.parse().unwrap();
+        std::net::TcpStream::connect(at).ok().map(|_| at)
+    });
+    let mut c = server.client();
+    assert_eq!(c.setup(new.trim(), PASSWORD).await.0, StatusCode::OK);
+    common::eventually("the file goes", || (!file.exists()).then_some(()));
+    let left = std::fs::read_dir(&dir.0).unwrap().count();
+    assert_eq!(left, 1, "only the other file");
+}

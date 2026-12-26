@@ -25,6 +25,16 @@ The same file once more is a new wish when the first one was removed: the owner 
 - A password hash must have the cost of our own. Another one would take another time to check, which would tell a stranger that the user exists.
 - Keys for SSH may have no options, because these can start programs.
 
+## The setup code
+
+Without `[admin]` the first user is made in the browser with the setup code, and that was only in the system log. With `--setup-code-file <file>` the starting process (root) also writes it to
+that file, mode 600, in one step. The image copies it into `result.txt` on the FAT partition, so only who holds the card, or is root on the device, can read it.
+
+- Each start of the server and of the web role makes a new code and replaces the file, so the image has to watch the file and not only copy it once.
+- After the setup the file goes away, and an old one goes at each start. The code in `result.txt` is worthless then, but the image should remove it so that nobody tries it.
+- A server that is killed leaves the file. So it belongs in `/run`.
+- The code is 8 characters, and wrong ones are slowed down like wrong passwords.
+
 ## Tests
 
 `crates/gluur/src/import_tests.rs`: a power cut before each single step and a second one at the start after it, 29 mistakes in the settings with the right line and without secrets, wrong

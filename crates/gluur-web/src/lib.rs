@@ -20,7 +20,7 @@ mod send;
 mod update;
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::PathBuf;
@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use gluur_core::board::OpenPacketCrypto;
 use gluur_core::handoff::{self, FromWeb, ToRole};
+use socket2::{Domain, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -100,15 +101,14 @@ impl Web {
             // For one password check, one upload, and other work with images.
             .max_blocking_threads(3)
             .build()?;
-        let listener = {
-            let _inside = runtime.enter();
-            // This also makes the port usable at once after a restart.
-            runtime
-                .block_on(TcpListener::bind(config.listen))?
-                .into_std()?
-        };
-        let udp = std::net::UdpSocket::bind(listener.local_addr()?)?;
-        udp.set_nonblocking(true)?;
+        let (listener, udp) = match sockets(config.listen) {
+            // The kernel may have no IPv6.
+            Err(e) if config.listen.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) => {
+                log(&format!("only IPv4: {e}"));
+                sockets((Ipv4Addr::UNSPECIFIED, config.listen.port()).into())
+            }
+            r => r,
+        }?;
         let _ = rustix::net::sockopt::set_socket_send_buffer_size(&udp, 1 << 20);
         Ok(Web {
             config,
@@ -123,6 +123,28 @@ impl Web {
         self.runtime
             .block_on(web(self.config, self.listener, self.udp))
     }
+}
+
+/// For HTTPS, and with the same port number for WebRTC. `[::]` takes IPv4 too, whatever the system normally does.
+fn sockets(at: SocketAddr) -> io::Result<(std::net::TcpListener, std::net::UdpSocket)> {
+    let open = |kind, at: SocketAddr| {
+        let s = Socket::new(Domain::for_address(at), kind, None)?;
+        if at.is_ipv6() {
+            s.set_only_v6(false)?;
+        }
+        if kind == Type::STREAM {
+            // The port is usable at once after a restart.
+            s.set_reuse_address(true)?;
+        }
+        s.set_nonblocking(true)?;
+        s.bind(&at.into())?;
+        io::Result::Ok(s)
+    };
+    let tcp = open(Type::STREAM, at)?;
+    tcp.listen(1024)?;
+    let tcp = std::net::TcpListener::from(tcp);
+    let udp = open(Type::DGRAM, tcp.local_addr()?)?;
+    Ok((tcp, udp.into()))
 }
 
 /// Names for the certificate.
@@ -155,9 +177,8 @@ async fn web(
 
     // It keeps the borders between messages, unlike a real stream, but waiting for it works the same.
     let control = Arc::new(stream(config.control)?);
-    if let Some(code) = auth.code() {
-        handoff::send_from_web(&*control, &FromWeb::ShowCode(code))?;
-    }
+    let code = auth.code().map_or(FromWeb::HideCode, FromWeb::ShowCode);
+    handoff::send_from_web(&*control, &code)?;
     log(&format!("listening on https://{address}"));
     log(&format!("certificate SHA-256 {}", certificate.info().0));
 

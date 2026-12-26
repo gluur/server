@@ -42,6 +42,24 @@ async fn video_arrives_over_webrtc() {
 }
 
 #[tokio::test]
+async fn one_server_takes_ipv6_and_ipv4() {
+    let mut server = Server::with(&["--listen", "[::]:0"]);
+    let port = server.address.port();
+    server.address = ([0u16, 0, 0, 0, 0, 0, 0, 1], port).into();
+    let mut c = server.owner().await;
+    let mut old = c.page().await;
+    c.address = ([127, 0, 0, 1], port).into();
+    let mut page = c.page().await;
+    // Both at the same time, because they share one socket.
+    let (a, b) = tokio::join!(watch(&mut old, 40, LIMIT), watch(&mut page, 40, LIMIT));
+    for got in [a, b] {
+        assert_eq!((got.at.len(), got.breaks), (40, 0));
+    }
+    let mut page = c.page().await;
+    assert_eq!(direct(&mut page, 10, LIMIT).await.at.len(), 10);
+}
+
+#[tokio::test]
 async fn video_arrives_without_webrtc() {
     let server = Server::start();
     let c = server.owner().await;

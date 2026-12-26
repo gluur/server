@@ -24,6 +24,15 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// The cable is preferred to the radio.
 const METRICS: [u32; 2] = [100, 200];
 
+/// The programs of the system are there. Our own surroundings are empty, so nothing else says it; Alpine has all three in /sbin.
+const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+
+fn program(name: &str) -> Command {
+    let mut c = Command::new(name);
+    c.env("PATH", PATH);
+    c
+}
+
 /// A program that must run all the time.
 struct Helper {
     command: Command,
@@ -144,7 +153,7 @@ impl Linux {
         if *address != Address::Auto {
             return set(&port, METRICS[i], &self.folder, address);
         }
-        let mut c = Command::new("udhcpc");
+        let mut c = program("udhcpc");
         // Quick at first and for ever: the cable or the radio may come later.
         c.args(["-f", "-i", &port, "-t", "3", "-T", "2", "-A", "3", "-s"])
             .arg(self.folder.join(EVENT));
@@ -165,7 +174,7 @@ impl Linux {
         write_private(&file, &text)?;
         // What a killed one leaves behind would keep the next one from starting.
         let _ = fs::remove_file(self.folder.join("radio").join(port));
-        let mut c = Command::new("wpa_supplicant");
+        let mut c = program("wpa_supplicant");
         c.args(["-i", port, "-D", "nl80211,wext", "-c"]).arg(&file);
         Helper::start("wpa_supplicant", c)
     }
@@ -319,7 +328,7 @@ fn is_host_name(name: &str) -> bool {
 }
 
 fn ip(arguments: &[&str]) -> io::Result<()> {
-    let out = Command::new("ip")
+    let out = program("ip")
         .args(arguments)
         .stdin(Stdio::null())
         .output()?;
@@ -335,7 +344,7 @@ fn ip(arguments: &[&str]) -> io::Result<()> {
 }
 
 fn addresses(port: &str) -> Vec<String> {
-    let out = Command::new("ip")
+    let out = program("ip")
         .args(["-o", "addr", "show", "dev", port])
         .stdin(Stdio::null())
         .output();

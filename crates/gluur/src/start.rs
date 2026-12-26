@@ -13,6 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
 use crate::sandbox::{self, Role};
+use crate::setup_code::SetupCode;
 
 const NAMES: [&str; 5] = ["web", "video", "input", "drive", "net"];
 const WEB: usize = 0;
@@ -506,6 +507,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         options.given.extend(["--network".into(), "off".into()]);
     }
     let options = &options;
+    let mut code = SetupCode::new(options.setup_code_file.clone());
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),
@@ -612,8 +614,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         };
         match handoff::receive_from_web(control) {
             // On a device this goes to the small screen.
-            Ok(Some(FromWeb::ShowCode(code))) => println!("Setup code: {code}"),
-            Ok(Some(FromWeb::HideCode)) => println!("The setup code is no longer needed."),
+            Ok(Some(FromWeb::ShowCode(text))) => code.show(&text),
+            Ok(Some(FromWeb::HideCode)) => code.hide(),
             Ok(Some(FromWeb::Update)) => {
                 // Perhaps there is not enough memory. Everything else goes on, and the web role gives up after a while.
                 if let Err(e) = updating.start(&roles[WEB], options) {

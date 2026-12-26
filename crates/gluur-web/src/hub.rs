@@ -697,7 +697,11 @@ impl Hub {
                 // Errors of earlier packets that could not be delivered arrive here too.
                 Err(_) => continue,
             };
-            let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+            // Addresses that are only valid on one cable keep the number of the connection: without it nothing can be sent there.
+            let from = match from.ip().to_canonical() {
+                IpAddr::V4(ip) => (ip, from.port()).into(),
+                IpAddr::V6(_) => from,
+            };
             let data = &buf[..n];
             let viewer = self
                 .pages

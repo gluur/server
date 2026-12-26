@@ -76,9 +76,12 @@ mkdir -p old/web; echo '# old' >old/web/tls.key; chmod 600 old/web/tls.key
 ./gluur run --board sim --state old --listen 127.0.0.1:8444 & sleep 8; kill $!; sleep 1
 ls -ln old old/web
 echo "== the virtual drive"
-./gluur run --board sim --state drive --images /tmp/test/images --listen 127.0.0.1:8445 >drive.txt 2>&1 & P=$!
-n=0; until grep -q '^Setup code' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-peep 127.0.0.1:8445 "$(sed -n 's/^Setup code: //p' drive.txt)" drive
+./gluur run --board sim --state drive --images /tmp/test/images --setup-code-file /tmp/test/setup-code --listen "[::]:8445" >drive.txt 2>&1 & P=$!
+n=0; until [ -e setup-code ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+if [ "$(stat -c '%u:%g %a' setup-code)" = "0:0 600" ]; then echo "ok    only root can read the setup code"; else echo "FAIL  the setup code: $(stat -c '%u:%g %a' setup-code)"; fi
+code=$(cat setup-code); n=0; until grep -q 'web: listening' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+./gluur-peep 127.0.0.1:8445 "$code" drive
+if [ -e setup-code ]; then echo "FAIL  the setup code is left"; else echo "ok    the setup code goes away after the setup"; fi
 kill $P; sleep 1; cat drive.txt drive/sim/sim-drive.log; ls -ln drive/web
 if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the folder for images has the right users"; else echo "FAIL  the folder for images: $(stat -c '%u:%g %a' images)"; fi
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi

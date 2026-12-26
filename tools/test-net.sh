@@ -32,7 +32,9 @@ done
 cat > "$D/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
-export PATH=/bin LD_LIBRARY_PATH=/lib
+# As in Alpine. The server gets no PATH from anybody.
+mv /bin/ip /bin/udhcpc /bin/wpa_supplicant /sbin/
+export PATH=/bin:/sbin LD_LIBRARY_PATH=/lib
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs run /run
 ip link set lo up
 echo root:x:0:0::/:/bin/sh >/etc/passwd
@@ -45,7 +47,7 @@ G=/hidden/gluur
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: $2"; fi; }
 # Waits for a while until the command prints this.
 becomes() { n=0; while :; do v=$(eval "$2"); [ "$v" = "$3" ] || [ $n = ${4:-20} ] && break; sleep 1; n=$((n + 1)); done; is "$1" "$v" "$3"; }
-server() { env -u LD_LIBRARY_PATH $G run --board nanokvm-pcie --video off --state /hidden/state --listen 127.0.0.1:8443 --network-trial 25 "$@" >server.txt 2>&1 & echo $! >server.pid
+server() { env -u LD_LIBRARY_PATH $G run --board nanokvm-pcie --video off --state /hidden/state --listen "[::]:8443" --network-trial 25 "$@" >server.txt 2>&1 & echo $! >server.pid
     n=0; until grep -q 'web: listening' server.txt || [ $n = 30 ]; do sleep 1; n=$((n + 1)); done; }
 api() { ./gluur-peep 127.0.0.1:8443 - api "$@"; }
 v4() { ip -4 -o addr show dev $1 | awk '{ print $4 }'; }
