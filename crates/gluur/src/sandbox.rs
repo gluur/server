@@ -400,6 +400,9 @@ const WEB: Calls = &[
     libc::SYS_mkdir,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_rename,
+    // The same with folders, which this processor has instead.
+    #[cfg(target_arch = "aarch64")]
+    libc::SYS_renameat,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_unlink,
 ];
@@ -428,6 +431,9 @@ const UPDATE: Calls = &[
     libc::SYS_mkdir,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_rename,
+    // The same with folders, which this processor has instead.
+    #[cfg(target_arch = "aarch64")]
+    libc::SYS_renameat,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_rmdir,
     #[cfg(target_arch = "x86_64")]
