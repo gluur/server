@@ -1,5 +1,6 @@
 //! `gluur-peep`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
+mod agent;
 mod api;
 mod attached;
 mod choices;
@@ -33,6 +34,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> moving <name> [seconds for each]
        gluur-peep <address:port> poor [seconds for each]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
+       gluur-peep <address:port> screenshots <name>
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
 
@@ -46,7 +48,7 @@ With `drive` it uploads an image of 32 MB, or of another size, while somebody wa
 With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
 others are steps of tools/card-hands.sh.
 
-With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api` these keep the random
+With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api` and `screenshots` these keep the random
 password of the setup in the file gluur-peep.password, and log in with it when the server has a user.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
@@ -64,6 +66,9 @@ With `attached` it runs as root on the computer that the server controls, and ch
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
 
 With `api` it makes one request and prints the answer. An empty password in the JSON becomes the one of the setup.
+
+With `screenshots` it makes a token and takes pictures as an AI agent does, writes them as <name>-0.jpg and so on into this folder, and puts
+the settings back. It sends no input to the computer.
 
 With `writes` it uses no server and writes to the USB device on this board.
 ";
@@ -448,13 +453,14 @@ fn main() -> ExitCode {
     }
     let megabytes = args.get(2).map_or(Some(32), |s| s.parse::<usize>().ok());
     let with_drive = matches!(args.len(), 2 | 3) && args[1] == "drive";
-    if let [address, what @ ("update" | "visit"), rest] =
+    if let [address, what @ ("update" | "visit" | "screenshots"), rest] =
         args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let Ok(address) = address.parse()
     {
         return end(runtime().block_on(async {
             match what {
                 "update" => update::update(address, rest).await,
+                "screenshots" => agent::screenshots(address, rest).await,
                 _ => update::visit(address, rest).await,
             }
         }));

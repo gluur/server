@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{
     DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State, WebSocketUpgrade,
 };
@@ -35,6 +35,7 @@ use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::agent::Agent;
 use crate::auth::{Change, Denied, FIRST, PasskeyInfo, SessionInfo, SignedIn, UserInfo};
 use crate::cert::{self, Certificate};
 use crate::media::{NewImage, Problem, Received};
@@ -42,7 +43,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, live};
+use crate::{App, files, live, mcp};
 
 /// Open connections, over all browsers.
 const CONNECTIONS: usize = 64;
@@ -56,6 +57,8 @@ const PART: usize = 8 * 1024 * 1024;
 const QUIET: Duration = Duration::from_secs(20);
 /// Bytes that are written at once.
 const WRITE: usize = 256 * 1024;
+/// For programs, see `mcp`.
+const MCP: &str = "/mcp";
 /// The prefix makes browsers accept it only over HTTPS and only from this exact host.
 const COOKIE: &str = "__Host-gluur";
 
@@ -150,6 +153,27 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// Before every request of a program: the token of a user, and never the login of a browser.
+async fn permit_program(
+    State(app): State<Arc<App>>,
+    ends: Ends,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if !app.mcp.is_on() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(who) = mcp::bearer(request.headers()).and_then(|t| app.auth.program(t)) else {
+        app.agents.refused(ends.remote.ip().to_canonical());
+        let mut r = Refusal(StatusCode::UNAUTHORIZED, "token", None).into_response();
+        r.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        return r;
+    };
+    request.extensions_mut().insert(who);
+    next.run(request).await
 }
 
 /// Before every request of the API: only who may do it gets further.
@@ -263,7 +287,9 @@ fn from_our_page(headers: &HeaderMap) -> bool {
 async fn guard(request: Request, next: Next) -> Response {
     let changes =
         request.method() != Method::GET || request.headers().contains_key(header::UPGRADE);
-    let mut response = if changes && !from_our_page(request.headers()) {
+    // Programs are no browsers and send no origin. A browser always does, so another page cannot reach it.
+    let program = request.uri().path() == MCP && !request.headers().contains_key(header::ORIGIN);
+    let mut response = if changes && !program && !from_our_page(request.headers()) {
         Refusal(StatusCode::FORBIDDEN, "origin", None).into_response()
     } else {
         next.run(request).await
@@ -323,6 +349,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",
@@ -386,6 +413,11 @@ api! {
     delete "/api/codes" Need::Login => turn_off_codes;
     post "/api/codes/new" Need::Login => new_codes;
     post "/api/codes/recovery" Need::Login => recovery_codes;
+    // Everybody makes tokens only for the own user, but not everybody lets programs in.
+    get "/api/tokens" Need::Login => tokens;
+    post "/api/tokens" Need::Login => new_token;
+    delete "/api/tokens/{id}" Need::Login => remove_token;
+    post "/api/mcp" SETTINGS => switch_mcp;
     get "/api/users" USERS => users;
     post "/api/users" USERS => new_user;
     post "/api/users/{id}" USERS => change_user;
@@ -420,16 +452,20 @@ pub fn router(app: Arc<App>) -> Router {
             get(move |h: HeaderMap| async move { asset(a, &tag, &h) }),
         );
     }
-    r.fallback(async || {
-        (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, HTML)],
-            "Not found",
-        )
-    })
-    .layer(DefaultBodyLimit::max(BODY))
-    .layer(middleware::from_fn(guard))
-    .with_state(app)
+    let mcp = routing::post(use_mcp)
+        .layer(DefaultBodyLimit::max(mcp::BODY))
+        .route_layer(middleware::from_fn_with_state(app.clone(), permit_program));
+    r.route(MCP, mcp)
+        .fallback(async || {
+            (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, HTML)],
+                "Not found",
+            )
+        })
+        .layer(DefaultBodyLimit::max(BODY))
+        .layer(middleware::from_fn(guard))
+        .with_state(app)
 }
 
 async fn state(
@@ -652,6 +688,92 @@ async fn recovery_codes(
     let recovery = app.auth.new_recovery_codes(&who)?;
     who.log("has new recovery codes");
     Ok(Json(json!({ "recovery": recovery })).into_response())
+}
+
+async fn tokens(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
+    let tokens = app.auth.tokens(&who)?;
+    let info = json!({ "on": app.mcp.is_on(), "time": crate::codes::now(), "tokens": tokens });
+    Ok(Json(info).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewToken {
+    name: String,
+    /// `null` for a token that never ends. It must be there, so that nobody gets such a one by mistake.
+    #[serde(deserialize_with = "Option::deserialize")]
+    days: Option<u32>,
+    password: String,
+}
+
+async fn new_token(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<NewToken>,
+) -> Result<Response, Refusal> {
+    let made = app
+        .auth
+        .add_token(ends.remote.ip(), &who, &b.name, b.days, b.password);
+    let token = made.await?;
+    let end = b
+        .days
+        .map_or("never ends".to_owned(), |d| format!("ends in {d} days"));
+    who.log(&format!("makes the token {:?}, which {end}", b.name.trim()));
+    Ok(Json(json!({ "token": token })).into_response())
+}
+
+async fn remove_token(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Path(id): Path<String>,
+) -> Result<Response, Refusal> {
+    let name = app.auth.remove_token(&who, &id)?;
+    who.log(&format!("removes the token {name:?}"));
+    Ok(Json(json!({})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchMcp {
+    on: bool,
+    /// Only to turn it on: the other way must be quick.
+    #[serde(default)]
+    password: String,
+}
+
+async fn switch_mcp(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<SwitchMcp>,
+) -> Result<Response, Refusal> {
+    if b.on {
+        app.auth.check(ends.remote.ip(), &who, b.password).await?;
+        who.still()?;
+    }
+    let stored = app.mcp.set(b.on);
+    if !b.on {
+        app.agents.end();
+    }
+    who.log(if b.on {
+        "lets programs in"
+    } else {
+        "lets no programs in"
+    });
+    stored.map_err(|_| Refusal::from(Denied::Storage))?;
+    Ok(Json(json!({})).into_response())
+}
+
+async fn use_mcp(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let remote = ends.remote.ip().to_canonical();
+    mcp::answer(Agent { app, who, remote }, &headers, &body).await
 }
 
 async fn passkey_question(State(app): State<Arc<App>>, _: Site) -> Response {

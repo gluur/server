@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
 import { DrivePanel } from "./drive.js";
@@ -86,7 +87,7 @@ function enter(who) {
  */
 function onSubmit(form, send) {
   const text = /** @type {HTMLElement} */ (form.querySelector(".problem"));
-  const button = /** @type {HTMLButtonElement} */ (form.querySelector("button.main"));
+  const button = /** @type {HTMLButtonElement} */ (form.querySelector("button.main") ?? form.querySelector("button"));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     button.disabled = true;
@@ -160,6 +161,7 @@ function backToScreen() {
 }
 settings.addEventListener("close", backToScreen);
 settings.addEventListener("close", closeCodes);
+settings.addEventListener("close", closeToken);
 for (const panel of [keysPanel, powerPanel, drivePanel]) {
   panel.addEventListener("toggle", (e) => {
     if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
@@ -258,7 +260,7 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   get("watching", HTMLElement).hidden = works || !connected || !controls;
   get("watching-text", HTMLElement).textContent = mine
     ? "Keyboard and mouse do not work at the moment. Gluur is starting them again."
-    : taken ? "Another browser controls the computer." : "Nobody controls the computer.";
+    : taken ? "Another browser or program controls the computer." : "Nobody controls the computer.";
   get("take-control", HTMLButtonElement).hidden = mine;
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
   for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
@@ -402,6 +404,8 @@ function openSettings() {
   listPasskeys();
   closeCodes();
   showCodes();
+  closeToken();
+  showTokens(may("settings"));
   if (may("users")) listUsers();
   closeUser();
   if (may("updates")) showVersion();
@@ -589,6 +593,9 @@ onSubmit(get("codes-new", HTMLFormElement), () => beginCodes(value("codes-new-pa
 onSubmit(get("codes-check", HTMLFormElement), () => turnOnCodes(value("codes-code")));
 onSubmit(get("codes-renew", HTMLFormElement), () => newRecovery(value("codes-renew-password")));
 onSubmit(get("codes-end", HTMLFormElement), () => turnOffCodes(value("codes-end-password")));
+onSubmit(get("agents-allow", HTMLFormElement), () => letIn(true, value("agents-password")));
+onSubmit(get("agents-off", HTMLFormElement), () => letIn(false, ""));
+onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {

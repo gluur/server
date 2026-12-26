@@ -271,6 +271,11 @@ impl Late {
     }
 }
 
+pub fn next_page() -> PageId {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub async fn run(
     app: Arc<App>,
     who: SignedIn,
@@ -278,8 +283,7 @@ pub async fn run(
     local: SocketAddr,
     socket: WebSocket,
 ) {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let page = NEXT.fetch_add(1, Ordering::Relaxed);
+    let page = next_page();
     let (mut out, mut incoming) = socket.split();
     let (pictures_in, mut pictures) = mpsc::channel::<Direct>(PICTURES_WAITING);
     let (replies_in, mut replies) = mpsc::channel::<Message>(4);

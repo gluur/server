@@ -18,7 +18,7 @@ const RECOVERY: usize = 10;
 /// About 79 bits, so that nobody finds one, also not with the file. That is why a fast hash is enough.
 const RECOVERY_LEN: usize = 16;
 /// The first of December 2026. A clock from before that is wrong.
-const BEFORE_US: u64 = 1_796_083_200;
+pub const BEFORE_US: u64 = 1_796_083_200;
 
 /// What the file has about the codes of a user.
 #[derive(Debug, Clone, Serialize, Deserialize)]

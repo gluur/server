@@ -49,7 +49,7 @@ impl Password {
     }
 }
 
-/// Makes this user an enabled administrator with this password without passkeys and login codes, and leaves the others alone. `before` is the file as it is
+/// Makes this user an enabled administrator with this password without passkeys, login codes and tokens, and leaves the others alone. `before` is the file as it is
 /// now. Returns the new file and whether the old one was damaged; then this user is the only one. `None`: the name cannot be used.
 pub fn administrator(
     before: Option<&str>,
@@ -69,6 +69,7 @@ pub fn administrator(
         password: password.0,
         passkeys: Vec::new(),
         codes: None,
+        tokens: Vec::new(),
     };
     match file
         .users

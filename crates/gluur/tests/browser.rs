@@ -641,6 +641,85 @@ async fn a_person_logs_in_with_codes_from_an_app() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_lets_an_agent_in() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.click("#settings-open").await;
+    t.sees("so no program can use this device").await;
+    assert_eq!(
+        t.js("document.querySelector('#token-part').checkVisibility()")
+            .await,
+        false
+    );
+    t.unfold("#agents-allow").await;
+    t.write("#agents-password", "not my password").await;
+    t.click("#agents-allow button").await;
+    t.sees("The password is not right.").await;
+    t.js("document.querySelector('#agents-password').value = ''")
+        .await;
+    t.write("#agents-password", PASSWORD).await;
+    t.click("#agents-allow button").await;
+    t.sees("Programs with a token can use this device.").await;
+
+    t.unfold("#token").await;
+    t.write("#token-name", "Claude on my laptop").await;
+    t.write("#token-password", PASSWORD).await;
+    t.dark(false).await;
+    t.picture("token-new").await;
+    t.click("#token button.main").await;
+    t.sees("You cannot see it again.").await;
+    t.sees("not used since the device started").await;
+    let token = t
+        .js("document.querySelector('#token-secret').textContent")
+        .await;
+    let token = token.as_str().unwrap().to_owned();
+    assert!(token.starts_with("gluur_") && token.len() == 70);
+    t.sees(&format!("/mcp --header \"Authorization: Bearer {token}\""))
+        .await;
+    t.picture("token-made").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.js("document.querySelector('#token-fresh').scrollIntoView()")
+        .await;
+    t.picture("phone-token-made").await;
+    t.size(1280, 800, false).await;
+
+    // It works, and the person sees that and takes control back.
+    let use_it = async |body: Value| {
+        let r = hyper::Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("authorization", format!("Bearer {token}"));
+        let r = r.body(body.to_string().into()).unwrap();
+        server.client().send(r).await.status()
+    };
+    let take = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "take_control" } });
+    assert_eq!(use_it(take.clone()).await, hyper::StatusCode::OK);
+    t.click("#token-done").await;
+    t.until("!document.querySelector('#token-secret').textContent")
+        .await;
+    t.click("#settings header button").await;
+    t.sees("Another browser or program controls the computer.")
+        .await;
+    t.click("#take-control").await;
+    t.until("!document.querySelector('#keys-open').disabled")
+        .await;
+
+    t.click("#settings-open").await;
+    t.sees("in use").await;
+    t.click("[aria-label=\"Remove the token Claude on my laptop\"]")
+        .await;
+    t.until("!document.querySelector('#tokens').children.length")
+        .await;
+    assert_eq!(use_it(take).await, hyper::StatusCode::UNAUTHORIZED);
+    t.click("#agents-off button").await;
+    t.sees("so no program can use this device").await;
+    t.no_errors(&["403 (Forbidden)"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_chooses_the_quality() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
@@ -767,7 +846,8 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     page.send(Message::text(r#"{"type":"control"}"#))
         .await
         .unwrap();
-    t.sees("Another browser controls the computer.").await;
+    t.sees("Another browser or program controls the computer.")
+        .await;
     t.picture("watching").await;
     t.until("document.querySelector('#power-open').disabled && document.querySelector('#keys-open').disabled")
         .await;
@@ -1060,7 +1140,11 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.dark(false).await;
     t.setup().await;
     t.click("#settings-open").await;
-    t.sees(&format!("This device runs version {}.", gluur_update::this())).await;
+    t.sees(&format!(
+        "This device runs version {}.",
+        gluur_update::this()
+    ))
+    .await;
     t.until("!document.querySelector('#back-part').checkVisibility()")
         .await;
     let folder = Dir::new();
@@ -1092,7 +1176,8 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.click("#settings-open").await;
     t.sees("This device runs version 9.0.1.").await;
     t.unfold("#back").await;
-    t.sees(&format!("Go back to version {}", gluur_update::this())).await;
+    t.sees(&format!("Go back to version {}", gluur_update::this()))
+        .await;
     t.write("#back-password", PASSWORD).await;
     t.click("#back button").await;
     t.sees("Starting the version before").await;

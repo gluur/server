@@ -13,8 +13,8 @@
 
 
 # ---- Who can log in ----
-# This user becomes an administrator. If the user is there already, the password is replaced, and the user's passkeys
-# and login codes are removed.
+# This user becomes an administrator. If the user is there already, the password is replaced, and the user's passkeys,
+# login codes and tokens for programs are removed.
 # Without this part the first person who opens the page of the device chooses the name and the password of the administrator. So do that soon,
 # or fill in this part if others can reach the device.
 

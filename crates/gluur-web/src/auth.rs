@@ -28,6 +28,12 @@ const USERS_MAX: usize = 32;
 const NAME_MAX: usize = 32;
 /// The name of the first user, if nobody gives another one.
 pub const FIRST: &str = "admin";
+/// For each user.
+const TOKENS_MAX: usize = 16;
+/// Ten years. Whoever wants more takes a token that never ends.
+const DAYS_MAX: u32 = 3650;
+/// So that people and programs that look for lost secrets see what it is.
+const TOKEN: &str = "gluur_";
 const SESSION_IDLE: Duration = Duration::from_secs(12 * 3600);
 const SESSION_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Logins that may wait for their turn. Each check takes much memory and time, so only one runs.
@@ -111,6 +117,50 @@ pub struct User {
     /// Then a password alone is not enough. A passkey is, because the phone or the key also asks for a finger or a PIN.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codes: Option<Codes>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<Token>,
+}
+
+/// With this a program can do what its user may do, except managing users.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Token {
+    pub id: String,
+    pub name: String,
+    /// SHA-256. The token is 256 random bits, so that is enough.
+    hash: String,
+    /// Seconds since 1970.
+    created: u64,
+    /// `None`: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<u64>,
+}
+
+impl Token {
+    /// A clock that is certainly wrong does not make an old token good again.
+    fn counts(&self, now: u64) -> bool {
+        self.expires
+            .is_none_or(|end| (codes::BEFORE_US..end).contains(&now))
+    }
+}
+
+/// A token as the page shows it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TokenInfo {
+    pub id: String,
+    pub name: String,
+    pub created: u64,
+    pub expires: Option<u64>,
+    /// Seconds since it was used. `None`: not since the server started.
+    pub used: Option<u64>,
+}
+
+/// A token that was used since the server started.
+struct Used {
+    token: String,
+    user: String,
+    last: Instant,
+    alive: watch::Sender<()>,
 }
 
 impl User {
@@ -150,6 +200,7 @@ impl AuthFile {
                 password: old.password,
                 passkeys: old.passkeys,
                 codes: None,
+                tokens: Vec::new(),
             };
             return Some((AuthFile { users: vec![owner] }, true));
         }
@@ -460,6 +511,7 @@ struct Inner {
     wrong_codes: HashMap<String, Tries>,
     /// Secrets that an app does not know yet.
     new_secrets: Vec<NewSecret>,
+    used: Vec<Used>,
 }
 
 struct NewSecret {
@@ -566,6 +618,7 @@ impl Auth {
                 questions: Questions::default(),
                 wrong_codes: HashMap::new(),
                 new_secrets: Vec::new(),
+                used: Vec::new(),
             }),
             waiting: Semaphore::new(WAITING_MAX),
             checking: Semaphore::new(1),
@@ -626,6 +679,7 @@ impl Auth {
             password: stored,
             passkeys: Vec::new(),
             codes: None,
+            tokens: Vec::new(),
         };
         let id = first.id.clone();
         self.store(&mut inner, AuthFile { users: vec![first] })?;
@@ -1037,6 +1091,7 @@ impl Auth {
             password,
             passkeys: Vec::new(),
             codes: None,
+            tokens: Vec::new(),
         });
         self.store(&mut inner, file)
     }
@@ -1076,11 +1131,12 @@ impl Auth {
         if let Some(enabled) = change.enabled {
             user.enabled = enabled;
         }
-        // Whoever knew the old password may also have added a passkey.
+        // Whoever knew the old password may also have added a passkey or a token.
         let out = password.is_some() || !user.enabled;
         if let Some(p) = password {
             user.password = p;
             user.passkeys.clear();
+            user.tokens.clear();
         }
         if change.no_codes {
             user.codes = None;
@@ -1090,6 +1146,7 @@ impl Auth {
         }
         self.store(&mut inner, file)?;
         inner.sessions.retain(|s| !out || s.user != id);
+        inner.used.retain(|u| u.user != id);
         for s in inner.sessions.iter_mut().filter(|s| s.user == id) {
             // What runs ends and begins again with the new rights. The login stays.
             s.alive = watch::Sender::new(());
@@ -1112,6 +1169,7 @@ impl Auth {
         }
         self.store(&mut inner, file)?;
         inner.sessions.retain(|s| s.user != id);
+        inner.used.retain(|u| u.user != id);
         Ok(name)
     }
 
@@ -1135,6 +1193,121 @@ impl Auth {
             name: user.name.clone(),
             rights: user.rights,
             alive: s.alive.subscribe(),
+        })
+    }
+
+    // ---- Tokens for programs ----
+
+    /// The tokens of whoever asks.
+    pub fn tokens(&self, who: &SignedIn) -> Result<Vec<TokenInfo>, Denied> {
+        let inner = self.inner();
+        let info = inner.file()?.user(&who.user)?.tokens.iter().map(|t| {
+            let used = inner.used.iter().find(|u| u.token == t.id);
+            TokenInfo {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                created: t.created,
+                expires: t.expires,
+                used: used.map(|u| u.last.elapsed().as_secs()),
+            }
+        });
+        Ok(info.collect())
+    }
+
+    /// Makes a token for whoever asks and knows the password. Nobody can see it again. `days`: `None` for one that never ends.
+    pub async fn add_token(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        name: &str,
+        days: Option<u32>,
+        password: String,
+    ) -> Result<String, Denied> {
+        // The same rules as for the names of users.
+        let name = AuthFile::default().name(name, None)?;
+        if days.is_some_and(|d| d == 0 || d > DAYS_MAX) {
+            return Err(Denied::State);
+        }
+        self.check(ip, who, password).await?;
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let mine = &mut file.user_mut(&who.user)?.tokens;
+        if mine.len() >= TOKENS_MAX {
+            return Err(Denied::Users);
+        }
+        if mine
+            .iter()
+            .any(|t| t.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(Denied::Taken);
+        }
+        let now = codes::now();
+        if days.is_some() && now < codes::BEFORE_US {
+            return Err(Denied::Clock);
+        }
+        let secret: [u8; 32] = random();
+        mine.push(Token {
+            id: hex(&random::<8>()),
+            name,
+            hash: hex(&Sha256::digest(secret)),
+            created: now,
+            expires: days.map(|d| now + u64::from(d) * 24 * 3600),
+        });
+        self.store(&mut inner, file)?;
+        Ok(format!("{TOKEN}{}", hex(&secret)))
+    }
+
+    /// Removes an own token, and what uses it ends. Returns its name.
+    pub fn remove_token(&self, who: &SignedIn, id: &str) -> Result<String, Denied> {
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let mine = &mut file.user_mut(&who.user)?.tokens;
+        let i = mine.iter().position(|t| t.id == id).ok_or(Denied::Gone)?;
+        let name = mine.remove(i).name;
+        self.store(&mut inner, file)?;
+        inner.used.retain(|u| u.token != id);
+        Ok(name)
+    }
+
+    /// Who uses this token, with what the user may do at this moment.
+    pub fn program(&self, token: &str) -> Option<SignedIn> {
+        let hash: [u8; 32] = Sha256::digest(unhex::<32>(token.strip_prefix(TOKEN)?)?).into();
+        let mut inner = self.inner();
+        let inner = &mut *inner;
+        let users = &inner.saved.as_ref()?.users;
+        let mut all = users
+            .iter()
+            .flat_map(|u| u.tokens.iter().map(move |t| (u, t)));
+        let (user, token) =
+            all.find(|(_, t)| unhex::<32>(&t.hash).is_some_and(|h| h.ct_eq(&hash).into()))?;
+        if !user.enabled || !token.counts(codes::now()) {
+            // What it began ends too.
+            inner.used.retain(|u| u.token != token.id);
+            return None;
+        }
+        let i = match inner.used.iter().position(|u| u.token == token.id) {
+            Some(i) => i,
+            None => {
+                inner.used.push(Used {
+                    token: token.id.clone(),
+                    user: user.id.clone(),
+                    last: Instant::now(),
+                    alive: watch::Sender::new(()),
+                });
+                inner.used.len() - 1
+            }
+        };
+        let used = &mut inner.used[i];
+        used.last = Instant::now();
+        Some(SignedIn {
+            // No session has such an id.
+            id: format!("token {}", token.id),
+            user: user.id.clone(),
+            name: format!("{} with the token {}", user.name, token.name),
+            rights: user.rights.without(Rights::USERS),
+            alive: used.alive.subscribe(),
         })
     }
 
@@ -1796,6 +1969,7 @@ mod tests {
             questions: Questions::default(),
             wrong_codes: HashMap::new(),
             new_secrets: Vec::new(),
+            used: Vec::new(),
         };
         inner.open(IP, "", "", None);
         let now = Instant::now();

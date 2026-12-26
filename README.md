@@ -16,6 +16,11 @@ SHA-256 is printed so that you can compare. Choose a name and a password. You th
 what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received, `sim-power.log` the power buttons,
 `sim-drive.log` the virtual drive, and `sim-network.log` the network settings. The simulator never changes the network of your PC.
 
+## AI agents
+
+Programs such as Claude can use the computer through the Model Context Protocol. Turn it on in the settings under "AI agents", make a token there, and
+give the program the command that the page shows. For Claude Code, also copy the folder `skills/gluur` to `~/.claude/skills/`.
+
 Delete the state folder to start again from the setup.
 
 ## Parts
@@ -34,6 +39,7 @@ Delete the state folder to start again from the setup.
 | `tools/client` | Test client, and `gluur-peep`, which measures the video from another computer |
 | `tools/sign` | `gluur-sign`, which makes updates around a signature from elsewhere. There are no keys for real releases yet, see `notes/signing-keys.md` |
 | `page` | The web page, built into the program |
+| `skills/gluur` | A skill that tells AI agents how to use the computer through the MCP server of the device. See [notes/mcp.md](notes/mcp.md) |
 | `tools/bench` | Measures what a board can do |
 | `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |
 
@@ -58,6 +64,8 @@ GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 `tools/test-net.sh` tests the network settings in a third one, with real programs, a router and a simulated radio. See [notes/network.md](notes/network.md).
 
 `tools/test-import.sh` tests the first settings from the card, `gluur import-config`, with a real FAT partition. See [notes/import.md](notes/import.md).
+
+`tools/test-clients.sh` connects real MCP clients to the simulated board. See [notes/mcp.md](notes/mcp.md).
 
 `tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
 

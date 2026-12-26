@@ -3,7 +3,7 @@
 A small FAT partition can hold files for the first settings: administrator, SSH, certificate, network and Wi-Fi. The image makes the partition and runs
 `gluur import-config` at each start, before the server. The format for the owner is in `gluur.toml.example`.
 
-It is also the way back when all administrators lost access: `[admin]` makes that user an enabled administrator with a new password and without passkeys. Other users stay.
+It is also the way back when all administrators lost access: `[admin]` makes that user an enabled administrator with a new password and without passkeys, codes and tokens for programs. Other users stay.
 
 ## How it works
 

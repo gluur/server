@@ -3,6 +3,7 @@
 //! It has no rights to any hardware. The video and input roles are reached through sockets that the starting process hands over,
 //! and they check everything this role asks.
 
+mod agent;
 mod auth;
 mod cert;
 mod codes;
@@ -10,13 +11,17 @@ mod files;
 mod http;
 mod hub;
 pub mod import;
+mod jpeg;
+mod keys;
 mod live;
+mod mcp;
 mod media;
 mod network;
 mod passkey;
 mod quality;
 mod rights;
 mod send;
+mod still;
 mod update;
 
 use std::io;
@@ -70,6 +75,9 @@ struct App {
     updates: Arc<update::Updates>,
     images: media::Images,
     network: Arc<network::Net>,
+    /// Whether programs may come in.
+    mcp: mcp::Switch,
+    agents: agent::Agents,
 }
 
 pub(crate) fn log(text: &str) {
@@ -199,6 +207,8 @@ async fn web(
         updates: updates.clone(),
         images,
         network: network.clone(),
+        mcp: mcp::Switch::load(&config.state),
+        agents: agent::Agents::new(),
     });
     let router = http::router(app);
     tokio::select! {

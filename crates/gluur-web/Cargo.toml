@@ -23,6 +23,7 @@ rcgen.workspace = true
 ring.workspace = true
 rustix.workspace = true
 rustls.workspace = true
+rusty_h264-decoder = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2.workspace = true
@@ -31,6 +32,9 @@ subtle = "2"
 tokio.workspace = true
 tokio-rustls.workspace = true
 toml = "0.9"
+
+[dev-dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }
 
 [lints]
 workspace = true

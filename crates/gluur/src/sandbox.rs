@@ -509,6 +509,10 @@ fn install(role: Role) -> io::Result<()> {
     let me = std::process::id();
     calls.insert(libc::SYS_tgkill, vec![is(0, me)?]);
     calls.insert(libc::SYS_tkill, vec![is(0, me)?]);
+    if role == Role::Web {
+        // A thread steps back behind the others. To step forward it would need rights that it does not have.
+        calls.insert(libc::SYS_setpriority, vec![is(1, 0)?]);
+    }
     let requests: &[u32] = match role {
         Role::Web => &board_sg2002::PACKET_REQUESTS,
         Role::Video => &board_sg2002::VIDEO_REQUESTS,

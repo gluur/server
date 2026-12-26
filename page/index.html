@@ -250,6 +250,60 @@
     </div>
   </section>
 
+  <section id="agents" hidden>
+    <h2>AI agents</h2>
+    <p>A program such as Claude can see the screen and use the keyboard, mouse, power button and drive, through the Model Context Protocol (MCP). It needs a token.</p>
+    <p id="agents-state" role="status"></p>
+    <div id="agents-switch" hidden>
+    <details id="agents-on">
+    <summary>Let programs in</summary>
+    <form id="agents-allow">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p>This counts for all users. Each user makes tokens for the own programs.</p>
+      <label for="agents-password">Password</label>
+      <input id="agents-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Turn on</button>
+    </form>
+    </details>
+    <form id="agents-off">
+      <p class="problem" role="alert"></p>
+      <button>Let no programs in</button>
+    </form>
+    </div>
+    <div id="token-fresh" class="trial" hidden>
+      <p>This is the new token. Whoever has it can use the computer, so keep it secret. <strong>You cannot see it again.</strong></p>
+      <p><code id="token-secret" class="print"></code></p>
+      <p>With Claude Code, use this command:</p>
+      <p><code id="token-command" class="print"></code></p>
+      <button id="token-done" type="button" class="main">I have saved it</button>
+    </div>
+    <ul id="tokens" class="sessions"></ul>
+    <p id="tokens-problem" class="problem" role="alert"></p>
+    <details id="token-part">
+    <summary>Make a token</summary>
+    <form id="token">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p>The program may do what you may do, but it cannot manage users. To allow it less, make a user for it and log in as that user.</p>
+      <label for="token-name">Name for the token</label>
+      <input id="token-name" autocomplete="off" maxlength="32" placeholder="Claude on my laptop" required>
+      <label for="token-days">It ends after</label>
+      <select id="token-days">
+        <option value="1">1 day</option>
+        <option value="7">7 days</option>
+        <option value="30">30 days</option>
+        <option value="90" selected>90 days</option>
+        <option value="365">1 year</option>
+        <option value="">Never</option>
+      </select>
+      <label for="token-password">Password</label>
+      <input id="token-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Make the token</button>
+    </form>
+    </details>
+  </section>
+
   <section id="users" data-needs="users">
     <h2>Users</h2>
     <ul id="users-list" class="sessions"></ul>

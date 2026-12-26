@@ -129,6 +129,9 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 #wifi-search { margin-top: .5rem; justify-self: start; }
 .trial { margin-top: .75rem; padding: .875rem; border-left: 4px solid var(--yellow); background: var(--raised); overflow-wrap: anywhere; }
 .trial button { margin-top: .75rem; }
+.trial p + p { margin-top: .5rem; }
+#agents-off .problem:empty { display: none; }
+#agents-off button { margin: .75rem 0; }
 .sessions { list-style: none; padding: 0; }
 .sessions li { display: flex; align-items: center; gap: 1rem; padding: .625rem 0; }
 .sessions li + li { border-top: 1px solid light-dark(#dcdfe4, #353a44); }

@@ -116,7 +116,7 @@ function open(who) {
   secret.required = !who;
   get("user-secret-label", HTMLElement).textContent = who ? "New password for this user (optional)" : "Password for this user";
   get("user-secret-hint", HTMLElement).textContent = who
-    ? "Leave it empty to keep the password. A new one logs the user out and removes the user's passkeys."
+    ? "Leave it empty to keep the password. A new one logs the user out and removes the user's passkeys and tokens."
     : "At least 10 characters. The user can change it after logging in.";
   remove.hidden = !who;
   remove.textContent = "Delete this user";

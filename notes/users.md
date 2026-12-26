@@ -29,7 +29,7 @@ single permissions. The device knows no sets: an administrator is somebody who h
 - Nobody changes a user who may do something that they may not. Otherwise somebody with `users` could set a new password for an administrator and log in with it.
 - They can turn off the login codes of another user, who for example lost the phone, see `codes.md`. A new password alone does not do that.
 - The last enabled administrator cannot be deleted, disabled or made less.
-- A new password from somebody else also removes the passkeys of that user, because whoever knew the old one may have added one.
+- A new password from somebody else also removes the passkeys and the tokens for programs of that user, because whoever knew the old one may have added one.
 
 ## Where it is checked
 

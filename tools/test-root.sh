@@ -87,6 +87,11 @@ mkdir foreign; echo x >foreign/file
 sleep 5; kill $P; sleep 1; cat drive.txt
 if grep -q 'no images, because.*used for something else' drive.txt && grep -q 'web: listening' drive.txt && [ "$(cd foreign; stat -c '%u %a %n' . *)" = "0 755 .
 0 644 file" ]; then echo "ok    no folder of somebody else, and the server runs without images"; else echo "FAIL  a folder of somebody else"; ls -lna foreign; fi
+echo "== an AI agent"
+./gluur run --board sim --state agent --listen 127.0.0.1:8446 >agent.txt 2>&1 & P=$!
+n=0; until grep -q 'web: listening' agent.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+./gluur-peep 127.0.0.1:8446 screenshots agent
+kill $P; sleep 1; rm -f gluur-peep.password; cat agent.txt; ls -l agent-*.jpg
 echo "== another process has the video hardware"
 sleep 300 3</dev/cvi-vi & holder=$!
 ./gluur run --board nanokvm-pcie --buttons-at /tmp/test/no-lines --state /tmp/test/inuse --listen 127.0.0.1:8447 >inuse.txt 2>&1 & P=$!
