@@ -1,0 +1,34 @@
+# The screen on the device
+
+The role `screen` (user 8106) shows the address, the state, and who is in control on a tiny display. It is there only if the board has a display. The pages are in `crates/gluur-screen`, and the drawing and the drivers in `crates/tiny-screen`.
+
+## What it may do
+
+- It opens one I2C bus and the button, and then gives up its rights. It sees no files, and its filter allows no more devices, connections or programs.
+- It uses one address on that bus and never searches. The other addresses can belong to chips that must not be touched.
+- The starting process tells it the name and address of the device. The web role tells it counts and states: whether the setup is done, whether there is a picture, how many people watch, and for how long somebody has control. It never gets names of users, passwords, tokens, or codes.
+- The button only wakes the display and changes the page. It has no way to the attached computer.
+
+## When it is on
+
+It is on for the chosen time after the start, after a press, and after a change that a person at the device needs to see: a new address, or somebody taking control. A new viewer and the end of the setup do not wake it. Off means that the display itself is switched off.
+
+The first press on a dark display only wakes it. A press on a lit one goes to the next page.
+
+The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who may change settings, and in `gluur.toml` as `[screen] off_after`. With "never", an OLED display burns in: what it always shows stays visible.
+
+The role keeps the time itself, with the monotonic clock, so a changed date does not matter. It needs neither the web nor the network role for the time and the button.
+
+## When something is wrong
+
+Nobody waits for the display. The messages to the role are dropped if it does not read them. If the display does not answer, the role tries again after 10 s, then less and less often up to 5 minutes, and at each press of the button. The page says that the display does not work.
+
+A driver that hangs can hold the process in the kernel, where nothing can end it. The server then leaves it behind when it stops, and does not wait.
+
+## Tests
+
+`tools/test-screen.sh` runs the real program in a virtual machine, with a display made by CUSE and a key made by uinput (`gluur-peep glass`). It also makes the display vanish and hang.
+
+`gluur test-screen SECONDS` is for a person in front of the device. No other program may use the display then. On the NanoKVM PCIe it is not known which part of the memory of the chip the display shows, so the test draws both, one after the other. Use the one that was complete with `--screen-first-page 0` or `8`.
+
+No real display has been tested yet.

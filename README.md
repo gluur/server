@@ -14,6 +14,7 @@ Gluur lets you see and control a computer from a browser, even when its operatin
 - **Virtual drive:** upload a CD or disk image and start the computer from it.
 - **Users:** a password and permissions for each user, with optional passkeys and login codes from an app.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
+- **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button. It turns off after a time that you choose.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 
 The server uses HTTPS only. Each part of it runs as a separate process with only the rights it needs.
@@ -56,7 +57,7 @@ You need no KVM device for this. The simulated computer shows what you type and 
 
 To stop the server, press <kbd>Ctrl</kbd>+<kbd>C</kbd>. To begin again from the setup, delete `/tmp/gluur`.
 
-The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, and `sim-network.log` for the network settings. It never changes the network of your PC.
+The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, `sim-network.log` for the network settings, and `sim-display.png` for the screen on the device. To press the button of that screen, run `echo > /tmp/gluur/sim/sim-key`. The simulator never changes the network of your PC.
 
 ## Running it on a device
 
@@ -100,13 +101,13 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins |
 | Network settings and Wi-Fi | No | Yes |
 | Updates and the way back | No | Yes, with test keys |
+| Screen on the device and its button | No | Yes, with a simulated display on a simulated bus |
 | Passkeys | No | Yes, with a simulated security key |
 
 These limits are known:
 
 - On the NanoKVM boards, only 1920 × 1080 video works.
 - The project has no USB vendor and product number yet. Without `--usb-id`, the computer sees no keyboard, mouse, or drive.
-- The small screen and button of the Cube do not work yet.
 
 ## Project structure
 
@@ -119,6 +120,8 @@ These limits are known:
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
+| `crates/gluur-screen` | What the screen on the device shows, and when it is on |
+| `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
 | `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, and the simulated board |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
@@ -153,6 +156,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 - [Adding a board, and the Raspberry Pi](notes/boards.md)
 - [Keyboard, mouse, drive, and power](notes/host-control.md)
 - [Network settings](notes/network.md)
+- [The screen on the device](notes/screen.md)
 - [Slow networks and video quality](notes/slow-networks.md)
 
 ## License

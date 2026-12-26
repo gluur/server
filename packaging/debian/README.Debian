@@ -67,6 +67,25 @@ For it, add this to GLUUR_OPTIONS in /etc/default/gluur, and restart the service
 This was tested with simulated pins only, not with real ones.
 
 
+Display with a button
+---------------------
+
+A tiny OLED display with an SSD1306 or SH1106 chip on the I2C bus can show the address and the state. Do the wiring without power:
+
+    VCC   pin 1 (3.3 V)        SDA   pin 3
+    GND   pin 9                SCL   pin 5
+    button (optional)          between GPIO 17 (pin 11) and ground, without a resistor
+
+Turn on I2C with "sudo raspi-config", under Interface Options. Then try the display while the service is stopped:
+
+    sudo gluur test-screen 10 --board raspberry-pi --state /root/gluur-screen --screen ssd1306 --screen-button 17:low
+
+If it is right, add "--screen ssd1306 --screen-button 17:low" to GLUUR_OPTIONS in /etc/default/gluur, and restart the service. Other sizes, addresses
+and buses have options too: gluur --help. The page has the time after which the display turns off.
+
+This was tested with a simulated display only, not with a real one.
+
+
 What does not work with this package
 ------------------------------------
 

@@ -13,11 +13,13 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `buttons` | `PowerButtons`: power, reset, and the power light | The page shows no buttons |
 | `button_requests` | The `ioctl` numbers that the input role may use later for the buttons | The filter refuses all of them |
 | `has_free_pins`, `shared_buttons` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
+| `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
+| `device_button` | The button of that display | The display wakes only for changes |
 | `crypto` | A chip that protects video packets | The processor does it |
 | `firmware` | A file that a driver reads in the name of the video role | Nothing is copied |
 | `video_user` | Another program that uses the video hardware | The server does not look for one |
 
-The traits `VideoSource` and `PowerButtons` are in `crates/gluur-core/src/board.rs`.
+The traits `VideoSource`, `PowerButtons`, and `DeviceButton` are in `crates/gluur-core/src/board.rs`.
 
 The USB keyboard, mouse, and drive need no code for a board. They use the USB gadget interface of Linux, and work wherever the kernel has a USB device controller.
 
@@ -86,6 +88,38 @@ Ground is on pin 6, 9, 14, 20, 25, 30, 34, and 39. PiKVM names suitable parts, s
 | All processes are killed at the same moment, during a press | Probably comes up, but this is not certain: Linux does not promise the level of a pin that nobody holds. It comes up at the latest when the server starts again, or the Raspberry Pi restarts |
 | The Raspberry Pi restarts or loses power | Comes up, and the pins rest until the server runs |
 
+### Display with a button
+
+A tiny OLED display with an SSD1306 or SH1106 chip can show the address and the state. It is off until you turn it on with options, and the server never searches for one.
+
+| Display | Pin on the header |
+| --- | --- |
+| VCC | 1 (3.3 V) |
+| GND | 9 |
+| SDA | 3 |
+| SCL | 5 |
+
+A button is optional. Connect it between a free GPIO pin and ground, and add `:low` to its number. The server turns on the pull-up resistor inside the chip, so you need no other one.
+
+1. Do the wiring while the Raspberry Pi is without power. Check the names on the display, because some have VCC and GND the other way around.
+2. Turn on I2C with `sudo raspi-config`, under **Interface Options**.
+3. Add the options, for example for a button on GPIO 17:
+
+       gluur run --board raspberry-pi --screen ssd1306 --screen-button 17:low …
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--screen` | `ssd1306`, `sh1106`, or `off` | `off` |
+| `--screen-size` | Width and height in pixels | `128x64` |
+| `--screen-bus` | The I2C bus | `/dev/i2c-1` |
+| `--screen-address` | The address of the display | `0x3c` |
+| `--screen-button` | A GPIO, with `:low` if a low level is a press, or `NAME:CODE` of a key on an input device | None |
+| `--screen-upside-down` | `on` turns the picture by half a turn | `off` |
+
+To try it, stop the server and run `gluur test-screen 10` with the same options. It draws a frame and text, and says when the button is pressed and released. If the picture is shifted by two pixels, try the other chip.
+
+GPIO 2 and 3 belong to the display, so they cannot be used for the power and reset buttons then.
+
 ### Tests
 
 | What | How |
@@ -96,6 +130,8 @@ Ground is on pin 6, 9, 14, 20, 25, 30, 34, and 39. PiKVM names suitable parts, s
 | The Debian package: install, start, upgrade, and remove | In a virtual machine with Debian for ARM: `tools/test-deb.sh` |
 | Buttons: start, press, hold, light, killed processes, and pins in use | In a virtual machine, with `gpio-sim`, the GPIO simulator of the kernel: `tools/test-gpio.sh` |
 | Buttons on real pins | **Not yet** |
+| Display and its button | In a virtual machine, with a simulated display on a simulated I2C bus: `tools/test-screen.sh` |
+| A real display | **Not yet** |
 | Role separation with separate users | In virtual machines only |
 | A real HDMI HAT or capture stick, and pictures that go directly from the HAT to the encoder | **Not yet** |
 | Keyboard, mouse, and drive on the USB-C connector | **Not yet** |
