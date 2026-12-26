@@ -263,15 +263,17 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     let asked = Instant::now();
     role.tell(ToVideo::Keyframe)?;
     let mut waited = None;
-    while let Some(p) = role.picture(asked + Duration::from_secs(1))? {
+    while let Some(p) = role.picture(asked + Duration::from_secs(3))? {
         if p.complete {
             waited = Some(asked.elapsed());
             break;
         }
     }
     let text = waited.map_or("no".into(), |w| format!("after {} ms a", w.as_millis()));
+    // With few pictures per second it takes until the next one.
+    let soon = Duration::from_millis(250).max(Duration::from_secs(2) / options.rate.fps);
     r.check(
-        waited.is_some_and(|w| w < Duration::from_millis(250)),
+        waited.is_some_and(|w| w < soon),
         &format!("{text} complete picture when asked"),
     );
 

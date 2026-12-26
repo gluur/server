@@ -42,7 +42,7 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|early|hasty --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
 
-  --board   the hardware: nanokvm-pcie, nanokvm-cube, or `sim`, a simulated device that runs on any Linux PC
+  --board   the hardware: nanokvm-pcie, nanokvm-cube, raspberry-pi, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443.
             [::]:8443 is every address of the device, IPv6 and IPv4
@@ -65,6 +65,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --video           `off`: leave the video hardware alone, for a test of the other parts
+  --video-input <device>  raspberry-pi: where the picture comes from, like /dev/video0. Normally the first HDMI input, or else the first
+                    capture stick. `pattern`: pictures for a test, without any input
+  --software-encoder  `on`: raspberry-pi: encode with the processor, also if a chip could do it
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
   --filter          `off`: no filter for system calls, for a kernel without them
   --steps <file>    write each step of a test to this file before it is done
@@ -105,6 +108,10 @@ pub struct Options {
     pub key_pace: Duration,
     pub large_cd: bool,
     pub buttons_at: Option<PathBuf>,
+    /// The device from which the picture comes, on a board where there can be several.
+    pub video_input: Option<PathBuf>,
+    /// Encode with the processor, also if a chip could do it.
+    pub software_encoder: bool,
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
     /// Whose signatures count for updates.
@@ -151,6 +158,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         (None, None, 5, false, None);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
+    let (mut video_input, mut software_encoder) = (None, false);
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
     let mut args = args.iter();
@@ -181,6 +189,8 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--key-pace" => key_pace = number(name, value, 0, 1000)?,
             "--large-cd" => large_cd = switch(name, value)?,
             "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
+            "--video-input" => video_input = Some(PathBuf::from(value)),
+            "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
             // Only builds for tests know this, so that nobody can make a released program accept a test key.
             "--update-key" if TEST_KEYS => {
@@ -227,6 +237,8 @@ fn options(args: &[String]) -> Result<Options, String> {
         key_pace: Duration::from_millis(key_pace.into()),
         large_cd,
         buttons_at,
+        video_input,
+        software_encoder,
         versions,
         update_keys: keys,
         trial_time,

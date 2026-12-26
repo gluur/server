@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the release programs for this PC and for the SG2002, and gluur-peep for a Raspberry Pi with 64 bits, on the build machine:
+# Build the release programs for this PC and for the SG2002, and for a Raspberry Pi with 64 bits, on the build machine:
 #   tools/build.sh [cargo arguments]
 # Results: out/x86_64/, out/riscv64/ and out/aarch64/.
 set -euo pipefail
@@ -19,9 +19,9 @@ wait $card; wait $pc
 PC=x86_64-unknown-linux-gnu
 CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static --cfg getrandom_backend="linux_getrandom"' cargo build -q --release --locked --target $PC -p gluur-client -p gluur
 PI=aarch64-unknown-linux-musl
-CARGO_TARGET_DIR=$T/watch cargo build -q --release --locked --target $PI -p gluur-client
+CARGO_TARGET_DIR=$T/watch cargo build -q --release --locked --target $PI -p gluur-client -p gluur
 mkdir -p out/riscv64 out/x86_64 out/aarch64
-cp "$T/watch/$PI/release/gluur-peep" out/aarch64/
+cp "$T/watch/$PI/release/gluur-peep" "$T/watch/$PI/release/gluur" out/aarch64/
 [ -f "$T/card/$RV/release/gluur-peep" ] && cp "$T/card/$RV/release/gluur-peep" out/riscv64/
 for b in gluur gluur-bench; do
     [ -f "$T/card/$RV/release/$b" ] && cp "$T/card/$RV/release/$b" out/riscv64/

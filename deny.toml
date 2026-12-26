@@ -1,6 +1,6 @@
 # Checked with `cargo deny check`.
 [graph]
-targets = ["x86_64-unknown-linux-gnu", "riscv64gc-unknown-linux-musl"]
+targets = ["x86_64-unknown-linux-gnu", "riscv64gc-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 all-features = true
 
 [advisories]

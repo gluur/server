@@ -60,12 +60,13 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 
 ## Running it on a device
 
-The server supports two boards with the SG2002 chip. It needs the kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002).
+| Board | Value of `--board` | What it needs |
+|---|---|---|
+| NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) |
+| NanoKVM PCIe | `nanokvm-pcie` | The same |
+| Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
 
-| Board | Value of `--board` |
-|---|---|
-| NanoKVM Cube | `nanokvm-cube` |
-| NanoKVM PCIe | `nanokvm-pcie` |
+No HDMI HAT or capture stick has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
 
 > [!CAUTION]
 > Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
@@ -93,7 +94,8 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 
 | Part | Tested on a device | Tested with the simulator or in a virtual machine |
 |---|---|---|
-| Video, 1920 × 1080 | Yes, on both boards | Yes |
+| Video, 1920 × 1080 | Yes, on both NanoKVM boards | Yes |
+| Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
 | Power and reset buttons | No | Yes |
 | Network settings and Wi-Fi | No | Yes |
@@ -102,7 +104,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 
 These limits are known:
 
-- On a device, only 1920 × 1080 video works.
+- On the NanoKVM boards, only 1920 × 1080 video works.
 - The project has no USB vendor and product number yet. Without `--usb-id`, the computer sees no keyboard, mouse, or drive.
 - The small screen and button of the Cube do not work yet.
 
@@ -117,7 +119,7 @@ These limits are known:
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
-| `crates/board-sg2002`, `crates/board-sim` | The boards with the SG2002 chip, and the simulated one |
+| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-sim` | The boards with the SG2002 chip, the Raspberry Pi, and the simulated one |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |
@@ -148,6 +150,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 - [First settings from the card](notes/import.md)
 - [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
 - [Programs and AI agents](notes/mcp.md)
+- [Adding a board, and the Raspberry Pi](notes/boards.md)
 - [Keyboard, mouse, drive, and power](notes/host-control.md)
 - [Network settings](notes/network.md)
 - [Slow networks and video quality](notes/slow-networks.md)

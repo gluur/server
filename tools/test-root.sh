@@ -146,7 +146,7 @@ says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-p
 if ./gluur-peep $A update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
 kill $P; none; cat up.txt; ls -ln versions versions/*; cat versions/retired
 echo "== the partition for data is missing, or can only be read"
-mkdir ro; mount -t tmpfs -o size=20m none ro; cp -r versions ro/; mount -o remount,ro ro
+mkdir ro; mount -t tmpfs -o size=60m none ro; cp -r versions ro/; mount -o remount,ro ro
 for V in /dev/null/versions /tmp/test/ro/versions /tmp/test/ro/new; do
     : >up.txt; begin --images "$V/images"; says 1 'web: listening'; says 1 'no images, because'
     if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=$(./gluur --version | cut -d" " -f2); fi

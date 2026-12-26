@@ -65,6 +65,7 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
     match name {
         "sim" => Some(&Sim),
         "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002),
+        "raspberry-pi" => Some(&RaspberryPi),
         _ => None,
     }
 }
@@ -158,6 +159,25 @@ impl Board for Sg2002 {
     }
 }
 
+// ---- The Raspberry Pi, with a HAT for HDMI or a capture stick ----
+
+/// The pins for the buttons depend on what somebody connects, so there are none.
+struct RaspberryPi;
+
+impl Board for RaspberryPi {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        board_v4l2::open(board_v4l2::Settings {
+            device: options.video_input.clone(),
+            software: options.software_encoder,
+            rate: options.rate,
+        })
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        &board_v4l2::REQUESTS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +192,9 @@ mod tests {
             );
             assert!(b.crypto().is_some_and(|c| !c.requests.is_empty()), "{name}");
         }
+        let pi = find("raspberry-pi").unwrap();
+        assert!(!pi.is_simulated() && !pi.video_requests().is_empty());
+        assert!(pi.firmware().is_none() && pi.crypto().is_none());
         assert!(find("sim").unwrap().is_simulated());
         assert!(find("nanokvm").is_none() && find("").is_none());
     }
