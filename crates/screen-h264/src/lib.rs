@@ -251,7 +251,8 @@ impl Encoder {
                     complete,
                     quantizer,
                     moves,
-                    spare * dull[i] / all_dull,
+                    // With 32 bits the product may not fit in `usize`; the result always does.
+                    (spare as u64 * dull[i] as u64 / all_dull as u64) as usize,
                     w,
                 )
             })

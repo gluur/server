@@ -241,3 +241,24 @@ fn no_picture_blocks_a_slow_line() {
         }
     }
 }
+
+/// With few pictures per second, one picture may take so many bits that bits times blocks need more than 32 bits.
+#[test]
+fn few_large_pictures() {
+    let config = Config {
+        width: 1280,
+        height: 720,
+        kbps: 3000,
+        fps: 2,
+        threads: 1,
+    };
+    let (mut e, mut d, mut p) = (Encoder::new(config).unwrap(), Decoder::new(), plain(1280, 720));
+    // Something to sharpen in every block.
+    let mut dice = Dice(13);
+    for v in &mut p.y {
+        *v = if dice.roll(4) == 0 { 200 } else { 30 };
+    }
+    for _ in 0..12 {
+        step(&mut e, &mut d, &p);
+    }
+}
