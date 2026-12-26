@@ -53,7 +53,7 @@ dpkg -i gluur.deb >out.txt 2>&1; is "it is not installed" "$(grep -c '8103 alrea
 sed -i '/^other:/d' /etc/passwd; dpkg -P gluur >/dev/null 2>&1
 echo "== install"
 dpkg -i gluur.deb 2>&1 | tee out.txt; is "dpkg is content" "$(dpkg-query -W -f '${Status}' gluur)" "install ok installed"
-is "the users have their numbers" "$(getent passwd gluur-web gluur-video gluur-input gluur-drive gluur-net | cut -d: -f3 | tr '\n' ' ')" "8101 8102 8103 8104 8105 "
+is "the users have their numbers" "$(getent passwd gluur-web gluur-video gluur-input gluur-drive gluur-net gluur-screen | cut -d: -f3 | tr '\n' ' ')" "8101 8102 8103 8104 8105 8106 "
 is "it does not run yet" "$(systemctl is-active gluur; systemctl is-enabled gluur; listens)" "inactive
 disabled
 0"
@@ -125,5 +125,5 @@ rm -rf "$R"
 export LD_LIBRARY_PATH=$D/qemu/usr/lib/x86_64-linux-gnu:$NK/machine/root/usr/lib/x86_64-linux-gnu
 timeout "${LIMIT:-570}" "$D/qemu/usr/bin/qemu-system-aarch64" -L "$D/qemu/usr/share/qemu" -machine virt -cpu cortex-a72 -m 2048 -smp 4 -nographic \
     -no-reboot -nic none -kernel "$(ls "$D"/kernel/boot/vmlinuz-* | tail -1)" -initrd "$W/disk.gz" \
-    -append "console=ttyAMA0 quiet panic=-1" </dev/null | tr -d '\r' | sed '/^== end/q' | tee out/deb.txt
+    -append "console=ttyAMA0 quiet panic=-1" </dev/null | tr -d '\r' | sed -n '1,/^== end/p' | tee out/deb.txt
 grep -q '^== end' out/deb.txt && ! grep -q '^FAIL' out/deb.txt

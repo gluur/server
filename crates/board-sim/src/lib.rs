@@ -1,5 +1,6 @@
 //! A simulated board: a drawn screen that shows the keys and the mouse it receives. It runs on any Linux PC.
 
+mod display;
 mod drive;
 mod input;
 #[allow(dead_code)]
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gluur_core::video::Rate;
 
+pub use display::{SimDisplay, SimKey};
 pub use drive::SimDrive;
 pub use input::{SimInput, SimPower};
 pub use network::SimNetwork;
@@ -83,4 +85,29 @@ pub fn network_file(state: &Path) -> PathBuf {
 /// Opens the simulated network.
 pub fn network(state: &Path) -> io::Result<SimNetwork> {
     SimNetwork::new(&network_file(state))
+}
+
+/// What the tiny screen of the device shows: a picture, which is black while the screen is off.
+pub fn display_file(state: &Path) -> PathBuf {
+    state.join("sim-display.png")
+}
+
+/// A line for each time that the tiny screen was turned `on` or `off`.
+pub fn display_log(state: &Path) -> PathBuf {
+    state.join("sim-display.log")
+}
+
+/// Each line that somebody writes there is a press of the button on the device.
+pub fn key_file(state: &Path) -> PathBuf {
+    state.join("sim-key")
+}
+
+/// Opens the simulated tiny screen, with this size.
+pub fn display(state: &Path, width: u16, height: u16) -> io::Result<SimDisplay> {
+    SimDisplay::new(&display_file(state), &display_log(state), width, height)
+}
+
+/// Opens the simulated button on the device.
+pub fn key(state: &Path) -> io::Result<SimKey> {
+    SimKey::new(&key_file(state))
 }

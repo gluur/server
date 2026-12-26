@@ -762,6 +762,52 @@ async fn a_person_chooses_the_quality() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.click("#settings-open").await;
+    t.sees("Turn it off after").await;
+    t.until("document.querySelector('#panel-minutes').value === '5'")
+        .await;
+    let choose = |n: u32| {
+        format!(
+            "(() => {{ const s = document.querySelector('#panel-minutes'); s.value = '{n}'; s.dispatchEvent(new Event('change')); }})()"
+        )
+    };
+    t.js(&choose(0)).await;
+    t.sees("burns into this kind of screen").await;
+    let file = server.dir.0.join("web/screen");
+    let stored = |text: &str| {
+        eventually(&format!("stored: {text}"), || {
+            (std::fs::read_to_string(&file).unwrap_or_default() == text).then_some(())
+        });
+    };
+    stored("0\n");
+    t.js("document.querySelector('#panel').scrollIntoView()")
+        .await;
+    t.picture("screen-of-the-device").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.js(&choose(15)).await;
+    stored("15\n");
+    t.until("!document.querySelector('#panel-burn').checkVisibility()")
+        .await;
+    t.no_errors(&[]);
+
+    // A device without a screen says nothing about it.
+    let server = Server::with(&["--screen", "off"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.click("#settings-open").await;
+    t.sees("Network").await;
+    t.until("!document.querySelector('#panel').checkVisibility()")
+        .await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_phone_fits_and_touch_works() {
     let server = Server::start();
     let mut t = Tab::open(&server, &["--touch-events=enabled"]).await;

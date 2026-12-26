@@ -20,6 +20,7 @@ board-v4l2.workspace = true
 gluur-core.workspace = true
 gluur-net.workspace = true
 gluur-rtc.workspace = true
+gluur-screen.workspace = true
 gluur-update.workspace = true
 gluur-usb.workspace = true
 gluur-web.workspace = true
@@ -27,6 +28,7 @@ libc = "0.2"
 rustix.workspace = true
 seccompiler.workspace = true
 sha2.workspace = true
+tiny-screen.workspace = true
 toml = "0.9"
 
 [lints]

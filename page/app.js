@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { showPanel } from "./screen.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
@@ -416,6 +417,7 @@ function openSettings() {
   showCodes();
   closeToken();
   showTokens(may("settings"));
+  showPanel(may("settings"));
   if (may("users")) listUsers();
   closeUser();
   if (may("updates")) showVersion();

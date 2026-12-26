@@ -3,6 +3,8 @@
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD_NO_PAD as BASE64;
 
+use gluur_core::screen::Dark;
+
 use crate::auth::{AuthFile, Cost, PASSWORD_MAX, PASSWORD_MIN, Stored, User};
 use crate::cert;
 use crate::files::{hex, random, unhex};
@@ -13,6 +15,14 @@ pub const AUTH: &str = "auth.toml";
 pub const CERTIFICATE: &str = cert::GIVEN;
 /// Here because the settings on the card did not work. Without a user, nobody may do the setup then: the owner probably wanted `[admin]`.
 pub const CLOSED: &str = "setup-closed";
+
+/// When the tiny screen on the device turns off.
+pub const SCREEN: &str = "screen";
+
+/// What is in that file.
+pub fn dark_text(dark: Dark) -> String {
+    format!("{}\n", dark.minutes())
+}
 
 /// Why the setup is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

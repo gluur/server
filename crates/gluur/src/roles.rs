@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::SendFlags;
 
 use crate::sandbox::{self, Layers, Place, Role};
-use crate::{Options, boards};
+use crate::{Options, boards, screen};
 
 pub fn run(role: &str, options: &Options) -> io::Result<()> {
     if let Some(path) = &options.steps {
@@ -57,6 +57,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 control,
                 info: options.info,
                 network: options.network,
+                screen: options.screen.is_some(),
                 quality: options.choice,
                 crypto: crypto.map(|c| c.open),
                 groups: options.groups,
@@ -131,6 +132,13 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             };
             let keeper = gluur_net::Keeper::new(system, &folder, options.network_trial);
             net(&control, keeper)
+        }
+        "screen" => {
+            // It turns the display off at the end, so it ends only when its link closes.
+            sandbox::ignore_signals()?;
+            let parts = screen::open(options).ok_or_else(|| io::Error::other("no display"))?;
+            sandbox::enter(&Place::new(Role::Screen, options), layers)?;
+            screen::run(&control, parts, options)
         }
         _ => Err(io::Error::other("unknown role")),
     }
@@ -358,7 +366,12 @@ fn wait<M: Message>(
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
             Some(
-                ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_) | ToRole::Buttons(_),
+                ToRole::Drive(_)
+                | ToRole::Update(_)
+                | ToRole::VideoStuck(_)
+                | ToRole::Buttons(_)
+                | ToRole::Screen(_)
+                | ToRole::Place(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {

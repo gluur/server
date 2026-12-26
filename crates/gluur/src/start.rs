@@ -14,11 +14,13 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
 use crate::sandbox::{self, Role};
+use crate::screen::Finder;
 
-const NAMES: [&str; 5] = ["web", "video", "input", "drive", "net"];
+const NAMES: [&str; 6] = ["web", "video", "input", "drive", "net", "screen"];
 const WEB: usize = 0;
 const VIDEO: usize = 1;
 const INPUT: usize = 2;
+const SCREEN: usize = 5;
 /// Wait this long before a role is started again.
 const PAUSE: Duration = Duration::from_secs(1);
 /// The video role is tried again after twice the pause each time, up to this. Each try uses the hardware, and often only a restart of the
@@ -372,6 +374,7 @@ fn connect(web: &Running, other: &Running) -> io::Result<()> {
         "video" => (handoff::stream_pair()?, ToRole::Video),
         "input" => (handoff::stream_pair()?, ToRole::Input),
         "net" => (handoff::stream_pair()?, ToRole::Net),
+        "screen" => (handoff::stream_pair()?, ToRole::Screen),
         _ => (handoff::pair()?, ToRole::Drive),
     };
     web.give(message(a));
@@ -475,8 +478,13 @@ impl Updating<'_> {
     }
 }
 
+/// How long the display may take to go dark at the end.
+const DISPLAY: Duration = Duration::from_millis(300);
+
 /// Ends all roles in order: they do that by themselves when their links close.
 fn end(roles: &mut [Running], watch: &mut Watch) {
+    let start = Instant::now();
+    let screen = roles[SCREEN].running.take().map(|(child, _)| child);
     let children: Vec<Child> = roles
         .iter_mut()
         .filter_map(|r| r.running.take())
@@ -489,6 +497,16 @@ fn end(roles: &mut [Running], watch: &mut Watch) {
         let _ = c.wait();
     }
     watch.release();
+    // Nobody waits for a display that hangs. Then it cannot even be killed, and that is why there is no `wait` here.
+    if let Some(mut c) = screen {
+        while matches!(c.try_wait(), Ok(None)) {
+            if start.elapsed() >= DISPLAY {
+                let _ = c.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 /// Runs until the launcher goes away or wants something else. Without a launcher it runs for ever.
@@ -518,6 +536,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         wish: None,
     };
     let mut stuck = Stuck::default();
+    let mut finder = Finder::new(options.listen);
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
         name,
@@ -544,6 +563,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             let wanted = match role.name {
                 "video" => options.video,
                 "net" => options.network,
+                "screen" => options.screen.is_some(),
                 _ => true,
             };
             if wanted && role.running.is_none() && Instant::now() >= role.start {
@@ -560,6 +580,16 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             }
         }
         stuck.tell(&roles[WEB], new[WEB]);
+        if new[SCREEN] {
+            finder.forget();
+        }
+        if let Some((_, screen)) = &roles[SCREEN].running
+            && let Some(place) = finder.look()
+            // Otherwise it is told next time.
+            && handoff::send_to_role(screen, ToRole::Place(place.clone())).is_ok()
+        {
+            finder.told(place);
+        }
         for i in 1..NAMES.len() {
             let both = roles[WEB].running.is_some() && roles[i].running.is_some();
             if both && (new[WEB] || new[i]) {

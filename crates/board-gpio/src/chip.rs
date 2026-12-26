@@ -22,8 +22,13 @@ const INPUT: u64 = 4;
 const OUTPUT: u64 = 8;
 const PULL_UP: u64 = 0x100;
 const PULL_DOWN: u64 = 0x200;
+/// Changes in both directions.
+const EDGES: u64 = 0x10 | 0x20;
 const FLAGS_ATTRIBUTE: u32 = 1;
 const VALUES_ATTRIBUTE: u32 = 2;
+const DEBOUNCE_ATTRIBUTE: u32 = 3;
+/// A contact can close and open some times within this, in microseconds.
+const BOUNCE: u64 = 10_000;
 
 /// What the kernel shows as the user of our lines.
 pub const US: &str = "gluur";
@@ -35,6 +40,8 @@ pub struct Line {
     /// A low level means "pressed" or "lit".
     pub low: bool,
     pub output: bool,
+    /// Tell of each change, for [`Lines::into_events`].
+    pub edges: bool,
 }
 
 /// The argument of a request, with the alignment that the fields need.
@@ -117,8 +124,22 @@ fn request(lines: &[Line]) -> Argument<592> {
             (false, true) => INPUT | PULL_UP,
             (false, false) => INPUT | PULL_DOWN,
         };
+        if line.edges {
+            flags |= EDGES;
+        }
         outputs |= u64::from(line.output) << i;
         attribute(&mut a, FLAGS_ATTRIBUTE, flags, 1 << i);
+    }
+    let edges = (0..).zip(lines).filter(|(_, l)| l.edges);
+    let edges = edges.fold(0, |all, (i, _)| all | 1u64 << i);
+    if edges != 0 {
+        // This value has 4 bytes, at the same place.
+        let value = u64::from_ne_bytes({
+            let mut b = [0; 8];
+            b[..4].copy_from_slice(&(BOUNCE as u32).to_ne_bytes());
+            b
+        });
+        attribute(&mut a, DEBOUNCE_ATTRIBUTE, value, edges);
     }
     // In the same step as they become outputs: not pressed. So there is no moment with another level.
     if outputs != 0 {
@@ -135,7 +156,7 @@ impl Lines {
     /// Takes all of them or none. The outputs begin with "not pressed".
     pub fn take(chip: &File, lines: &[Line]) -> io::Result<Self> {
         // Each has an attribute, and there is room for ten.
-        assert!((1..=9).contains(&lines.len()));
+        assert!((1..=8).contains(&lines.len()));
         let mut a = request(lines);
         a.call(chip, GET_LINES)?;
         // SAFETY: the kernel has just made this descriptor for us, and nobody else knows it.
@@ -144,6 +165,15 @@ impl Lines {
 
     pub fn from_fd(fd: OwnedFd) -> Self {
         Lines(fd)
+    }
+
+    /// A file with an event for each change. Reading it does not wait.
+    pub fn into_events(self) -> io::Result<File> {
+        // SAFETY: this changes only a flag of our own open file.
+        if unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(self.0.into())
     }
 
     pub fn copy(&self) -> io::Result<OwnedFd> {
@@ -176,6 +206,7 @@ mod tests {
             number,
             low,
             output,
+            edges: false,
         };
         let a = request(&[
             line(23, false, true),
@@ -197,5 +228,13 @@ mod tests {
         // Only a light: nothing is an output, and nothing has a value.
         let a = request(&[line(24, false, false)]);
         assert_eq!((a.u32(296), a.u64(328)), (1, INPUT | PULL_DOWN));
+        let button = Line {
+            edges: true,
+            ..line(17, true, false)
+        };
+        let a = request(&[button]);
+        assert_eq!(a.u64(328), INPUT | PULL_UP | ACTIVE_LOW | EDGES);
+        assert_eq!([a.u32(344), a.u32(352)], [3, 10_000]);
+        assert_eq!(a.u64(360), 1);
     }
 }

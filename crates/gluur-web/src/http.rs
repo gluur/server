@@ -44,6 +44,7 @@ use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
 use crate::{App, files, live, mcp};
+use gluur_core::screen::Dark;
 
 /// Open connections, over all browsers.
 const CONNECTIONS: usize = 64;
@@ -351,6 +352,7 @@ const ASSETS: &[Asset] = assets! {
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
+    "/screen.js" "screen.js" "text/javascript; charset=utf-8",
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",
@@ -431,6 +433,8 @@ api! {
     post "/api/network" SETTINGS => new_network;
     post "/api/network/scan" SETTINGS => scan_network;
     post "/api/network/keep" SETTINGS => keep_network;
+    get "/api/screen" SETTINGS => show_screen;
+    post "/api/screen" SETTINGS => new_screen;
     get "/api/update" UPDATES => version;
     put "/api/update" UPDATES => update;
     post "/api/update/permit" UPDATES => update_permit;
@@ -894,6 +898,43 @@ async fn go_back(
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     app.updates.back()?;
     who.log("goes back to the version before");
+    Ok(Json(json!({})).into_response())
+}
+
+/// When the tiny screen on the device turns off, in minutes. 0 is never.
+async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
+    let p = &app.panel;
+    let info =
+        json!({ "possible": p.is_possible(), "minutes": p.dark().minutes(), "works": p.works() });
+    Ok(Json(info).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewScreen {
+    minutes: u8,
+}
+
+async fn new_screen(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<NewScreen>,
+) -> Result<Response, Refusal> {
+    if !app.panel.is_possible() {
+        return Err(Refusal(StatusCode::CONFLICT, "no-screen", None));
+    }
+    let dark = Dark::from_minutes(b.minutes);
+    let dark = dark.ok_or(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None))?;
+    app.panel
+        .set(dark)
+        .map_err(|_| Refusal::from(Denied::Storage))?;
+    who.log(&match dark {
+        Dark::Never => "keeps the screen of the device on".to_owned(),
+        d => format!(
+            "turns the screen of the device off after {} min",
+            d.minutes()
+        ),
+    });
     Ok(Json(json!({})).into_response())
 }
 

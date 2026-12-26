@@ -229,6 +229,30 @@ fn the_input_role_lets_go_when_the_web_role_hangs() {
     role.ends();
 }
 
+/// It gets only counts and states, and shows its pages with whatever a web role says that was taken over.
+#[test]
+fn the_screen_role_survives_junk() {
+    let mut role = Role::start("screen");
+    for bytes in junk() {
+        let mut link = role.link(ToRole::Screen);
+        let _ = link.write_all(&bytes);
+        let _ = link.shutdown(std::net::Shutdown::Write);
+        assert!(is_closed(&mut link));
+        assert!(role.runs(), "stopped by {bytes:?}\n{}", role.output.text());
+    }
+    let mut link = role.link(ToRole::Screen);
+    let mut answer = [0; 5];
+    link.read_exact(&mut answer).unwrap();
+    assert_eq!(answer, [1, 0, 0, 0, 1]);
+    let log = role.dir.0.join("sim/sim-display.log");
+    assert_eq!(lines(&log), ["on"]);
+    // At the end it does not leave old words behind.
+    role.control = None;
+    eventually("the role ends", || (!role.runs()).then_some(()));
+    assert_eq!(lines(&log), ["on", "off"]);
+    role.ends();
+}
+
 #[test]
 fn the_video_role_survives_junk() {
     let mut role = Role::start("video");

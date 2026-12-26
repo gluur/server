@@ -82,6 +82,10 @@ impl Computer {
         Computer::Off,
         Computer::Blinking,
     ];
+
+    pub(crate) fn from_number(n: u8) -> Option<Self> {
+        Computer::ALL.get(usize::from(n)).copied()
+    }
 }
 
 /// A light must stay the same for so long to mean on or off.

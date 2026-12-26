@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use crate::input::ToInput;
@@ -113,6 +113,15 @@ pub trait VirtualDrive {
 
     /// Takes the image out although the computer has locked the drive.
     fn force(&mut self) -> io::Result<()>;
+}
+
+/// The button on the device itself, for its tiny screen. It never does anything with the attached computer.
+pub trait DeviceButton {
+    /// It can be read when [`Self::next`] has something.
+    fn fd(&self) -> BorrowedFd<'_>;
+
+    /// Whether the button went down or up, one change at a time and without waiting. `None`: nothing more happened.
+    fn next(&mut self) -> io::Result<Option<bool>>;
 }
 
 /// The power and reset buttons of the attached computer.

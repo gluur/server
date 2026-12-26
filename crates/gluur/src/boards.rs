@@ -6,10 +6,13 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use gluur_core::board::{
-    InputSink, Network, OpenPacketCrypto, PowerButtons, VideoSource, VirtualDrive,
+    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, VideoSource, VirtualDrive,
 };
 
+use tiny_screen::{Controller, I2c, Paged, Panel};
+
 use crate::Options;
+use crate::screen::{AnyDisplay, Wanted, Wiring};
 
 /// A chip that protects video packets.
 pub struct Crypto {
@@ -70,6 +73,34 @@ pub trait Board: Sync {
         Err(io::Error::other("this board has no known buttons"))
     }
 
+    /// The tiny screen on the device, with what the owner says about it. `Ok(None)`: there is none. An error is for the owner.
+    fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        let nothing = Wanted {
+            on: None,
+            ..wanted.clone()
+        };
+        if wanted.on == Some(true) || nothing != Wanted::default() {
+            return Err("this board has no display".into());
+        }
+        Ok(None)
+    }
+
+    /// Opens it, and sends nothing yet.
+    fn display(&self, wiring: &Wiring, _options: &Options) -> io::Result<AnyDisplay> {
+        let to = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", wiring.bus.display()));
+        let i2c = I2c::open(&wiring.bus, wiring.address).map_err(to)?;
+        Ok(Box::new(Paged::new(i2c, wiring.panel)?))
+    }
+
+    /// The button that wakes the tiny screen. It never does anything with the attached computer.
+    fn device_button(
+        &self,
+        at: &board_gpio::ButtonAt,
+        options: &Options,
+    ) -> io::Result<Box<dyn DeviceButton>> {
+        at.open(&HEADER, options.gpio_chip.as_deref())
+    }
+
     /// Whether everything is simulated: no USB port, no network and no hardware is touched.
     fn is_simulated(&self) -> bool {
         false
@@ -105,6 +136,36 @@ impl Board for Sim {
     fn is_simulated(&self) -> bool {
         true
     }
+
+    fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        if wanted.on == Some(false) {
+            return Ok(None);
+        }
+        let (width, height) = wanted.size.unwrap_or((128, 64));
+        Ok(Some(Wiring {
+            panel: panel(Controller::Ssd1306, width, height)?,
+            bus: "the simulator".into(),
+            address: 0,
+            button: Some(board_gpio::ButtonAt::Key {
+                device: "sim".into(),
+                code: 0,
+            }),
+        }))
+    }
+
+    fn display(&self, wiring: &Wiring, options: &Options) -> io::Result<AnyDisplay> {
+        let p = &wiring.panel;
+        let sim = sim_folder(options);
+        Ok(Box::new(board_sim::display(&sim, p.width, p.height)?))
+    }
+
+    fn device_button(
+        &self,
+        _at: &board_gpio::ButtonAt,
+        options: &Options,
+    ) -> io::Result<Box<dyn DeviceButton>> {
+        Ok(Box::new(board_sim::key(&sim_folder(options))?))
+    }
 }
 
 pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
@@ -130,6 +191,11 @@ pub fn simulated_drive(options: &Options) -> io::Result<Box<dyn VirtualDrive>> {
 
 pub fn simulated_network(options: &Options) -> io::Result<Box<dyn Network>> {
     Ok(Box::new(board_sim::network(&sim_folder(options))?))
+}
+
+fn panel(controller: Controller, width: u16, height: u16) -> Result<Panel, String> {
+    let panel = Panel::new(controller, width, height);
+    panel.ok_or_else(|| format!("no {controller:?} display with {width}x{height} pixels is known"))
 }
 
 // ---- Boards with the SG2002 ----
@@ -167,6 +233,37 @@ impl Board for Sg2002 {
             open: board_sg2002::packet_crypto,
             requests: &board_sg2002::PACKET_REQUESTS,
         })
+    }
+
+    /// s10-display-and-key.md, 2 to 4. The bus and the address are never options here: the HDMI receiver and other parts of the board are
+    /// on such buses too.
+    fn screen(&self, name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        let fixed = wanted.controller.is_some() || wanted.size.is_some();
+        if fixed || wanted.bus.is_some() || wanted.address.is_some() || wanted.button.is_some() {
+            let text = "the display of this board is known, so it needs only --screen on or off, --screen-first-page and --screen-upside-down";
+            return Err(text.into());
+        }
+        if wanted.on == Some(false) {
+            return Ok(None);
+        }
+        let ((width, height), address) = match name {
+            "nanokvm-pcie" => ((64, 32), 0x3c),
+            _ => ((128, 64), 0x3d),
+        };
+        Ok(Some(Wiring {
+            panel: Panel {
+                // On the PCIe card nobody has seen yet whether 0 or 8 is right.
+                first_page: wanted.first_page.unwrap_or(0),
+                upside_down: wanted.upside_down.unwrap_or(false),
+                ..panel(Controller::Ssd1306, width, height)?
+            },
+            bus: "/dev/i2c-5".into(),
+            address,
+            button: Some(board_gpio::ButtonAt::Key {
+                device: "gpio-keys".into(),
+                code: 431,
+            }),
+        }))
     }
 
     fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
@@ -217,6 +314,32 @@ impl Board for RaspberryPi {
         true
     }
 
+    /// Off, unless the owner says which display is connected.
+    fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        let Some(controller) = wanted.controller else {
+            let rest = Wanted {
+                on: None,
+                ..wanted.clone()
+            };
+            if wanted.on == Some(true) || rest != Wanted::default() {
+                return Err("--screen must say which display it is: ssd1306 or sh1106".into());
+            }
+            return Ok(None);
+        };
+        let (width, height) = wanted.size.unwrap_or((128, 64));
+        Ok(Some(Wiring {
+            panel: Panel {
+                first_page: wanted.first_page.unwrap_or(0),
+                upside_down: wanted.upside_down.unwrap_or(false),
+                ..panel(controller, width, height)?
+            },
+            // Pins 3 and 5 of the header.
+            bus: wanted.bus.clone().unwrap_or_else(|| "/dev/i2c-1".into()),
+            address: wanted.address.unwrap_or(0x3c),
+            button: wanted.button.clone(),
+        }))
+    }
+
     fn shared_buttons(&self, lines: OwnedFd, options: &Options) -> Option<Box<dyn PowerButtons>> {
         Some(Box::new(board_gpio::Buttons::from_fd(lines, &options.pins)))
     }
@@ -247,6 +370,42 @@ mod tests {
             );
             assert!(b.crypto().is_some_and(|c| !c.requests.is_empty()), "{name}");
         }
+        let none = Wanted::default();
+        let at = |name: &str, w: &Wanted| find(name).unwrap().screen(name, w);
+        for (name, address, size) in [
+            ("nanokvm-cube", 0x3d, (128, 64)),
+            ("nanokvm-pcie", 0x3c, (64, 32)),
+        ] {
+            let w = at(name, &none).unwrap().unwrap();
+            assert_eq!(
+                (w.address, (w.panel.width, w.panel.height)),
+                (address, size)
+            );
+            assert_eq!(w.bus, PathBuf::from("/dev/i2c-5"));
+            assert_eq!((w.panel.lines, w.panel.alternative), (64, true));
+            let bus = Wanted {
+                bus: Some("/dev/i2c-4".into()),
+                ..none.clone()
+            };
+            assert!(at(name, &bus).is_err());
+            let off = Wanted {
+                on: Some(false),
+                ..none.clone()
+            };
+            assert_eq!(at(name, &off), Ok(None));
+        }
+        assert_eq!(at("raspberry-pi", &none), Ok(None));
+        let on = Wanted {
+            on: Some(true),
+            ..none.clone()
+        };
+        assert!(at("raspberry-pi", &on).is_err());
+        let sh = Wanted {
+            controller: Some(Controller::Sh1106),
+            ..on
+        };
+        let w = at("raspberry-pi", &sh).unwrap().unwrap();
+        assert_eq!((w.address, w.panel.first_column, w.button), (0x3c, 2, None));
         let pi = find("raspberry-pi").unwrap();
         assert!(!pi.is_simulated() && !pi.video_requests().is_empty());
         assert!(pi.firmware().is_none() && pi.crypto().is_none());

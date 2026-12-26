@@ -248,6 +248,8 @@ version = "0.1.0-dev"
 dependencies = [
  "font8x8",
  "gluur-core",
+ "rustix",
+ "tiny-screen",
 ]
 
 [[package]]
@@ -826,6 +828,7 @@ dependencies = [
  "gluur-core",
  "gluur-net",
  "gluur-rtc",
+ "gluur-screen",
  "gluur-update",
  "gluur-usb",
  "gluur-web",
@@ -839,6 +842,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "sha2",
+ "tiny-screen",
  "tokio",
  "tokio-tungstenite",
  "toml",
@@ -870,6 +874,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "rustix",
  "rustls",
  "serde_json",
@@ -909,6 +914,14 @@ dependencies = [
  "sha1 0.11.0",
  "sha2",
  "str0m",
+]
+
+[[package]]
+name = "gluur-screen"
+version = "0.1.0-dev"
+dependencies = [
+ "gluur-core",
+ "tiny-screen",
 ]
 
 [[package]]
@@ -2064,6 +2077,13 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny-screen"
+version = "0.1.0-dev"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -2,40 +2,17 @@
 # Tests the buttons on the pins of a Raspberry Pi in a small virtual machine on the build machine:
 #   tools/test-gpio.sh       after tools/build.sh
 # Real there: our program, its users and filters, and the GPIO interface of the kernel. Simulated by the kernel (gpio-sim): the chip.
-# Debian's kernels have no gpio-sim, so this one is from Ubuntu. The first time it is downloaded; apt checks the signatures.
+# The kernel comes from tools/kernel.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
-M=$NK/machine/root
-D=$NK/machine/ubuntu
-if [ ! -e "$D/done" ]; then
-    mkdir -p "$D"/{state/lists/partial,cache/archives/partial,debs,key,root}
-    (cd "$D/key" && apt-get download ubuntu-keyring && dpkg -x ubuntu-keyring_*.deb .)
-    : >"$D/status"
-    echo "deb [arch=amd64 signed-by=$D/key/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble-updates main" >"$D/sources.list"
-    apt=(-o "Dir::State=$D/state" -o "Dir::State::status=$D/status" -o "Dir::Cache=$D/cache" -o "Dir::Etc::sourcelist=$D/sources.list"
-        -o Dir::Etc::sourceparts=/dev/null -o APT::Architecture=amd64 -o APT::Architectures=amd64)
-    apt-get "${apt[@]}" -qq update
-    v=$(apt-cache "${apt[@]}" depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ { print $2; exit }')
-    v=${v#linux-image-}
-    (cd "$D/debs"
-        apt-get "${apt[@]}" download "linux-image-$v" "linux-modules-$v" "linux-modules-extra-$v"
-        # Only the kernel and the simulator: everything together is large.
-        dpkg-deb --fsys-tarfile linux-image-*.deb | tar -xO "./boot/vmlinuz-$v" >../root/vmlinuz
-        for f in linux-modules-*.deb; do
-            dpkg-deb --fsys-tarfile "$f" | tar -x -C ../root --wildcards '*/drivers/gpio/gpio-sim.ko*' '*/drivers/gpio/dev-sync-probe.ko*' 2>/dev/null || true
-        done
-        rm ./linux-*.deb)
-    for m in gpio-sim dev-sync-probe; do find "$D/root" -name "$m.ko.zst" -exec zstd -dqf {} -o "$D/root/$m.ko" \;; done
-    [ -s "$D/root/gpio-sim.ko" ]
-    touch "$D/done"
-fi
+. tools/kernel.sh
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,m,t,lines}
 cp "$M/usr/bin/busybox" "$W/disk/bin/busybox"
 cp out/x86_64/gluur out/x86_64/gluur-peep "$W/disk/t/"
-cp "$D"/root/*.ko "$W/disk/m/"
+cp "$D"/root/{gpio-sim,dev-sync-probe}.ko "$W/disk/m/"
 cat >"$W/disk/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin

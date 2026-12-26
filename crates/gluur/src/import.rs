@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use gluur_core::net::{
     Address, Secret, Settings, Wireless, is_country, is_network_name, is_passphrase,
 };
+use gluur_core::screen::Dark;
 use gluur_web::import::{self as web, Closed};
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
@@ -108,6 +109,25 @@ impl<'a> Part<'a> {
             Some((line, DeValue::Boolean(b))) => Ok(Some((line, b))),
             Some((line, _)) => wrong(CONFIG, line, format!("`{name}` must be true or false")),
         }
+    }
+
+    /// Minutes, or "never".
+    fn dark(&mut self, name: &str) -> Result<Option<Dark>, Wrong> {
+        let Some((line, value)) = self.take(name) else {
+            return Ok(None);
+        };
+        let dark = match &value {
+            DeValue::String(s) if s == "never" => Some(Dark::Never),
+            DeValue::Integer(i) => i
+                .as_str()
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(Dark::from_minutes),
+            _ => None,
+        };
+        let text = "`off_after` must be 1, 5, 15 or 60 minutes, or \"never\"";
+        dark.map_or_else(|| wrong(CONFIG, line, text), |d| Ok(Some(d)))
     }
 
     fn list(&mut self, name: &str) -> Result<Option<(usize, Vec<String>)>, Wrong> {
@@ -215,6 +235,7 @@ struct Wanted {
     wired: Option<Address>,
     wireless: Option<Wireless>,
     country: Option<String>,
+    screen: Option<Dark>,
 }
 
 impl Wanted {
@@ -225,6 +246,7 @@ impl Wanted {
             && self.wired.is_none()
             && self.wireless.is_none()
             && self.country.is_none()
+            && self.screen.is_none()
     }
 }
 
@@ -287,6 +309,13 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
                 return wrong(CONFIG, line, text);
             }
             wanted.hostname = Some(name);
+        }
+        p.end()?;
+    }
+    if let Some(mut p) = part("screen")? {
+        wanted.screen = p.dark("off_after")?;
+        if wanted.screen.is_none() {
+            return p.missing("off_after");
         }
         p.end()?;
     }
@@ -840,6 +869,17 @@ impl Import<'_> {
             }
             (Some(_), None) => return wrong(CHAIN, None, "tls.key is missing"),
             (None, Some(_)) => return wrong(KEY, None, "tls.crt is missing"),
+        }
+
+        if let Some(dark) = wanted.screen {
+            let file = self.state.join("web").join(web::SCREEN);
+            let data = web::dark_text(dark).into_bytes();
+            add(file, data, 0o600, role(Role::Web));
+            report.push(match dark.minutes() {
+                0 => "The screen on the device stays on. A picture that stays for a long time burns into it.".into(),
+                1 => "The screen on the device turns off after 1 minute.".into(),
+                n => format!("The screen on the device turns off after {n} minutes."),
+            });
         }
 
         let net = self.state.join("net");

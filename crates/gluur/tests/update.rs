@@ -223,13 +223,13 @@ async fn nothing_is_left_running() {
         let args = args.map(|a| String::from_utf8_lossy(&a).replace('\0', " "));
         args.filter(|a| a.contains(&folder)).collect::<Vec<_>>()
     };
-    // The launcher, the version, and its five roles.
-    eventually("seven processes", || (ours().len() == 7).then_some(()));
+    // The launcher, the version, and its six roles.
+    eventually("eight processes", || (ours().len() == 8).then_some(()));
     let new = ours()
         .iter()
         .filter(|a| a.contains("version=9.0.1"))
         .count();
-    assert_eq!(new, 5, "{:?}", ours());
+    assert_eq!(new, 6, "{:?}", ours());
     drop(d);
     eventually("no process is left", || ours().is_empty().then_some(()));
     tokio::time::sleep(Duration::from_millis(1)).await;

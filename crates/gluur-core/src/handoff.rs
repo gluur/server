@@ -7,12 +7,13 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 
+use crate::screen::Place;
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
 };
 
-const MAX: usize = 64;
+const MAX: usize = 128;
 
 /// To a role.
 #[derive(Debug)]
@@ -29,6 +30,10 @@ pub enum ToRole {
     Net(OwnedFd),
     /// For the input role, before anything else: the lines of the power buttons, if the starting process has them.
     Buttons(Option<OwnedFd>),
+    /// The other end is the role of the tiny screen, or for that one the web role, for the messages in [`crate::screen`].
+    Screen(OwnedFd),
+    /// For the role of the tiny screen: where the device can be found now.
+    Place(Place),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
 }
@@ -68,6 +73,18 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Update(fd) => (4, fd),
         ToRole::Net(fd) => (6, fd),
         ToRole::Buttons(Some(fd)) => (7, fd),
+        ToRole::Screen(fd) => (8, fd),
+        ToRole::Place(p) => {
+            let ip = p.address.map_or([0; 4], |a| a.octets());
+            let known = u8::from(p.address.is_some());
+            let mut data = vec![9, known, p.v6.into()];
+            data.extend(ip);
+            data.extend(p.name.as_bytes());
+            // A display that hangs must not stop us too. Then the message is lost, and the caller tries again.
+            let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
+            rustix::net::send(to, &data, flags)?;
+            return Ok(());
+        }
         ToRole::Buttons(None) => {
             rustix::net::send(to, &[7], SendFlags::NOSIGNAL)?;
             return Ok(());
@@ -111,7 +128,12 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         _ => None,
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    if got.bytes != if data[0] == 5 { 2 } else { 1 }
+    let fits = match data[0] {
+        5 => got.bytes == 2,
+        9 => (7..=7 + Place::NAME_MAX).contains(&got.bytes),
+        _ => got.bytes == 1,
+    };
+    if !fits
         || got
             .flags
             .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
@@ -126,6 +148,19 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (4, Some(fd)) => Ok(Some(ToRole::Update(fd))),
         (6, Some(fd)) => Ok(Some(ToRole::Net(fd))),
         (7, fd) => Ok(Some(ToRole::Buttons(fd))),
+        (8, Some(fd)) => Ok(Some(ToRole::Screen(fd))),
+        (9, None) => {
+            let name = std::str::from_utf8(&data[7..got.bytes]).unwrap_or("\n");
+            if !Place::is_name(name) || data[1] > 1 || data[2] > 1 {
+                return bad("bad place");
+            }
+            let ip = [data[3], data[4], data[5], data[6]];
+            Ok(Some(ToRole::Place(Place {
+                name: name.to_owned(),
+                address: (data[1] == 1).then(|| ip.into()),
+                v6: data[2] == 1,
+            })))
+        }
         _ => bad("unknown message or no socket"),
     }
 }
@@ -211,6 +246,40 @@ mod tests {
             let got = receive_in_role(&role).unwrap();
             assert!(matches!(got, Some(ToRole::Buttons(l)) if l.is_some() == there));
         }
+    }
+
+    #[test]
+    fn a_place_arrives_as_it_is() {
+        let (starter, role) = pair().unwrap();
+        let place = Place {
+            name: "gluur.local".into(),
+            address: Some([192, 0, 2, 7].into()),
+            v6: false,
+        };
+        let empty = Place {
+            v6: true,
+            ..Place::default()
+        };
+        let long = Place {
+            name: "x".repeat(Place::NAME_MAX),
+            ..place.clone()
+        };
+        for p in [place, empty, long] {
+            send_to_role(&starter, ToRole::Place(p.clone())).unwrap();
+            let got = receive_in_role(&role).unwrap();
+            assert!(matches!(got, Some(ToRole::Place(q)) if q == p));
+        }
+        for bad in [
+            &[9][..],
+            &[9, 2, 0, 1, 1, 1, 1],
+            &[9, 1, 0, 1, 1, 1, 1, b'\n'],
+            &[9, 1, 0, 1, 1, 1, 1, 0xff],
+        ] {
+            rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
+            assert!(receive_in_role(&role).is_err(), "{bad:?}");
+        }
+        // Nobody reads, and still nobody waits.
+        while send_to_role(&starter, ToRole::Place(Place::default())).is_ok() {}
     }
 
     #[test]

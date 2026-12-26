@@ -16,7 +16,7 @@ use gluur_core::steps;
 use crate::sandbox::{self, Layers, Place, REFUSED, Role};
 use crate::{Options, start};
 
-const DEVICES: [&str; 8] = [
+const DEVICES: [&str; 10] = [
     "/dev/cvi-base",
     "/dev/cvi-sys",
     "/dev/cvi-vi",
@@ -25,6 +25,9 @@ const DEVICES: [&str; 8] = [
     "/dev/cvi_vc_enc0",
     "/dev/nk-srtp",
     "/dev/mem",
+    // The HDMI receiver, and the tiny screen.
+    "/dev/i2c-4",
+    "/dev/i2c-5",
 ];
 
 /// What no role may do.
@@ -296,6 +299,9 @@ pub fn test(options: &Options) -> io::Result<bool> {
             .into_iter()
             .chain(devices.iter().map(String::as_str));
         if role == Role::Net && !options.network {
+            continue;
+        }
+        if role == Role::Screen && options.screen.is_none() {
             continue;
         }
         for what in forbidden.filter(|w| wanted(group(w))) {

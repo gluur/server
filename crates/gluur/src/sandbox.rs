@@ -40,16 +40,19 @@ pub enum Role {
     /// Changes the network of the device. It starts programs of the system for that, so it has only a user of its own with rights to
     /// the network, and a filter for calls that no such program needs.
     Net,
+    /// Shows a few words on the tiny screen of the device.
+    Screen,
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [
+    pub const ALL: [Role; 7] = [
         Role::Web,
         Role::Video,
         Role::Input,
         Role::Drive,
         Role::Update,
         Role::Net,
+        Role::Screen,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Role {
             Role::Drive => "drive",
             Role::Update => "update",
             Role::Net => "net",
+            Role::Screen => "screen",
         }
     }
 
@@ -71,6 +75,7 @@ impl Role {
             Role::Input => 8103,
             Role::Drive => 8104,
             Role::Net => 8105,
+            Role::Screen => 8106,
             // What it installs is started by root, so it must belong to root. See `without_rights`.
             Role::Update => 0,
         }
@@ -93,7 +98,7 @@ impl Place {
         let folder = match role {
             Role::Web => options.state.join("web"),
             Role::Video => options.state.join("video"),
-            Role::Input => options.state.join(NOTHING),
+            Role::Input | Role::Screen => options.state.join(NOTHING),
             Role::Drive => options.state.join(DRIVE),
             Role::Update => match &options.versions {
                 Some(f) => f.clone(),
@@ -109,7 +114,8 @@ impl Place {
             Role::Input => options.hardware().button_requests(),
             _ => &[],
         };
-        let sees_all = options.is_simulated() && !matches!(role, Role::Web | Role::Update);
+        let alone = matches!(role, Role::Web | Role::Update | Role::Screen);
+        let sees_all = options.is_simulated() && !alone;
         if sees_all || role == Role::Net || !is_root() {
             return Place {
                 role,
@@ -505,7 +511,7 @@ fn install(place: &Place) -> io::Result<()> {
         Role::Web => WEB,
         Role::Drive => DRIVE_CALLS,
         Role::Update => UPDATE,
-        Role::Video | Role::Input | Role::Net => &[],
+        Role::Video | Role::Input | Role::Net | Role::Screen => &[],
     };
     for c in COMMON.iter().chain(own) {
         calls.insert(*c, Vec::new());

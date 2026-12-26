@@ -1,0 +1,15 @@
+[package]
+name = "gluur-screen"
+description = "What the tiny screen of a Gluur device shows, and when it is dark"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+tiny-screen.workspace = true
+
+[lints]
+workspace = true

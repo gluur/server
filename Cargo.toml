@@ -12,6 +12,8 @@ rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
+tiny-screen = { path = "crates/tiny-screen" }
+gluur-screen = { path = "crates/gluur-screen" }
 board-gpio = { path = "crates/board-gpio" }
 board-sg2002 = { path = "crates/board-sg2002" }
 board-v4l2 = { path = "crates/board-v4l2" }

@@ -5,6 +5,7 @@
 //! them and gives a copy to the role that presses. When that role is killed, the starting process still has the lines and lets go.
 
 mod chip;
+mod key;
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -19,6 +20,7 @@ use gluur_core::power::{Button, Computer, Light};
 
 pub use chip::REQUESTS;
 use chip::{Line, Lines};
+pub use key::{ButtonAt, open_key};
 
 /// Where something is connected: `23`, or `23:low` if a low level means "pressed" or "lit".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,11 @@ impl Pins {
 
     pub fn is_empty(&self) -> bool {
         self.named().next().is_none()
+    }
+
+    /// Whether one of them is connected to this pin.
+    pub fn uses(&self, number: u32) -> bool {
+        self.named().any(|(_, _, pin)| pin.number == number)
     }
 
     fn check(&self, header: &Header) -> Result<(), String> {
@@ -144,6 +151,44 @@ fn find(folder: &Path, labels: &[&str]) -> io::Result<(PathBuf, File, u32)> {
     )))
 }
 
+/// Takes these lines, all or none. An error says what is wrong, with the names of what they are for.
+fn take(header: &Header, chip: Option<&str>, wanted: &[(&str, Line)]) -> io::Result<Lines> {
+    let labels = chip.as_slice();
+    let labels = if labels.is_empty() {
+        header.chips
+    } else {
+        labels
+    };
+    let (path, file, lines) = find(Path::new("/dev"), labels)?;
+    for (name, line) in wanted {
+        let n = line.number;
+        if n >= lines {
+            let text = format!(
+                "GPIO {n} for {name} does not exist: {} has {lines}",
+                path.display()
+            );
+            return Err(io::Error::other(text));
+        }
+        // The last processes of the server before us may still be ending, for example after an update.
+        let end = Instant::now() + ENDING;
+        while chip::user(&file, n)?.as_deref() == Some(chip::US) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(user) = chip::user(&file, n)? {
+            let user = if user.is_empty() {
+                "something".into()
+            } else {
+                format!("\"{user}\"")
+            };
+            let text = format!("GPIO {n} for {name} is in use by {user}");
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, text));
+        }
+    }
+    let wanted: Vec<Line> = wanted.iter().map(|w| w.1).collect();
+    Lines::take(&file, &wanted)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot use the GPIO lines: {e}")))
+}
+
 /// Our lines, in the order of [`Pins::named`].
 pub struct Buttons {
     lines: Lines,
@@ -158,50 +203,22 @@ impl Buttons {
     /// An error says why there are no buttons, and then no line was changed.
     pub fn open(pins: &Pins, header: &Header, chip: Option<&str>) -> io::Result<Self> {
         pins.check(header).map_err(io::Error::other)?;
-        let labels = chip.as_slice();
-        let labels = if labels.is_empty() {
-            header.chips
-        } else {
-            labels
-        };
-        let (path, file, lines) = find(Path::new("/dev"), labels)?;
-        for (name, _, pin) in pins.named() {
-            let n = pin.number;
-            if n >= lines {
-                let text = format!(
-                    "GPIO {n} for {name} does not exist: {} has {lines}",
-                    path.display()
-                );
-                return Err(io::Error::other(text));
-            }
-            // The last processes of the server before us may still be ending, for example after an update.
-            let end = Instant::now() + ENDING;
-            while chip::user(&file, n)?.as_deref() == Some(chip::US) && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            if let Some(user) = chip::user(&file, n)? {
-                let user = if user.is_empty() {
-                    "something".into()
-                } else {
-                    format!("\"{user}\"")
-                };
-                let text = format!("GPIO {n} for {name} is in use by {user}");
-                return Err(io::Error::new(io::ErrorKind::ResourceBusy, text));
-            }
-        }
         for text in pins.down_at_rest(header) {
             gluur_core::log!("start: {text}");
         }
-        let wanted: Vec<Line> = pins
+        let wanted: Vec<(&str, Line)> = pins
             .named()
-            .map(|(_, output, pin)| Line {
-                number: pin.number,
-                low: pin.low,
-                output,
+            .map(|(name, output, pin)| {
+                let line = Line {
+                    number: pin.number,
+                    low: pin.low,
+                    output,
+                    edges: false,
+                };
+                (name, line)
             })
             .collect();
-        let lines = Lines::take(&file, &wanted)
-            .map_err(|e| io::Error::new(e.kind(), format!("cannot use the GPIO lines: {e}")))?;
+        let lines = take(header, chip, &wanted)?;
         Ok(Buttons::with(lines, pins))
     }
 

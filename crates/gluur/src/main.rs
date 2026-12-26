@@ -12,6 +12,7 @@ mod probe;
 mod roles;
 #[allow(unsafe_code)]
 mod sandbox;
+mod screen;
 mod start;
 mod test_capture;
 mod test_crypto;
@@ -41,6 +42,7 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-bridge
        gluur test-capture orderly|killed|held-orderly|held-killed|encoder-killed|early|hasty --board <name> --state <folder>
        gluur test-video <seconds> --board <name> --state <folder> [options]
+       gluur test-screen <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, raspberry-pi, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
@@ -59,6 +61,16 @@ Usage: gluur run --board <name> --state <folder> [options]
   --reset-button <pin>       low level presses it. The same for the reset button and for the power light. Each one can be left out. Never
   --power-light <pin>        connect a pin directly to a computer; notes/boards.md shows how
 
+  --screen <what>            the tiny screen on the device: `on` or `off`. Normally `on` for boards that have one. raspberry-pi: the kind
+                             that you connected, ssd1306 or sh1106; normally there is none
+  --screen-size <pixels>     raspberry-pi: 128x64, which is normal, or for an ssd1306 also 128x32, 64x48 or 64x32
+  --screen-bus <device>      raspberry-pi: normally /dev/i2c-1
+  --screen-address <number>  raspberry-pi: normally 0x3c
+  --screen-button <what>     raspberry-pi: a button that wakes the screen and shows the next page: a GPIO number, like 17:low, or the name
+                             of an input device and the code of a key, like gpio-keys:431
+  --screen-first-page <n>    0, or 8 for modules that show nothing otherwise; `gluur test-screen` helps to find out
+  --screen-upside-down       `on`: turn the picture around
+
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
@@ -66,6 +78,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   For tests:
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
+  --screen-minute <ms>       a minute of the time until the tiny screen turns off; normally 60000
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --gpio-chip <label>    look for the pins of the buttons on this GPIO chip
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
@@ -80,7 +93,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --only <group>    test-roles: only this group of attempts
   --groups          `off`: hand each video packet to the kernel on its own
 
-As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105. The one that installs an update stays root, but
+As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105, screen 8106. The one that installs an update stays root, but
 without the special rights of root, and sees only the folder of the versions.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
@@ -90,6 +103,8 @@ that closes the setup too. `hash-password` reads a password
 and prints what can stand in gluur.toml instead of it.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
+`test-screen` shows a frame and a line of text on the tiny screen in two ways, each for so many seconds, and says when its button is pressed and
+released. No other program may use the screen then.
 ";
 
 /// What the command line asks for.
@@ -116,6 +131,9 @@ pub struct Options {
     /// Where the owner connected the buttons, on a board where that can be anywhere.
     pub pins: board_gpio::Pins,
     pub gpio_chip: Option<String>,
+    /// The tiny screen on the device. `None`: there is none, or it stays off.
+    pub screen: Option<screen::Wiring>,
+    pub screen_minute: Duration,
     /// The device from which the picture comes, on a board where there can be several.
     pub video_input: Option<PathBuf>,
     /// Encode with the processor, also if a chip could do it.
@@ -165,6 +183,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 5, false, None);
     let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
+    let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
     let (mut video_input, mut software_encoder) = (None, false);
@@ -202,6 +221,42 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--reset-button" => pins.reset = Some(pin(name, value)?),
             "--power-light" => pins.light = Some(pin(name, value)?),
             "--gpio-chip" => gpio_chip = Some(value.clone()),
+            "--screen" => match value.as_str() {
+                "ssd1306" => display.controller = Some(tiny_screen::Controller::Ssd1306),
+                "sh1106" => display.controller = Some(tiny_screen::Controller::Sh1106),
+                "on" => display.on = Some(true),
+                "off" => display.on = Some(false),
+                _ => return Err(format!("{name} must be on, off, ssd1306 or sh1106")),
+            },
+            "--screen-size" => {
+                let size = value
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                display.size = Some(size.ok_or_else(|| format!("{name} must be like 128x64"))?);
+            }
+            "--screen-bus" => display.bus = Some(PathBuf::from(value)),
+            "--screen-address" => {
+                let n = value.strip_prefix("0x").map(|h| u8::from_str_radix(h, 16));
+                let n = n.and_then(Result::ok).filter(|n| (0x08..=0x77).contains(n));
+                display.address = Some(n.ok_or_else(|| format!("{name} must be like 0x3c"))?);
+            }
+            "--screen-button" => {
+                let button = value.parse().map_err(|()| {
+                    format!(
+                        "{name} must be a GPIO number, like 17:low, or a key, like gpio-keys:431"
+                    )
+                })?;
+                display.button = Some(button);
+            }
+            "--screen-first-page" => match value.as_str() {
+                "0" => display.first_page = Some(0),
+                "8" => display.first_page = Some(8),
+                _ => return Err(format!("{name} must be 0 or 8")),
+            },
+            "--screen-minute" => {
+                screen_minute = Duration::from_millis(number(name, value, 1, 60_000)?.into());
+            }
+            "--screen-upside-down" => display.upside_down = Some(switch(name, value)?),
             "--video-input" => video_input = Some(PathBuf::from(value)),
             "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
@@ -236,7 +291,19 @@ fn options(args: &[String]) -> Result<Options, String> {
     if !pins.is_empty() && !hardware.has_free_pins() && !hardware.is_simulated() {
         return Err(format!("{board} does not need pins for the buttons"));
     }
+    let screen = hardware.screen(&board, &display)?;
+    // The first bus of the header is on these pins.
+    if screen.as_ref().is_some_and(|s| s.bus.ends_with("i2c-1")) && (pins.uses(2) || pins.uses(3)) {
+        return Err("GPIO 2 and 3 are there for the display".into());
+    }
+    if let Some(board_gpio::ButtonAt::Pin(p)) = screen.as_ref().and_then(|s| s.button.as_ref())
+        && pins.uses(p.number)
+    {
+        return Err(format!("GPIO {} is there for two buttons", p.number));
+    }
     Ok(Options {
+        screen,
+        screen_minute,
         network: network.unwrap_or(hardware.is_simulated()),
         network_trial,
         board,
@@ -391,6 +458,13 @@ fn main() -> ExitCode {
                 r => r.map(|r| r.map(|_| ())),
             }
         }
+        Some("test-screen") if args.len() > 1 => {
+            let seconds = number("the time", &args[1], 1, 600);
+            match seconds.and_then(|s| Ok(screen::test(s.into(), &options(&args[2..])?))) {
+                Ok(Ok(false)) => return ExitCode::FAILURE,
+                r => r.map(|r| r.map(|_| ())),
+            }
+        }
         Some("--version") => {
             println!("gluur {}", gluur_update::this());
             return ExitCode::SUCCESS;
@@ -443,6 +517,13 @@ mod tests {
             "--board sim --state x --trial-time 0",
             "--board sim --state x --network 1",
             "--board sim --state x --network-trial 0",
+            "--board raspberry-pi --state x --screen on",
+            "--board raspberry-pi --state x --screen-size 128x64",
+            "--board raspberry-pi --state x --screen ssd1306 --screen-size 1x1",
+            "--board raspberry-pi --state x --screen ssd1306 --screen-address 60",
+            "--board raspberry-pi --state x --screen ssd1306 --screen-first-page 3",
+            "--board raspberry-pi --state x --screen ssd1306 --reset-button 27 --screen-button 27:low",
+            "--board nanokvm-pcie --state x --screen-bus /dev/i2c-4",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

@@ -47,6 +47,8 @@ const PAUSE: Duration = Duration::from_millis(50);
 const TICK: Duration = Duration::from_millis(40);
 /// Each other quality needs a new encoder, so not more often than this. The last choice wins.
 const CHOICE: Duration = Duration::from_secs(1);
+/// Who takes control again within this time was not really gone.
+const SAME: Duration = Duration::from_secs(60);
 /// How soon to try again to let go of all keys, when the input role had no room for that.
 const RELEASE: Duration = Duration::from_millis(50);
 
@@ -79,6 +81,17 @@ pub struct Desk {
     pub drive: Option<DriveState>,
     /// `None`: nobody can choose it.
     pub quality: Option<Quality>,
+}
+
+/// Who uses the device, for its tiny screen. No names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    /// Pages that watch, also the one with control.
+    pub viewers: u8,
+    /// Somebody controls the computer, since then.
+    pub control: Option<Instant>,
+    /// Another number each time that somebody takes control, but not when the same user comes back soon.
+    pub taken: u32,
 }
 
 /// A picture for a page without WebRTC.
@@ -265,6 +278,9 @@ pub struct Hub {
     port: u16,
     screen: watch::Sender<Screen>,
     desk: watch::Sender<Desk>,
+    used: watch::Sender<Used>,
+    /// Who had control last: the user, since when, and until when.
+    last_control: Option<(String, Instant, Instant)>,
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
     input: Option<InputRole>,
@@ -302,6 +318,7 @@ impl Hub {
         udp: UdpSocket,
         screen: watch::Sender<Screen>,
         desk: watch::Sender<Desk>,
+        used: watch::Sender<Used>,
         crypto: Option<OpenPacketCrypto>,
         groups: bool,
     ) -> io::Result<Self> {
@@ -313,6 +330,8 @@ impl Hub {
             udp,
             screen,
             desk,
+            used,
+            last_control: None,
             pages: HashMap::new(),
             video: None,
             input: None,
@@ -596,6 +615,29 @@ impl Hub {
     fn give_control(&mut self, page: Option<PageId>) {
         self.release();
         self.show_desk(|d| d.controller = page);
+        self.note_use(page, Instant::now());
+    }
+
+    fn note_use(&mut self, page: Option<PageId>, now: Instant) {
+        let used = *self.used.borrow();
+        // Until now somebody had it.
+        if let (Some(_), Some(last)) = (used.control, &mut self.last_control) {
+            last.2 = now;
+        }
+        let user = page.and_then(|p| self.pages.get(&p)).map(|p| &p.user);
+        let control = user.map(|user| match &self.last_control {
+            Some((last, since, until)) if last == user && now < *until + SAME => (*since, false),
+            _ => (now, true),
+        });
+        if let (Some(user), Some((since, _))) = (user, control) {
+            self.last_control = Some((user.clone(), since, now));
+        }
+        self.used.send_if_modified(|u| {
+            u.control = control.map(|c| c.0);
+            let new = control.is_some_and(|c| c.1);
+            u.taken = u.taken.wrapping_add(new.into());
+            *u != used
+        });
     }
 
     fn release(&mut self) {
@@ -821,6 +863,8 @@ impl Hub {
         if watching != self.watching {
             self.watching = watching;
             crate::log(&format!("{watching} watching"));
+            let viewers = watching.try_into().unwrap_or(u8::MAX);
+            self.used.send_modify(|u| u.viewers = viewers);
         }
         let watched = watching > 0;
         let may_request = self.next_request().is_none_or(|t| now >= t);

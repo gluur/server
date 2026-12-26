@@ -57,6 +57,14 @@
 #hostname = "kvm-1"
 
 
+# ---- The small screen on the device ----
+# It turns off after so many minutes: 1, 5, 15 or 60, or "never". The button on the device turns it on again. A picture that stays for a long
+# time burns into such a screen.
+
+#[screen]
+#off_after = 5
+
+
 # ---- SSH, for experts ----
 # With keys only, never with a password. Put your public key into a file with the name  authorized_keys  next to this one.
 

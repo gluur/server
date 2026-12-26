@@ -4,6 +4,8 @@ mod agent;
 mod api;
 mod attached;
 mod choices;
+#[allow(unsafe_code)]
+mod glass;
 mod hands;
 mod moving;
 mod poor;
@@ -37,6 +39,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
+       gluur-peep glass <bus> <address> <folder>
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 
@@ -72,6 +75,9 @@ the settings back. It sends no input to the computer. With `watch` one viewer wa
 of the whole screen are taken one after another, and it says how the video was both times.
 
 With `writes` it uses no server and writes to the USB device on this board.
+
+With `glass` it is a display and its button, for tools/test-screen.sh: /dev/<bus>, with an SSD1306 at this address, and an input device. What it
+shows is in <folder>/shown. With the file `gone` there it does not answer, and with `hangs` it answers never.
 ";
 
 /// The time in milliseconds that this part of all, in percent, does not exceed.
@@ -512,6 +518,20 @@ fn main() -> ExitCode {
                 _ => poor::run(address, time).await,
             }
         }));
+    }
+    if let [name, bus, address, folder] = &args[..]
+        && name == "glass"
+    {
+        let address = address
+            .strip_prefix("0x")
+            .and_then(|a| u16::from_str_radix(a, 16).ok());
+        let Some(address) = address else {
+            println!("FAIL  the address must be like 0x3c");
+            return ExitCode::FAILURE;
+        };
+        let Err(e) = glass::run(bus, address, std::path::Path::new(folder));
+        println!("FAIL  {e}");
+        return ExitCode::FAILURE;
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
         return end(hands::look(&args[1]));

@@ -17,6 +17,7 @@ mod live;
 mod mcp;
 mod media;
 mod network;
+mod panel;
 mod passkey;
 mod quality;
 mod rights;
@@ -58,6 +59,8 @@ pub struct Config {
     pub info: gluur_update::link::Info,
     /// There is a role for the network settings.
     pub network: bool,
+    /// There is a tiny screen on the device, with a role of its own.
+    pub screen: bool,
     /// Somebody can choose the quality of the video.
     pub quality: bool,
     /// Protects video packets, if the board has something for that.
@@ -72,9 +75,12 @@ struct App {
     hub: mpsc::Sender<ToHub>,
     screen: watch::Receiver<hub::Screen>,
     desk: watch::Receiver<hub::Desk>,
-    updates: Arc<update::Updates>,
+    used: watch::Receiver<hub::Used>,
+    updates: update::Updates,
     images: media::Images,
-    network: Arc<network::Net>,
+    network: network::Net,
+    /// The tiny screen on the device.
+    panel: panel::Panel,
     /// Whether programs may come in.
     mcp: mcp::Switch,
     agents: agent::Agents,
@@ -199,26 +205,29 @@ async fn web(
     if let Some(q) = quality {
         tokio::spawn(quality::keep(config.state.clone(), q, desk.clone()));
     }
+    let (used_in, used) = watch::channel(hub::Used::default());
     let (crypto, groups) = (config.crypto, config.groups);
-    tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, crypto, groups)?.run());
-    let updates = Arc::new(update::Updates::new(config.info, control.clone()));
-    let network = Arc::new(network::Net::new(config.network));
+    tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?.run());
+    let (panel, panel_links) = panel::Panel::load(&config.state, config.screen);
     let app = Arc::new(App {
         auth,
         certificate: certificate.clone(),
         hub: to_hub.clone(),
         screen,
         desk,
-        updates: updates.clone(),
+        used,
+        updates: update::Updates::new(config.info, control.clone()),
         images,
-        network: network.clone(),
+        network: network::Net::new(config.network),
+        panel,
         mcp: mcp::Switch::load(&config.state),
         agents: agent::Agents::new(),
     });
-    let router = http::router(app);
+    tokio::spawn(panel::run(app.clone(), panel_links));
+    let router = http::router(app.clone());
     tokio::select! {
         r = http::serve(listener, certificate, router) => r,
-        r = links(control, to_hub, updates, network) => r,
+        r = links(control, to_hub, &app) => r,
     }
 }
 
@@ -229,12 +238,7 @@ fn stream(fd: OwnedFd) -> io::Result<UnixStream> {
 }
 
 /// Takes the connections to the other roles.
-async fn links(
-    control: Arc<UnixStream>,
-    hub: mpsc::Sender<ToHub>,
-    updates: Arc<update::Updates>,
-    network: Arc<network::Net>,
-) -> io::Result<()> {
+async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) -> io::Result<()> {
     loop {
         control.readable().await?;
         let message =
@@ -249,15 +253,19 @@ async fn links(
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
             Some(ToRole::Update(fd)) => {
-                updates.connected(stream(fd)?);
+                app.updates.connected(stream(fd)?);
                 continue;
             }
             Some(ToRole::Net(fd)) => {
-                network.connected(stream(fd)?);
+                app.network.connected(stream(fd)?);
                 continue;
             }
-            // Only for the input role.
-            Some(ToRole::Buttons(_)) => continue,
+            Some(ToRole::Screen(fd)) => {
+                app.panel.connected(stream(fd)?);
+                continue;
+            }
+            // Not for this role.
+            Some(ToRole::Buttons(_) | ToRole::Place(_)) => continue,
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }
