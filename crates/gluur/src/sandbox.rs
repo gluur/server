@@ -12,7 +12,7 @@ use gluur_core::steps;
 use rustix::process::{DumpableBehavior, Gid, Resource, Rlimit, Uid};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule,
+    SeccompRule, TargetArch,
 };
 
 use crate::Options;
@@ -330,6 +330,23 @@ pub fn become_user(role: Role) -> io::Result<()> {
 /// Always allowed.
 type Calls = &'static [libc::c_long];
 
+/// The calls that have another name on ARM with 32 bits. There the call with the short name has another number or does not exist.
+#[cfg(not(target_arch = "arm"))]
+mod names {
+    pub use libc::{SYS_mmap as MMAP, SYS_newfstatat as FSTATAT, SYS_openat as OPEN};
+}
+#[cfg(target_arch = "arm")]
+mod names {
+    pub use libc::{SYS_fstatat64 as FSTATAT, SYS_mmap2 as MMAP, SYS_open as OPEN};
+    // The calls with 64 bits for the time. The `libc` crate has no names for them here. The numbers are the same on all systems with
+    // 32 bits.
+    pub const CLOCK_GETTIME64: libc::c_long = 403;
+    pub const CLOCK_NANOSLEEP_TIME64: libc::c_long = 407;
+    pub const PPOLL_TIME64: libc::c_long = 414;
+    pub const FUTEX_TIME64: libc::c_long = 422;
+}
+pub use names::{MMAP, OPEN};
+
 /// Memory, threads, time and what is open already.
 const COMMON: Calls = &[
     libc::SYS_brk,
@@ -356,6 +373,7 @@ const COMMON: Calls = &[
     libc::SYS_recvfrom,
     libc::SYS_recvmsg,
     libc::SYS_restart_syscall,
+    #[cfg(not(target_arch = "arm"))]
     libc::SYS_rseq,
     libc::SYS_rt_sigaction,
     libc::SYS_rt_sigprocmask,
@@ -371,8 +389,26 @@ const COMMON: Calls = &[
     libc::SYS_writev,
     // It answers "unknown", see `install`.
     libc::SYS_clone3,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_poll,
+    // The same for large files and times.
+    #[cfg(target_arch = "arm")]
+    libc::SYS__llseek,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_fcntl64,
+    // Without an address, for a connection that is open already.
+    #[cfg(target_arch = "arm")]
+    libc::SYS_recv,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_send,
+    #[cfg(target_arch = "arm")]
+    names::CLOCK_GETTIME64,
+    #[cfg(target_arch = "arm")]
+    names::CLOCK_NANOSLEEP_TIME64,
+    #[cfg(target_arch = "arm")]
+    names::PPOLL_TIME64,
+    #[cfg(target_arch = "arm")]
+    names::FUTEX_TIME64,
 ];
 
 /// Connections that come in, and files in its own folder.
@@ -384,66 +420,86 @@ const WEB: Calls = &[
     libc::SYS_eventfd2,
     libc::SYS_fdatasync,
     libc::SYS_fstat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_fstat64,
     libc::SYS_fstatfs,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_fstatfs64,
     libc::SYS_fsync,
     libc::SYS_ftruncate,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_ftruncate64,
     libc::SYS_getdents64,
     libc::SYS_getpeername,
     libc::SYS_getsockname,
     libc::SYS_getsockopt,
     libc::SYS_mkdirat,
-    libc::SYS_newfstatat,
+    names::FSTATAT,
     libc::SYS_openat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_open,
     libc::SYS_renameat2,
     libc::SYS_setsockopt,
     libc::SYS_shutdown,
     libc::SYS_statfs,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_statfs64,
     libc::SYS_statx,
     libc::SYS_uname,
     libc::SYS_unlinkat,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_epoll_wait,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_mkdir,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_rename,
     // The same with folders, which this processor has instead.
     #[cfg(target_arch = "aarch64")]
     libc::SYS_renameat,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_unlink,
 ];
 
 /// To check the images that it gets as open files, and to change the settings of the drive.
 const DRIVE_CALLS: Calls = &[
     libc::SYS_fstat,
-    libc::SYS_newfstatat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_fstat64,
+    names::FSTATAT,
     libc::SYS_openat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_open,
     libc::SYS_statx,
 ];
 
 /// Files in its own folder.
 const UPDATE: Calls = &[
     libc::SYS_fstat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_fstat64,
     libc::SYS_fsync,
     libc::SYS_getdents64,
     libc::SYS_mkdirat,
-    libc::SYS_newfstatat,
+    names::FSTATAT,
     libc::SYS_openat,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_open,
     libc::SYS_renameat2,
     libc::SYS_statfs,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_statfs64,
     libc::SYS_statx,
     libc::SYS_unlinkat,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_mkdir,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_rename,
     // The same with folders, which this processor has instead.
     #[cfg(target_arch = "aarch64")]
     libc::SYS_renameat,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_rmdir,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm"))]
     libc::SYS_unlink,
 ];
 
@@ -490,13 +546,15 @@ const NOT_FOR_NET: Calls = &[
 /// The filter for the net role also counts for the programs that it starts, and we do not know all their calls. So it names the bad ones.
 fn install_for_net() -> io::Result<()> {
     let missing = SeccompAction::Errno(libc::ENOSYS as u32);
-    let hide = BTreeMap::from([(libc::SYS_clone3, Vec::new())]);
+    let hide = BTreeMap::from([(number(libc::SYS_clone3), Vec::new())]);
     apply(hide, SeccompAction::Allow, missing)?;
-    let mut calls: BTreeMap<i64, Vec<SeccompRule>> =
-        NOT_FOR_NET.iter().map(|c| (*c, Vec::new())).collect();
+    let mut calls: BTreeMap<i64, Vec<SeccompRule>> = NOT_FOR_NET
+        .iter()
+        .map(|c| (number(*c), Vec::new()))
+        .collect();
     // No new namespaces: there it would be root.
     let user = libc::CLONE_NEWUSER as u64;
-    calls.insert(libc::SYS_clone, vec![has(0, user, user)?]);
+    calls.insert(number(libc::SYS_clone), vec![has(0, user, user)?]);
     let no = SeccompAction::Errno(libc::EPERM as u32);
     apply(calls, SeccompAction::Allow, no)
 }
@@ -514,35 +572,38 @@ fn install(place: &Place) -> io::Result<()> {
         Role::Video | Role::Input | Role::Net | Role::Screen => &[],
     };
     for c in COMMON.iter().chain(own) {
-        calls.insert(*c, Vec::new());
+        calls.insert(number(*c), Vec::new());
     }
     // New threads, but no new processes.
     let thread = libc::CLONE_THREAD as u64;
-    calls.insert(libc::SYS_clone, vec![has(0, thread, thread)?]);
+    calls.insert(number(libc::SYS_clone), vec![has(0, thread, thread)?]);
     // No memory that can be run as a program.
     let run = libc::PROT_EXEC as u64;
-    calls.insert(libc::SYS_mmap, vec![has(2, run, 0)?]);
-    calls.insert(libc::SYS_mprotect, vec![has(2, run, 0)?]);
+    calls.insert(number(MMAP), vec![has(2, run, 0)?]);
+    calls.insert(number(libc::SYS_mprotect), vec![has(2, run, 0)?]);
     // The name of a thread.
-    calls.insert(libc::SYS_prctl, vec![is(0, libc::PR_SET_NAME as u32)?]);
+    calls.insert(
+        number(libc::SYS_prctl),
+        vec![is(0, libc::PR_SET_NAME as u32)?],
+    );
     // Signals only to itself, for the end after a panic.
     let me = std::process::id();
-    calls.insert(libc::SYS_tgkill, vec![is(0, me)?]);
-    calls.insert(libc::SYS_tkill, vec![is(0, me)?]);
+    calls.insert(number(libc::SYS_tgkill), vec![is(0, me)?]);
+    calls.insert(number(libc::SYS_tkill), vec![is(0, me)?]);
     if role == Role::Web {
         // A thread steps back behind the others. To step forward it would need rights that it does not have.
-        calls.insert(libc::SYS_setpriority, vec![is(1, 0)?]);
+        calls.insert(number(libc::SYS_setpriority), vec![is(1, 0)?]);
     }
     let requests = place.requests.iter().chain([&NON_BLOCKING]);
     calls.insert(
-        libc::SYS_ioctl,
+        number(libc::SYS_ioctl),
         requests.map(|r| is(1, *r)).collect::<io::Result<_>>()?,
     );
 
     report_refused_calls()?;
     // Programs are told that this newer call does not exist, because its arguments cannot be checked. Then they use the older one.
     let missing = SeccompAction::Errno(libc::ENOSYS as u32);
-    let hide = BTreeMap::from([(libc::SYS_clone3, Vec::new())]);
+    let hide = BTreeMap::from([(number(libc::SYS_clone3), Vec::new())]);
     apply(hide, SeccompAction::Allow, missing)?;
     let others = match role {
         // A process that ends in the middle of a picture leaves the video hardware running, and that may stop the whole board. So here
@@ -551,6 +612,12 @@ fn install(place: &Place) -> io::Result<()> {
         _ => SeccompAction::Trap,
     };
     apply(calls, others, SeccompAction::Allow)
+}
+
+/// The filter wants 64 bits everywhere.
+#[allow(clippy::unnecessary_cast)]
+const fn number(call: libc::c_long) -> i64 {
+    call as i64
 }
 
 fn is(argument: u8, value: u32) -> io::Result<SeccompRule> {
@@ -587,13 +654,33 @@ fn apply(
     others: SeccompAction,
     these: SeccompAction,
 ) -> io::Result<()> {
-    let chip = std::env::consts::ARCH
-        .try_into()
-        .map_err(io::Error::other)?;
+    // `seccompiler` does not know ARM with 32 bits. See `for_arm`.
+    let chip = match std::env::consts::ARCH {
+        "arm" => TargetArch::riscv64,
+        other => other.try_into().map_err(io::Error::other)?,
+    };
     let filter = SeccompFilter::new(calls, others, these, chip).map_err(io::Error::other)?;
-    let program: BpfProgram = filter.try_into().map_err(io::Error::other)?;
+    let mut program: BpfProgram = filter.try_into().map_err(io::Error::other)?;
+    if cfg!(target_arch = "arm") {
+        for_arm(&mut program)?;
+    }
     seccompiler::apply_filter(&program)
         .map_err(|e| io::Error::other(format!("the filter for system calls does not work: {e}")))
+}
+
+/// What the kernel calls these systems, from `linux/audit.h`.
+const AUDIT_RISCV64: u32 = 0xc000_00f3;
+const AUDIT_ARM: u32 = 0x4000_0028;
+
+/// Makes a filter for RISC-V one for ARM with 32 bits. The filter knows its processor in one place only, the comparison at the start.
+/// Everything after it is the same: the kernel gives the arguments to a filter as 64 bits everywhere, with zeros in the upper half.
+fn for_arm(program: &mut BpfProgram) -> io::Result<()> {
+    let places = program.iter().filter(|i| i.k == AUDIT_RISCV64).count();
+    match program.get_mut(1) {
+        Some(compare) if places == 1 && compare.k == AUDIT_RISCV64 => compare.k = AUDIT_ARM,
+        _ => return Err(io::Error::other("the filter has an unknown form")),
+    }
+    Ok(())
 }
 
 /// The result of a program that did something that the filter refuses.
@@ -616,9 +703,15 @@ pub fn ignore_signals() -> io::Result<()> {
 /// Writes the number of a refused system call and ends the program.
 extern "C" fn refused(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
     let mut text = *b"refused system call 0000\n";
-    // SAFETY: the kernel gives a valid `siginfo_t`. For this signal it has the number of the call as an `int` at offset 24 on all
-    // 64-bit Linux systems (after three `int`s, padding and the address of the call).
-    let mut number = unsafe { info.cast::<u8>().add(24).cast::<i32>().read() }.unsigned_abs();
+    // After three `int`s, padding with 64 bits only, and the address of the call.
+    const PLACE: usize = if cfg!(target_pointer_width = "64") {
+        24
+    } else {
+        16
+    };
+    // SAFETY: the kernel gives a valid `siginfo_t`. For this signal it has the number of the call as an `int` at this offset on all
+    // Linux systems.
+    let mut number = unsafe { info.cast::<u8>().add(PLACE).cast::<i32>().read() }.unsigned_abs();
     for digit in text[20..24].iter_mut().rev() {
         *digit = b'0' + (number % 10) as u8;
         number /= 10;
@@ -660,6 +753,24 @@ pub fn attempt(call: libc::c_long, arguments: [usize; 4]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_for_arm_differs_in_the_processor_only() {
+        let make = || -> BpfProgram {
+            let calls = BTreeMap::from([(1, Vec::new()), (2, vec![is(1, 5).unwrap()])]);
+            let (no, yes) = (SeccompAction::Trap, SeccompAction::Allow);
+            let filter = SeccompFilter::new(calls, no, yes, TargetArch::riscv64).unwrap();
+            filter.try_into().unwrap()
+        };
+        let (before, mut after) = (make(), make());
+        for_arm(&mut after).unwrap();
+        let changed: Vec<_> = (0..before.len())
+            .filter(|i| before[*i] != after[*i])
+            .collect();
+        assert_eq!(changed, [1]);
+        assert_eq!(after[1].k, AUDIT_ARM);
+        assert!(for_arm(&mut after).is_err(), "only once");
+    }
 
     #[test]
     fn a_firmware_that_our_user_cannot_read_is_noticed() {

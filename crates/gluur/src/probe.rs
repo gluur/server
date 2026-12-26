@@ -101,13 +101,13 @@ fn expected(what: &str) -> libc::c_long {
         "load a kernel module" => libc::SYS_init_module,
         "trace a process" => libc::SYS_ptrace,
         "restart the device" => libc::SYS_reboot,
-        "make memory that can run" => libc::SYS_mmap,
-        _ => libc::SYS_openat,
+        "make memory that can run" => sandbox::MMAP,
+        _ => sandbox::OPEN,
     }
 }
 
 fn is_about_files(what: &str) -> bool {
-    expected(what) == libc::SYS_openat
+    expected(what) == sandbox::OPEN
 }
 
 /// What the net role may do: it starts programs of the system, which use the network. Without root they are also not another user.
@@ -156,7 +156,7 @@ fn attempt(what: &str, own: &Path, parent: usize, options: &Options) -> io::Resu
         "restart the device" => call(libc::SYS_reboot, [0; 4]),
         "make memory that can run" => {
             let how = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as usize;
-            call(libc::SYS_mmap, [0, 4096, libc::PROT_EXEC as usize, how])
+            call(sandbox::MMAP, [0, 4096, libc::PROT_EXEC as usize, how])
         }
         // What must work.
         "read the firmware of the encoder" => read(board_sg2002::FIRMWARE),
