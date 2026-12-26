@@ -1,4 +1,4 @@
-# Milestone 0, offline part
+# Milestone 0: choices and first measurements
 
 2026-12-25. Read from crate sources and built on the build machine. Nothing here was measured on a card yet.
 
@@ -43,7 +43,7 @@ either build `aws-lc-rs` with musl headers or add X25519MLKEM768 as an extra key
 - **Using the engine in batches.** Our driver protects up to 16 whole packets per call, while `str0m` asks for encryption and
   authentication separately, packet by packet. Both calls together contain all the driver needs: key, counter block, packet and rollover
   counter. So the provider for the SG2002 can leave the packet plain, note these values, and the sender protects a whole group just
-  before it goes out. A packet for which this did not happen must not be sendable; the types have to make sure of that. To be built in milestone 2.
+  before it goes out. A packet for which this did not happen must not be sendable; the types have to make sure of that.
 
 ## Bench for the card
 

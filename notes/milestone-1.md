@@ -26,3 +26,9 @@ Not tested: Firefox, Safari, a real phone, a real network with loss, long runs, 
 
 Program for the card: 4.6 MB, static, page included. Memory on the PC without viewers, private part per process: starter 0.2 MB,
 web 0.4 MB, video 1.6 MB, input 0.2 MB. To be measured on the card.
+
+## Limits
+
+- No MJPEG, so a browser with neither WebRTC nor WebCodecs shows no picture.
+- Text typed on a phone assumes a US keyboard layout on the computer.
+- Before the setup, everybody who can reach the page can do it. `import.md` says how to prevent that.

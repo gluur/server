@@ -68,6 +68,10 @@ the time of an update and the memory of the launcher on the card; an update whil
 **Explained later:** now and then a short start in `tools/test-root.sh` printed no setup code. That was the script: it could still read the log of the server before, because the
 new one emptied it a moment later. With only those lines, 4 of 300 tries went wrong, and none after the fix.
 
+## What an update covers
+
+Only the server, not the system. The keys that sign releases do not exist yet, so `KEYS` is empty and a normal build installs nothing.
+
 ## Partitions
 
 - Both folders are options: `--images` and `--versions`. The file system must be one of Linux with owners and rights (not FAT or exFAT), without `noexec`. `nosuid,nodev` are fine.
