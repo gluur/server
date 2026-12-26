@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::SendFlags;
 
 use crate::sandbox::{self, Layers, Place, Role};
-use crate::{Options, start};
+use crate::{Options, boards};
 
 pub fn run(role: &str, options: &Options) -> io::Result<()> {
     if let Some(path) = &options.steps {
@@ -39,8 +39,10 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
     match role {
         "web" => {
             let place = Place::new(Role::Web, options);
-            let engine = options.engine && options.board != "sim";
-            if engine && let Err(e) = board_sg2002::prepare_packet_crypto(gluur_web::VIEWERS) {
+            let crypto = options.hardware().crypto().filter(|_| options.engine);
+            if let Some(c) = &crypto
+                && let Err(e) = (c.prepare)(gluur_web::VIEWERS)
+            {
                 gluur_core::log!("web: no crypto engine, so in software: {e}");
             }
             let web = gluur_web::Web::new(gluur_web::Config {
@@ -56,7 +58,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 info: options.info,
                 network: options.network,
                 quality: options.choice,
-                crypto: engine.then_some(board_sg2002::packet_crypto),
+                crypto: crypto.map(|c| c.open),
                 groups: options.groups,
             })?;
             // The group of an image may read it: the drive role is in it.
@@ -67,7 +69,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
         "video" => {
             sandbox::ignore_signals()?;
             sandbox::check_firmware(options, layers)?;
-            let mut source = video_source(options)?;
+            let mut source = options.hardware().video(options)?;
             sandbox::enter(&Place::new(Role::Video, options), layers)?;
             source.confined();
             tell_when_stuck(&control)?;
@@ -106,14 +108,14 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
         }
         "net" => {
             let place = Place::new(Role::Net, options);
-            let sim = options.board == "sim";
-            let simulated = sim
-                .then(|| board_sim::network(&options.state.join("sim")))
+            let simulated = options
+                .is_simulated()
+                .then(|| boards::simulated_network(options))
                 .transpose()?;
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
             sandbox::enter(&place, layers)?;
             let (system, folder): (Box<dyn Network>, _) = match simulated {
-                Some(s) => (Box::new(s), place.inside),
+                Some(s) => (s, place.inside),
                 None => {
                     let folder = place.inside.join(sandbox::NET_SETTINGS);
                     let country = gluur_net::country(&folder);
@@ -204,22 +206,6 @@ fn update(control: &OwnedFd, options: &Options, place: &Place) -> io::Result<()>
     }
 }
 
-fn video_source(options: &Options) -> io::Result<Box<dyn VideoSource>> {
-    let Some(receiver) = board_sg2002::board(&options.board) else {
-        return Ok(Box::new(board_sim::video(
-            &options.state.join("sim"),
-            options.rate,
-        )?));
-    };
-    Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
-        trial: options.trial.map_or(board_sg2002::Trial::NONE, |t| t.board),
-        receiver,
-        fps: options.rate.fps,
-        kbps: options.rate.kbps,
-        group: options.rate.group,
-    })?))
-}
-
 /// How long the end of the input role may take to release all keys.
 const LAST_WORDS: Duration = Duration::from_millis(60);
 
@@ -252,15 +238,15 @@ impl Hands {
 }
 
 fn hands(options: &Options) -> io::Result<Hands> {
-    if options.board == "sim" {
-        let sim = options.state.join("sim");
+    if options.is_simulated() {
+        let boards::Simulated { input, buttons } = boards::simulated_input(options)?;
         return Ok(Hands {
-            sink: Box::new(board_sim::input(&sim)?),
-            buttons: Some(Box::new(board_sim::power(&sim)?)),
+            sink: input,
+            buttons: Some(buttons),
         });
     }
-    let buttons: Option<Box<dyn PowerButtons>> = match start::buttons(options) {
-        Ok(b) => Some(Box::new(b)),
+    let buttons: Option<Box<dyn PowerButtons>> = match options.hardware().buttons(options) {
+        Ok(b) => Some(b),
         Err(e) => {
             gluur_core::log!("input: no power buttons: {e}");
             None
@@ -302,9 +288,8 @@ impl InputSink for Nothing {
 }
 
 fn virtual_drive(options: &Options, place: &Place) -> io::Result<Option<Box<dyn VirtualDrive>>> {
-    if options.board == "sim" {
-        let sim = options.state.join("sim");
-        return Ok(Some(Box::new(board_sim::drive(&sim)?)));
+    if options.is_simulated() {
+        return boards::simulated_drive(options).map(Some);
     }
     // From the outside, because the role does not have its new root folder yet.
     let folder = options.state.join(sandbox::DRIVE);

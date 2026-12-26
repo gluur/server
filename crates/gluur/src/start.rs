@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use gluur_core::board::PowerButtons;
 use gluur_core::handoff::{self, FromWeb, ToRole};
 use gluur_update::link::{self, Info, Wish};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -93,7 +94,7 @@ fn folder(path: &Path) -> io::Result<()> {
 pub fn folders(options: &Options) -> io::Result<()> {
     let state = &options.state;
     let web = state.join("web");
-    let sim = options.board == "sim";
+    let sim = options.is_simulated();
     folder(&web)?;
     folder(&state.join(sandbox::NOTHING))?;
     for f in ["proc", sandbox::DRIVES[0], sandbox::DRIVES[1]] {
@@ -115,8 +116,12 @@ pub fn folders(options: &Options) -> io::Result<()> {
         state.join(sandbox::DRIVE),
         std::fs::Permissions::from_mode(0o755),
     )?;
-    if !sim && options.video {
-        encoder_firmware(&state.join("video"))?;
+    if options.video && !sim {
+        let video = state.join("video");
+        match options.hardware().firmware() {
+            Some(f) => encoder_firmware(&video, f)?,
+            None => folder(&video)?,
+        }
     }
     let id = Role::Web.id();
     if std::fs::metadata(&web)?.uid() != id {
@@ -165,21 +170,9 @@ fn images(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2750))
 }
 
-/// The buttons of a real board.
-pub fn buttons(options: &Options) -> io::Result<board_sg2002::Buttons> {
-    let places = match &options.buttons_at {
-        Some(f) => board_sg2002::Places {
-            lines: f.clone(),
-            kind: f.join("hw"),
-        },
-        None => board_sg2002::Places::default(),
-    };
-    board_sg2002::Buttons::open(&places, &options.board)
-}
-
 /// Lets go of the buttons when the input role cannot: the kernel leaves a line as it is when a process ends.
 struct Watch {
-    buttons: Option<board_sg2002::Buttons>,
+    buttons: Option<Box<dyn PowerButtons>>,
     down: Option<Instant>,
 }
 
@@ -189,7 +182,7 @@ const TOO_LONG: Duration = Duration::from_millis(7500);
 impl Watch {
     fn new(options: &Options) -> Self {
         // The input role says why there are none.
-        let buttons = buttons(options).ok();
+        let buttons = options.hardware().buttons(options).ok();
         let down = None;
         Watch { buttons, down }
     }
@@ -266,7 +259,7 @@ fn prepare(options: &Options) -> io::Result<Images> {
     if !sandbox::is_root() {
         return Ok(Images::Usable);
     }
-    let sim = options.board == "sim";
+    let sim = options.is_simulated();
     let bind = options.images.as_deref();
     if sim && bind.is_none() {
         return Ok(Images::Usable);
@@ -335,15 +328,15 @@ fn serial(path: &Path) -> io::Result<String> {
 }
 
 /// Makes the folder of the video role, with a copy of the encoder's firmware. The role can read it, and only root can change it.
-fn encoder_firmware(root: &Path) -> io::Result<()> {
+fn encoder_firmware(root: &Path, firmware: &str) -> io::Result<()> {
     use std::fs::{Permissions, set_permissions};
-    let file = root.join(sandbox::FIRMWARE.trim_start_matches('/'));
+    let file = root.join(firmware.trim_start_matches('/'));
     let folder = file.parent().unwrap_or(root);
     std::fs::create_dir_all(folder)?;
     for f in folder.ancestors().take_while(|f| f.starts_with(root)) {
         set_permissions(f, Permissions::from_mode(0o755))?;
     }
-    match std::fs::read(sandbox::FIRMWARE) {
+    match std::fs::read(firmware) {
         Ok(new) => {
             if std::fs::read(&file).ok().as_ref() != Some(&new) {
                 std::fs::write(&file, new)?;
@@ -351,10 +344,7 @@ fn encoder_firmware(root: &Path) -> io::Result<()> {
             set_permissions(&file, Permissions::from_mode(0o644))
         }
         Err(e) => {
-            gluur_core::log!(
-                "start: the encoder will not work: {}: {e}",
-                sandbox::FIRMWARE
-            );
+            gluur_core::log!("start: the encoder will not work: {firmware}: {e}");
             Ok(())
         }
     }
@@ -382,9 +372,7 @@ struct Stuck {
 impl Stuck {
     /// Before a new video role: whether another process uses the hardware. That can be a role of an earlier server that hangs in a driver.
     fn in_use(&mut self, options: &Options) -> bool {
-        let user = (options.board != "sim")
-            .then(board_sg2002::video_user)
-            .flatten();
+        let user = options.hardware().video_user();
         if let Some(user) = &user
             && !self.is
         {
@@ -498,7 +486,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         options.given.extend(["--no-images".into(), "on".into()]);
     }
     if options.network
-        && options.board != "sim"
+        && !options.is_simulated()
         && let Err(e) = network(&options)
     {
         gluur_core::log!("start: the network cannot be changed: {e}");

@@ -119,6 +119,17 @@ pub trait PowerButtons {
     /// Presses a button or lets go of it. To let go of a button that is not down is fine.
     fn set(&mut self, button: Button, down: bool) -> io::Result<()>;
 
+    /// Lets go of both. One that fails does not keep the other one down.
+    fn release(&mut self) -> io::Result<()> {
+        let results = Button::ALL.map(|b| self.set(b, false));
+        results.into_iter().collect()
+    }
+
+    /// Whether one of them is down, whoever pressed it.
+    fn is_down(&self) -> io::Result<bool> {
+        Ok(false)
+    }
+
     fn computer(&mut self, now: Instant) -> Computer;
 }
 

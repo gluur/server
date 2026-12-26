@@ -5,6 +5,7 @@ macro_rules! say {
     ($($text:tt)*) => { crate::say(format!($($text)*)) };
 }
 
+mod boards;
 mod import;
 mod launcher;
 mod probe;
@@ -126,6 +127,16 @@ pub struct Options {
     pub given: Vec<String>,
 }
 
+impl Options {
+    pub fn hardware(&self) -> &'static dyn boards::Board {
+        boards::find(&self.board).expect("checked with the options")
+    }
+
+    pub fn is_simulated(&self) -> bool {
+        self.hardware().is_simulated()
+    }
+}
+
 /// This build is for tests: it accepts updates that are signed with the keys of the option `--update-key <194 hexadecimal digits>`.
 const TEST_KEYS: bool = cfg!(any(debug_assertions, feature = "test-keys"));
 
@@ -198,11 +209,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     let normal = Quality::default().rate();
     let mut rate = Rate::new(fps.unwrap_or(normal.fps), kbps.unwrap_or(normal.kbps));
     rate.group = every.unwrap_or(rate.group);
-    if board != "sim" && board_sg2002::board(&board).is_none() {
-        return Err(format!("unknown board {board}"));
-    }
+    let hardware = boards::find(&board).ok_or_else(|| format!("unknown board {board}"))?;
     Ok(Options {
-        network: network.unwrap_or(board == "sim"),
+        network: network.unwrap_or(hardware.is_simulated()),
         network_trial,
         board,
         state: state.ok_or("--state is missing")?,

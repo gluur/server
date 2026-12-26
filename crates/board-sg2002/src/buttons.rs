@@ -98,16 +98,6 @@ impl Buttons {
         b.release()?;
         Ok(b)
     }
-
-    /// Lets go of both buttons. One that fails does not keep the other one down.
-    pub fn release(&mut self) -> io::Result<()> {
-        let results = [set(&mut self.power, false), set(&mut self.reset, false)];
-        results.into_iter().collect()
-    }
-
-    pub fn is_down(&self) -> io::Result<bool> {
-        Ok(level(&self.power)? || level(&self.reset)?)
-    }
 }
 
 impl PowerButtons for Buttons {
@@ -120,6 +110,15 @@ impl PowerButtons for Buttons {
             return Err(io::Error::other("the other button is down"));
         }
         set(this, down)
+    }
+
+    fn release(&mut self) -> io::Result<()> {
+        let results = [set(&mut self.power, false), set(&mut self.reset, false)];
+        results.into_iter().collect()
+    }
+
+    fn is_down(&self) -> io::Result<bool> {
+        Ok(level(&self.power)? || level(&self.reset)?)
     }
 
     fn computer(&mut self, now: Instant) -> Computer {

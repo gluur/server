@@ -17,9 +17,6 @@ use seccompiler::{
 
 use crate::Options;
 
-/// The driver of the encoder reads this itself for each new encoder, as if the video role had opened it. So the role's folder has a copy.
-pub const FIRMWARE: &str = "/usr/share/fw_vcodec/coda980.bin";
-
 /// The name of an empty folder, for roles that need no files.
 pub const NOTHING: &str = "nothing";
 
@@ -83,6 +80,8 @@ impl Role {
 /// Where a role lives.
 pub struct Place {
     role: Role,
+    /// The requests to drivers that it may make.
+    requests: &'static [u32],
     /// The folder that becomes its whole file system.
     root: Option<PathBuf>,
     /// The name of its own folder from the inside.
@@ -100,20 +99,27 @@ impl Place {
                 Some(f) => f.clone(),
                 None => options.state.join(NOTHING),
             },
-            Role::Net if options.board == "sim" => options.state.join("net"),
+            Role::Net if options.is_simulated() => options.state.join("net"),
             Role::Net => NET.into(),
         };
         // The simulated input finds the simulated screen by name, so these two must see it.
-        let sees_all = options.board == "sim" && !matches!(role, Role::Web | Role::Update);
+        let requests = match role {
+            Role::Web => options.hardware().crypto().map_or(&[][..], |c| c.requests),
+            Role::Video => options.hardware().video_requests(),
+            _ => &[],
+        };
+        let sees_all = options.is_simulated() && !matches!(role, Role::Web | Role::Update);
         if sees_all || role == Role::Net || !is_root() {
             return Place {
                 role,
+                requests,
                 root: None,
                 inside: folder,
             };
         }
         Place {
             role,
+            requests,
             root: Some(folder),
             inside: "/".into(),
         }
@@ -198,12 +204,12 @@ impl Layers {
 /// Whether the video role can read the firmware of the encoder at the end, each time that it starts an encoder. Without that, capture
 /// must not even start. s7-encoder-node.md, 3.
 pub fn check_firmware(options: &Options, layers: Layers) -> io::Result<()> {
-    if options.board == "sim" {
+    let Some(firmware) = options.hardware().firmware() else {
         return Ok(());
-    }
+    };
     let path = match Place::new(Role::Video, options).root {
-        Some(root) if is_root() && layers.folder => root.join(FIRMWARE.trim_start_matches('/')),
-        _ => PathBuf::from(FIRMWARE),
+        Some(root) if is_root() && layers.folder => root.join(firmware.trim_start_matches('/')),
+        _ => PathBuf::from(firmware),
     };
     readable_by_all(&path).map_err(|e| {
         let text = format!("no video without the firmware {}: {e}", path.display());
@@ -242,7 +248,7 @@ pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
     limit(Resource::Nofile, 256)?;
     if layers.filter {
         steps::note("install the filter");
-        install(place.role)?;
+        install(place)?;
     } else {
         gluur_core::log!("{}: NO filter for system calls", place.role.name());
     }
@@ -482,7 +488,8 @@ fn install_for_net() -> io::Result<()> {
     apply(calls, SeccompAction::Allow, no)
 }
 
-fn install(role: Role) -> io::Result<()> {
+fn install(place: &Place) -> io::Result<()> {
+    let role = place.role;
     if role == Role::Net {
         return install_for_net();
     }
@@ -513,12 +520,7 @@ fn install(role: Role) -> io::Result<()> {
         // A thread steps back behind the others. To step forward it would need rights that it does not have.
         calls.insert(libc::SYS_setpriority, vec![is(1, 0)?]);
     }
-    let requests: &[u32] = match role {
-        Role::Web => &board_sg2002::PACKET_REQUESTS,
-        Role::Video => &board_sg2002::VIDEO_REQUESTS,
-        Role::Input | Role::Drive | Role::Update | Role::Net => &[],
-    };
-    let requests = requests.iter().chain([&NON_BLOCKING]);
+    let requests = place.requests.iter().chain([&NON_BLOCKING]);
     calls.insert(
         libc::SYS_ioctl,
         requests.map(|r| is(1, *r)).collect::<io::Result<_>>()?,

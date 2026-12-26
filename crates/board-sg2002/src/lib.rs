@@ -129,6 +129,9 @@ pub fn hold_capture_node() -> io::Result<impl Drop> {
     Ok(kernel)
 }
 
+/// The driver of the encoder reads this itself for each new encoder, as if the process had opened it that has the encoder open.
+pub const FIRMWARE: &str = "/usr/share/fw_vcodec/coda980.bin";
+
 const BRIDGE_VARIANT: &str = "/etc/kvm/hdmi_version";
 
 /// What the HDMI bridge says about the signal: its size, or `None` without a signal. An error if we may not ask this bridge; then

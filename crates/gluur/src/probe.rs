@@ -156,7 +156,7 @@ fn attempt(what: &str, own: &Path, parent: usize, options: &Options) -> io::Resu
             call(libc::SYS_mmap, [0, 4096, libc::PROT_EXEC as usize, how])
         }
         // What must work.
-        "read the firmware of the encoder" => read(sandbox::FIRMWARE),
+        "read the firmware of the encoder" => read(board_sg2002::FIRMWARE),
         "start a thread" => std::thread::spawn(|| vec![1u8; 1 << 20].len())
             .join()
             .map(|_| ())
@@ -270,7 +270,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
     }
     let wanted = |g: &str| options.only.as_ref().is_none_or(|o| o == g);
     start::folders(options)?;
-    if options.board != "sim" && rustix::process::geteuid().is_root() {
+    if !options.is_simulated() && rustix::process::geteuid().is_root() {
         sandbox::own_mounts()?;
         sandbox::drive_folder(options, None)?;
     }
@@ -311,7 +311,7 @@ pub fn test(options: &Options) -> io::Result<bool> {
                 continue;
             }
             // The simulated drive has no folder of its own, and everybody may read this file.
-            if role == Role::Drive && options.board == "sim" && what == "read /etc/passwd" {
+            if role == Role::Drive && options.is_simulated() && what == "read /etc/passwd" {
                 continue;
             }
             match ask(role, "all", what, options)? {
@@ -336,8 +336,8 @@ pub fn test(options: &Options) -> io::Result<bool> {
         if role == Role::Video
             && root
             && wanted("works")
-            && options.board != "sim"
-            && Path::new(sandbox::FIRMWARE).exists()
+            && let Some(firmware) = options.hardware().firmware()
+            && Path::new(firmware).exists()
         {
             let what = "read the firmware of the encoder";
             match ask(role, "driver", what, options)? {
