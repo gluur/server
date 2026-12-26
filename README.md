@@ -2,6 +2,8 @@
 
 Gluur lets you see and control a computer from a browser, even when its operating system does not run. This server runs on a small device that is plugged into the computer. The device captures the video output and acts as a USB keyboard, mouse, and drive. Such a device is called a KVM over IP.
 
+Gluur is open source, including the [video stack](#open-video-stack): on the NanoKVM boards, our own code replaces the closed video library and the closed firmware of the H.264 encoder.
+
 ![The Gluur page in a browser. It shows the screen of a simulated computer, with buttons for keys, power, disk, full screen, and settings.](notes/images/live.png)
 
 > [!WARNING]
@@ -18,6 +20,20 @@ Gluur lets you see and control a computer from a browser, even when its operatin
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 
 The server uses HTTPS only. Each part of it runs as a separate process with only the rights it needs.
+
+## Open video stack
+
+The picture passes only open code on its way from the drivers to the browser, wherever the device allows that:
+
+| Part | NanoKVM Cube and PCIe | Raspberry Pi 4 and PiKVM |
+|---|---|---|
+| Firmware of the HDMI chip | Closed, stored in the chip | Depends on the HAT or capture stick |
+| Capture and encoder drivers | Open, in [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) | Open, in Linux |
+| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg2002/tree/main/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead, which is slower |
+| Control of capture and encoding | Written by us, in `crates/board-sg2002` | Written by us, in `crates/board-v4l2` |
+| WebRTC, server, and page | Written by us, with open libraries | The same |
+
+See also [Open video stack](https://gluur.github.io/docs/project/open-video/) in the documentation.
 
 ## Trying it with a simulated computer
 
