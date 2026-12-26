@@ -66,7 +66,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
 
-No HDMI HAT or capture stick has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
+No HDMI HAT, capture stick, or power button has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
 
 > [!CAUTION]
 > Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
@@ -97,7 +97,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Video, 1920 × 1080 | Yes, on both NanoKVM boards | Yes |
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
-| Power and reset buttons | No | Yes |
+| Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins |
 | Network settings and Wi-Fi | No | Yes |
 | Updates and the way back | No | Yes, with test keys |
 | Passkeys | No | Yes, with a simulated security key |
@@ -119,7 +119,7 @@ These limits are known:
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
-| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-sim` | The boards with the SG2002 chip, the Raspberry Pi, and the simulated one |
+| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, and the simulated board |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |

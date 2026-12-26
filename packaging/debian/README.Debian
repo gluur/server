@@ -38,10 +38,38 @@ The browser warns about the certificate, because the device made it itself. The 
     journalctl -u gluur
 
 
+Power and reset buttons
+-----------------------
+
+They are off until you say where they are connected.
+
+NEVER connect a pin of the Raspberry Pi directly to the computer: its front panel can have 5 V, and the pins take 3.3 V at most. Always put an
+optocoupler, or a relay made for 3.3 V, between them, also for the power light. Do the wiring while both devices are without power.
+
+This wiring is the one of the DIY build of PiKVM, https://docs.pikvm.org/v2/ :
+
+    power button   GPIO 23 (pin 16) - optocoupler input - 390 ohm - ground.  Output: the two power button pins of the mainboard
+    reset button   GPIO 27 (pin 13) - optocoupler input - 390 ohm - ground.  Output: the two reset button pins
+    power light    power LED + of the mainboard - 390 ohm - optocoupler input - power LED -
+                   Output: between 3.3 V (pin 1) and GPIO 24 (pin 18), and 4.7 kilohm from GPIO 24 to ground
+
+For it, add this to GLUUR_OPTIONS in /etc/default/gluur, and restart the service:
+
+    --power-button 23 --reset-button 27 --power-light 24
+
+- Leave out what you do not connect. Without the light the page cannot say whether the computer is on.
+- Add ":low" if a low level presses the button or means "lit", for example 23:low.
+- While the server does not run, also while the Raspberry Pi 4 starts, GPIO 0 to 8 rest high and 9 to 27 low. So use GPIO 9 to 27 for buttons that a
+  high level presses, and 4 to 8 for those with ":low". Otherwise the computer can turn off when the Raspberry Pi starts or the server ends.
+- When a pin is wrong or in use, the log says why, and the server runs without buttons: journalctl -u gluur
+- If all processes of the server are killed during a press (kill -9), the button can stay down until the service starts again.
+
+This was tested with simulated pins only, not with real ones.
+
+
 What does not work with this package
 ------------------------------------
 
-- Power and reset buttons.
 - Keyboard, mouse and drive, until you add "--usb-id VENDOR:PRODUCT" with numbers of your own, and turn on the USB-C connector as a device
   (dtoverlay=dwc2). This was never tested on a Raspberry Pi, and the connector is also the power supply.
 - Updates and network settings in the page. Install a newer package, and use the tools of your system.

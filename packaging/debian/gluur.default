@@ -5,4 +5,8 @@
 # --listen 127.0.0.1:8443   only this device
 # --video-input /dev/video0 choose the HDMI input or the capture stick
 # --video-input pattern     pictures for a test, without any input
+#
+# The buttons of the computer, with GPIO numbers. First read "Power and reset buttons" in /usr/share/doc/gluur/README.Debian: never connect
+# a pin directly to a computer. The numbers of the wiring there, each can be left out:
+# --power-button 23 --reset-button 27 --power-light 24
 GLUUR_OPTIONS="--board raspberry-pi --listen [::]:8443"

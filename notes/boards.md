@@ -11,6 +11,8 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `video` | A `VideoSource`: the signal, and H.264 pictures | Required |
 | `video_requests` | The `ioctl` numbers that the video role may use later | The filter refuses all of them |
 | `buttons` | `PowerButtons`: power, reset, and the power light | The page shows no buttons |
+| `button_requests` | The `ioctl` numbers that the input role may use later for the buttons | The filter refuses all of them |
+| `has_free_pins`, `shared_buttons` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
 | `crypto` | A chip that protects video packets | The processor does it |
 | `firmware` | A file that a driver reads in the name of the video role | Nothing is copied |
 | `video_user` | Another program that uses the video hardware | The server does not look for one |
@@ -44,9 +46,45 @@ An HDMI HAT writes directly into the memory of the encoder if both drivers suppo
 
 This is not supported:
 
-- Power and reset buttons, because the pins depend on what you connect.
 - An HDMI HAT on the Raspberry Pi 5. Its camera connector needs more settings than the server makes.
 - A system with 32 bits.
+
+### Power and reset buttons
+
+The buttons are off until you say where they are connected, because a HAT can use the same pins.
+
+> [!WARNING]
+> Never connect a pin of the Raspberry Pi directly to the computer. The front panel header of a mainboard can have 5 V, and the pins take 3.3 V at most. Always put an optocoupler, or a relay made for 3.3 V, between them, also for the power light. Do the wiring while both devices are without power.
+
+This wiring works with the options below. The numbers are the same as in the [DIY build of PiKVM](https://docs.pikvm.org/v2/), so you can keep the wiring of such a build.
+
+| For | GPIO | Pin on the header | Wiring |
+| --- | --- | --- | --- |
+| Power button | 23 | 16 | GPIO → input + of an optocoupler. Input − → 390 Ω → ground. The output goes to the two power button pins of the mainboard |
+| Reset button | 27 | 13 | The same with a second optocoupler, to the two reset button pins |
+| Power light | 24 | 18 | Power LED + of the mainboard → 390 Ω → input + of a third optocoupler. Input − → power LED −. The output is between 3.3 V (pin 1) and the GPIO, and 4.7 kΩ goes from the GPIO to ground |
+
+Ground is on pin 6, 9, 14, 20, 25, 30, 34, and 39. PiKVM names suitable parts, such as the OMRON G3VM-61A1, and asks for relays that a high level switches on.
+
+    gluur run --board raspberry-pi --power-button 23 --reset-button 27 --power-light 24 …
+
+- Each option can be left out. The page shows only the buttons that are there. Without a power light, it says that it cannot see whether the computer is on.
+- If a low level presses the button or means that the light is on, add `:low`, for example `--power-button 23:low`.
+- Use the GPIO numbers, not those of the pins on the header. GPIO 2 to 27 are possible.
+- The server finds the header by the name of its GPIO chip. If a pin is wrong, given twice, or in use, the log says why, and the server runs without buttons.
+- Linux does not always know that a HAT uses a pin. Check the documentation of your HAT, for example for sound, which often uses GPIO 18 to 21.
+
+**While the server does not run,** for example while the Raspberry Pi starts, no program holds the pins, and the chip pulls each one up or down. On the Raspberry Pi 4, GPIO 0 to 8 rest at a high level, and GPIO 9 to 27 at a low one (data sheet of the BCM2711, section 5.3). So for a button that is pressed by a high level, use GPIO 9 to 27, as above. With `:low`, use GPIO 4 to 8. Otherwise, the button can be down until the server runs, which can turn the computer off. The log warns about that. A line such as `gpio=23=op,dl` in `config.txt` sets a pin earlier, but only some seconds after the power comes.
+
+**When a button comes up again,** with pins that follow this advice:
+
+| What happens | The button |
+| --- | --- |
+| The press is over, or the server ends or restarts | Comes up |
+| The process that presses is killed or hangs | The starting process lets go: at once, or after 7.5 s |
+| The starting process is killed | The process that presses lets go |
+| All processes are killed at the same moment, during a press | Probably comes up, but this is not certain: Linux does not promise the level of a pin that nobody holds. It comes up at the latest when the server starts again, or the Raspberry Pi restarts |
+| The Raspberry Pi restarts or loses power | Comes up, and the pins rest until the server runs |
 
 ### Tests
 
@@ -56,6 +94,8 @@ This is not supported:
 | Encoder of the chip, with 1920 × 1080 and four smaller sizes | On a Raspberry Pi 4 |
 | The whole server with three WebRTC viewers on another computer | On a Raspberry Pi 4, with `--video-input pattern` |
 | The Debian package: install, start, upgrade, and remove | In a virtual machine with Debian for ARM: `tools/test-deb.sh` |
+| Buttons: start, press, hold, light, killed processes, and pins in use | In a virtual machine, with `gpio-sim`, the GPIO simulator of the kernel: `tools/test-gpio.sh` |
+| Buttons on real pins | **Not yet** |
 | Role separation with separate users | In virtual machines only |
 | A real HDMI HAT or capture stick, and pictures that go directly from the HAT to the encoder | **Not yet** |
 | Keyboard, mouse, and drive on the USB-C connector | **Not yet** |
