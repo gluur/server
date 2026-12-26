@@ -145,8 +145,8 @@ fn stick(device: &Device, takes: &[Code]) -> io::Result<Kind> {
 pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
     let encoder = (!settings.software).then(find_encoder).flatten();
     let encoder = encoder.unwrap_or_else(|| {
-        gluur_core::log!("video: the processor encodes, so expect fewer pictures per second");
-        Box::new(Software::default())
+        gluur_core::log!("video: the processor encodes");
+        Box::new(Software::new())
     });
     if settings.device.as_deref() == Some(Path::new("pattern")) {
         return Ok(Box::new(Pattern::new(encoder, settings.rate)));

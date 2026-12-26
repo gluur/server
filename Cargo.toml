@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 tiny-screen = { path = "crates/tiny-screen" }
+screen-h264 = { path = "crates/screen-h264" }
 gluur-screen = { path = "crates/gluur-screen" }
 board-gpio = { path = "crates/board-gpio" }
 board-sg2002 = { path = "crates/board-sg2002" }

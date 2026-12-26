@@ -189,6 +189,40 @@ mod tests {
         assert!(near(c[0], 191) && near(c[1], 191) && c[2] < 60, "{c:?}");
     }
 
+    /// Our own encoder makes one part with each thread. All of them must be in the screenshot.
+    #[test]
+    fn a_picture_in_several_parts_is_whole() {
+        let (width, height) = (640, 480);
+        let mut e = screen_h264::Encoder::new(screen_h264::Config {
+            width,
+            height,
+            kbps: 20_000,
+            fps: 30,
+            threads: 3,
+        })
+        .unwrap();
+        // Darker at the top, brighter at the bottom.
+        let y: Vec<u8> = (0..width * height)
+            .map(|i| 40 + (i / width / 120 * 50) as u8)
+            .collect();
+        let c = vec![128; width * height / 4];
+        let planes =
+            rusty_h264_common::YuvPlanes::new(width, height, &y, &c, &c, width, width / 2).unwrap();
+        let video = e.encode(&planes).unwrap();
+        let parts = video.windows(4).filter(|w| w[..3] == [0, 0, 1]).count();
+        assert_eq!(parts, 2 + 3);
+        let (w, h, rgb) = crate::jpeg::tests::read(&jpeg(&video, None).unwrap());
+        assert_eq!((w, h), (width, height));
+        for quarter in 0..4 {
+            let is = rgb[3 * ((quarter * 120 + 60) * w + 320)];
+            let wanted = (24 + quarter * 50) * 255 / 219;
+            assert!(
+                usize::from(is).abs_diff(wanted) < 8,
+                "{quarter}: {is}, {wanted}"
+            );
+        }
+    }
+
     #[test]
     fn junk_is_no_picture() {
         for bad in [

@@ -13,7 +13,7 @@ libc = "0.2"
 rustix = { workspace = true, features = ["mm"] }
 # Without `asm`: that part is only for x86-64 and has unsafe code.
 rusty_h264-common = { version = "1", default-features = false, features = ["std"] }
-rusty_h264-encoder = { version = "1", default-features = false, features = ["std"] }
+screen-h264.workspace = true
 zune-core = "0.5"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon"] }
 

@@ -275,13 +275,19 @@ impl Tab {
     }
 
     async fn setup(&mut self) {
+        self.setup_with(1280).await;
+    }
+
+    async fn setup_with(&mut self, width: u32) {
         self.sees("Set up this device").await;
         self.write("#setup-password", PASSWORD).await;
         self.write("#setup-again", PASSWORD).await;
         self.click("#setup button").await;
         // Small screens do not show this text.
-        self.until("document.querySelector('#status').textContent.startsWith('1280')")
-            .await;
+        self.until(&format!(
+            "document.querySelector('#status').textContent.startsWith('{width}')"
+        ))
+        .await;
     }
 
     /// Nothing sticks out at the side.
@@ -454,6 +460,82 @@ async fn without_webrtc_the_picture_still_comes() {
     t.click("#stage").await;
     t.picture("live-direct").await;
     t.no_errors(&[]);
+}
+
+/// The board for a Raspberry Pi with its test picture, so our own encoder in 1920x1080, with several parts in each picture.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_browser_shows_the_pictures_of_the_software_encoder() {
+    const OPTIONS: [&str; 6] = [
+        "--board",
+        "raspberry-pi",
+        "--video-input",
+        "pattern",
+        "--software-encoder",
+        "on",
+    ];
+    for (name, element, args) in [
+        ("software-webrtc", "video", &[][..]),
+        (
+            "software-direct",
+            "canvas",
+            &["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"][..],
+        ),
+    ] {
+        let server = Server::with(&OPTIONS);
+        let mut t = Tab::open(&server, args).await;
+        t.setup_with(1920).await;
+        let size = if element == "video" {
+            "videoWidth"
+        } else {
+            "width"
+        };
+        t.until(&format!(
+            "document.querySelector('{element}').{size} === 1920"
+        ))
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Red, blue and black of the bars, in the first two parts, and the grey of the small letters in the last one. The white box may be
+        // over one of them, so several places count.
+        let look = format!(
+            "(() => {{ const c = new OffscreenCanvas(1920, 1080), g = c.getContext('2d');
+            g.drawImage(document.querySelector('{element}'), 0, 0);
+            const at = (x, y) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3);
+            const mean = (y) => {{ const d = g.getImageData(0, y, 1920, 20).data; let s = 0;
+                for (let i = 0; i < d.length; i += 4) s += d[i]; return s * 4 / d.length; }};
+            return [at(1320, 100), at(1320, 600), at(1560, 100), at(1560, 600), at(1800, 100), at(1800, 600), mean(800), mean(1050)]; }})()"
+        );
+        let mut good = [false; 5];
+        for _ in 0..12 {
+            let v = t.js(&look).await;
+            let near = |i: usize, want: [i64; 3]| {
+                (0..3).all(|c| v[i][c].as_i64().unwrap().abs_diff(want[c]) < 40)
+            };
+            good[0] |= near(0, [191, 0, 0]) && near(1, [191, 0, 0]);
+            good[1] |= near(2, [0, 0, 191]) && near(3, [0, 0, 191]);
+            good[2] |= near(4, [0, 0, 0]) && near(5, [0, 0, 0]);
+            for i in [6, 7] {
+                let grey = v[i].as_f64().unwrap();
+                good[i - 3] |= (120.0..230.0).contains(&grey);
+            }
+            if good == [true; 5] {
+                break;
+            }
+            println!("{name}: {v}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        t.picture(name).await;
+        assert_eq!(good, [true; 5], "{name}");
+        if element == "video" {
+            let q = "(() => { const q = document.querySelector('video').getVideoPlaybackQuality(); return [q.totalVideoFrames, q.droppedVideoFrames]; })()";
+            let before = t.js(q).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let after = t.js(q).await;
+            println!("5 s in the browser: {before} {after}");
+            assert!(after[0].as_u64() > before[0].as_u64().map(|n| n + 50));
+        }
+        t.no_errors(&[]);
+    }
 }
 
 #[tokio::test]

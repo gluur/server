@@ -634,6 +634,40 @@ mod tests {
         viewer.protected()
     }
 
+    /// Some encoders make several parts, one with each thread.
+    #[test]
+    fn a_picture_in_several_parts_stays_one_picture() {
+        let mut now = Instant::now();
+        let (mut viewer, mut browser) = connect(&mut now);
+        let part = |kind: u8, len: usize| {
+            let mut v = vec![0, 0, 0, 1, kind];
+            v.extend(std::iter::repeat_n(kind, len));
+            v
+        };
+        let complete: Vec<u8> = [
+            part(0x67, 12),
+            part(0x68, 4),
+            part(0x65, 4000),
+            part(0x65, 20),
+            part(0x65, 1300),
+        ]
+        .concat();
+        let mut sent: Vec<Arc<[u8]>> = vec![complete.into()];
+        for sizes in [[3000, 9, 9], [9, 9, 9], [9, 9, 3000]] {
+            sent.push(sizes.map(|n| part(0x61, n)).concat().into());
+        }
+        for (n, p) in sent.iter().enumerate() {
+            viewer.send(p, n == 0, n as u64 * 33_333, now);
+            for _ in 0..6 {
+                step(&mut viewer, &mut browser, &mut now);
+            }
+        }
+        assert_eq!(browser.got.len(), sent.len());
+        for (a, b) in browser.got.iter().zip(&sent) {
+            assert_eq!(a[..], b[..]);
+        }
+    }
+
     #[test]
     fn a_stuck_queue_is_dropped_and_a_complete_picture_is_requested() {
         let mut now = Instant::now();

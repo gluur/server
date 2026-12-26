@@ -45,7 +45,7 @@ The USB keyboard, mouse, and drive need no code for a board. They use the USB ga
 
 The server looks for an HDMI input first. To choose a device, use `--video-input /dev/video0`. To try the encoder and the page without any input, use `--video-input pattern`.
 
-To encode, it uses the chip if the kernel offers an H.264 encoder, as on the Raspberry Pi 4. Otherwise, the processor encodes, which gives fewer pictures per second. To always use the processor, add `--software-encoder on`.
+To encode, it uses the chip if the kernel offers an H.264 encoder, as on the Raspberry Pi 4. Otherwise, the processor encodes, with our own encoder for screens, `crates/screen-h264`. To always use the processor, add `--software-encoder on`.
 
 An HDMI HAT writes directly into the memory of the encoder if both drivers support it. If they do not, the server copies each picture and writes that to the log.
 
@@ -139,6 +139,7 @@ GPIO 2 and 3 belong to the display, so they cannot be used for the power and res
 | What | How |
 | --- | --- |
 | HDMI input and camera, with the software encoder | In a virtual machine, with `vivid`, the test driver of the kernel: `tools/test-v4l2.sh` |
+| The software encoder in a browser | Over WebRTC and without it, in Chromium on Linux: `tools/test-browser.sh`. A recording, with the hardware decoder of a Mac |
 | Encoder of the chip, with 1920 × 1080 and four smaller sizes | On a Raspberry Pi 4 |
 | The whole server with three WebRTC viewers on another computer | On a Raspberry Pi 4, with `--video-input pattern` |
 | The Debian package: install, start, upgrade, and remove | In a virtual machine with Debian for ARM: `tools/test-deb.sh` |
@@ -152,6 +153,8 @@ GPIO 2 and 3 belong to the display, so they cannot be used for the power and res
 | A real HDMI HAT or capture stick, and pictures that go directly from the HAT to the encoder | **Not yet** |
 | Keyboard, mouse, and drive on the USB-C connector | **Not yet** |
 
-On the Raspberry Pi 4 (kernel 6.18), the chip encodes up to 55 pictures per second one after the other, and a picture takes about 32 ms from start to end. At 30 pictures per second, the video role needs 7 % of one processor core. The software encoder makes only 5 pictures per second there.
+On the Raspberry Pi 4 (kernel 6.18), the chip encodes up to 55 pictures per second one after the other, and a picture takes about 32 ms from start to end. At 30 pictures per second, the video role needs 7 % of one processor core.
+
+The software encoder was measured alone on the Raspberry Pi 4, without capturing and sending: 47 to 120 pictures per second at 1920 × 1080, with three threads. The whole server with it was **not yet** tried on a Raspberry Pi. It needs an even width and height, from 16 to 4096. It makes a complete picture only when a viewer asks, and that one is large: up to 400 kB for the test picture. So a slow network recovers badly with it.
 
 To measure this on a device with an encoder, build the tests of `board-v4l2` for it, and run them with `--ignored --nocapture chip`.

@@ -1,0 +1,18 @@
+[package]
+name = "screen-h264"
+description = "H.264 encoder for computer screens: unchanged blocks cost nearly nothing, and scrolling is found"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Without `asm`: that part has unsafe code.
+rusty_h264-common = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+rusty_h264-decoder = { version = "1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

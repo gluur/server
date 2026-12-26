@@ -257,6 +257,8 @@ pub async fn watch_through(page: &mut Page, enough: usize, limit: Duration, way:
     let udp = UdpSocket::bind((probe.local_addr().unwrap().ip(), 0))
         .await
         .unwrap();
+    // As much as Chromium wants. With less the kernel throws away a part of a large picture when the server is on the same computer.
+    let _ = socket2::SockRef::from(&udp).set_recv_buffer_size(256 * 1024);
     let me = udp.local_addr().unwrap();
     let mut rtc = Rtc::builder()
         .set_crypto_provider(Arc::new(gluur_rtc::crypto::software_provider()))

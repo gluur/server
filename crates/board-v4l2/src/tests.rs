@@ -483,7 +483,7 @@ fn the_processor_makes_a_stream_that_can_be_decoded() {
         height: 180,
         ..SMALL
     };
-    let mut e = Software::default();
+    let mut e = Software::new();
     e.start(&f, RATE).unwrap();
     let mut d = Decoder::new();
     for i in 0..12u8 {
@@ -507,8 +507,59 @@ fn the_processor_makes_a_stream_that_can_be_decoded() {
     }
 }
 
+/// Every thread makes a part of its own. All parts of one picture must stay together.
+#[test]
+fn a_still_screen_stays_sharp_and_has_no_complete_pictures_in_between() {
+    let (w, h) = (640, 360);
+    let f = Format {
+        width: w,
+        height: h,
+        ..SMALL
+    };
+    let mut yuv = plain(w as usize, h as usize, 60);
+    for (i, v) in yuv.data[..(w * h) as usize].iter_mut().enumerate() {
+        *v = if i * 7919 % 13 < 5 { 220 } else { 40 };
+    }
+    let mut e = Software::new();
+    e.start(&f, RATE).unwrap();
+    let mut parts = 0;
+    let mut last = usize::MAX;
+    for i in 0..u64::from(4 * RATE.group).max(200) {
+        assert!(e.encode(Raw::Ours(&yuv), i).unwrap());
+        let p = e.take().unwrap().unwrap();
+        let starts = p.data.windows(4).filter(|w| w[..3] == [0, 0, 1]);
+        let kinds: Vec<u8> = starts.map(|w| w[3] & 31).collect();
+        assert_eq!(p.complete, i == 0);
+        if i == 0 {
+            parts = kinds.len() - 2;
+            assert!((1..=3).contains(&parts), "{kinds:?}");
+            assert_eq!(kinds[..2], [7, 8]);
+            assert!(kinds[2..].iter().all(|k| *k == 5), "{kinds:?}");
+        } else {
+            assert_eq!(kinds, vec![1; parts], "{i}");
+        }
+        last = p.data.len();
+    }
+    assert!(last < 100, "{last} bytes for a still screen");
+}
+
+#[test]
+fn the_processor_refuses_what_it_cannot_do() {
+    let mut e = Software::new();
+    let f = Format {
+        width: 8,
+        height: 8,
+        ..SMALL
+    };
+    assert!(e.start(&f, RATE).is_err());
+    assert!(e.encode(Raw::Ours(&plain(8, 8, 60)), 0).is_err());
+    e.start(&SMALL, RATE).unwrap();
+    assert!(e.encode(Raw::Ours(&plain(8, 8, 60)), 0).is_err());
+}
+
 /// Encodes the test pictures as fast as it can, and says how long each one takes from start to end.
-fn measure(e: &mut dyn Encoder, count: u64) {
+/// `groups`: a complete picture comes after each group, also when nobody asks.
+fn measure(e: &mut dyn Encoder, count: u64, groups: bool) {
     let f = pattern::format();
     let mut screen = pattern::Screen::new();
     e.start(&f, RATE).unwrap();
@@ -541,7 +592,7 @@ fn measure(e: &mut dyn Encoder, count: u64) {
             bytes += p.data.len();
             assert_eq!(
                 p.complete,
-                got % u64::from(RATE.group) == 0,
+                got == 0 || groups && got % u64::from(RATE.group) == 0,
                 "picture {got}"
             );
             // The first ones must show what went in.
@@ -580,7 +631,7 @@ fn measure(e: &mut dyn Encoder, count: u64) {
 #[test]
 #[ignore = "only a measurement"]
 fn software_speed() {
-    measure(&mut Software::default(), 60);
+    measure(&mut Software::new(), 60, false);
 }
 
 /// Needs a board with an encoder. It must not be in use.
@@ -589,7 +640,7 @@ fn software_speed() {
 fn chip_speed() {
     let mut e = crate::video::find_encoder().expect("an encoder");
     println!("it takes {:?}", e.takes());
-    measure(e.as_mut(), 300);
+    measure(e.as_mut(), 300, true);
     // Again and again, as when people come and go.
     for i in 0..20 {
         e.start(&pattern::format(), RATE).unwrap();
