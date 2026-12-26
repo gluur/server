@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 const LATE: Duration = Duration::from_millis(300);
 /// So much may wait on the way, in the time that the network needs for it. A complete picture may come on top.
 const WAITING: Duration = Duration::from_millis(400);
+/// A speed over less time than this says little.
+const MOMENT: Duration = Duration::from_millis(200);
 /// The network counts as empty.
 const EMPTY: Duration = Duration::from_millis(50);
 /// Without any report for this long, nothing arrives any more. Then a complete picture goes out this often, to try.
@@ -25,10 +27,10 @@ const CAREFUL: f64 = 0.85;
 /// After a good report, try this much more.
 const MORE: f64 = 1.1;
 /// The same near the speed at which packets got lost before.
-const NEAR: f64 = 1.02;
+const NEAR: f64 = 1.01;
 /// A small loss there: go back a little, but expect a little more next time, because some networks always lose something.
 const BACK: f64 = 0.9;
-const EXPECT: f64 = 1.05;
+const EXPECT: f64 = 1.02;
 /// The same while we look for the speed of a network that lost packets. What arrived says little then, because most of the time
 /// nothing was sent.
 const SEARCH: f64 = 1.5;
@@ -36,6 +38,12 @@ const SEARCH: f64 = 1.5;
 const GROUP: Duration = Duration::from_millis(5);
 /// Such a group has at least one packet.
 const PACKET: f64 = 1250.0;
+/// After a time in which the server did something else, what it missed goes out at once, but not more than for this long.
+const CATCH_UP: Duration = Duration::from_millis(20);
+/// The rest of it goes out this much faster than the limit. It is not much more than what the network takes, see `CAREFUL`.
+const FASTER: f64 = 1.25;
+/// Without a limit, nothing waits here for longer than this.
+const HERE: Duration = Duration::from_millis(250);
 /// After a loss packets are spread at this many times the bytes that all pictures need, and more and more slowly after others.
 const SPREAD: f64 = 4.0;
 const TIGHTER: f64 = 0.7;
@@ -53,6 +61,8 @@ struct Sent {
     at: Instant,
     /// All bytes that were sent up to and with this packet.
     total: f64,
+    /// We threw it away, so that it cannot arrive says nothing about the network.
+    thrown: bool,
 }
 
 struct Report {
@@ -84,6 +94,8 @@ pub struct Flow {
     spread: Option<f64>,
     /// Bytes that may be sent now, at that time. Below zero after a group that was larger.
     credit: (f64, Instant),
+    /// Bytes that should have gone out while the server had other work.
+    missed: f64,
     /// What the network took when it last lost many packets that were spread.
     ceiling: Option<f64>,
     /// The speed was only found by a loss and may be much too low.
@@ -113,6 +125,7 @@ impl Flow {
             offered: 0.0,
             spread: None,
             credit: (0.0, now),
+            missed: 0.0,
             ceiling: None,
             searching: false,
             last_offer: None,
@@ -149,38 +162,59 @@ impl Flow {
     /// A packet with video that will be sent.
     pub fn queue(&mut self, bytes: usize, now: Instant) {
         self.drain(now);
+        if self.queued <= 0.0
+            && let Some(pace) = self.pace()
+        {
+            // Nothing waited until now, so nothing was missed.
+            self.earn(pace, Self::group(pace), now);
+        }
         self.waiting.0 += bytes as f64;
         self.queued += bytes as f64;
     }
 
-    /// Packets that will not be sent after all.
-    pub fn forget(&mut self, bytes: usize) {
+    /// A packet that will not be sent after all. Its number is as in [`Flow::packet`].
+    pub fn forget(&mut self, number: Option<u16>, bytes: usize, now: Instant) {
+        if let Some(number) = number {
+            self.remember(number, true, now);
+        }
         self.waiting.0 = (self.waiting.0 - bytes as f64).max(0.0);
         self.queued = (self.queued - bytes as f64).max(0.0);
     }
 
     /// The bytes per second at which packets go out, if they are spread.
     fn pace(&self) -> Option<f64> {
-        self.spread.map(|s| self.rate.unwrap_or(s))
+        let spread = self.spread?;
+        Some(match self.rate {
+            Some(r) if self.missed > 0.0 => r * FASTER,
+            Some(r) => r,
+            None => spread.max(self.queued / HERE.as_secs_f64()),
+        })
     }
 
     fn group(pace: f64) -> f64 {
         (pace * GROUP.as_secs_f64()).max(PACKET)
     }
 
+    fn earn(&mut self, pace: f64, group: f64, now: Instant) {
+        let time = now.saturating_duration_since(self.credit.1).as_secs_f64();
+        let most = group + pace * CATCH_UP.as_secs_f64();
+        let credit = self.credit.0 + pace * time;
+        if self.missed > 0.0 {
+            self.missed -= pace * (1.0 - 1.0 / FASTER) * time;
+        }
+        self.missed = (self.missed + (credit - most).max(0.0)).clamp(0.0, self.queued);
+        self.credit = (credit.min(most), now.max(self.credit.1));
+    }
+
     /// Whether the next packets can go out. `None`: now, as many as there are; otherwise when, and how many bytes then.
     pub fn next_group(&mut self, now: Instant) -> Option<(Instant, usize)> {
         let pace = self.pace()?;
         let group = Self::group(pace);
-        let time = now.saturating_duration_since(self.credit.1).as_secs_f64();
-        self.credit = (
-            (self.credit.0 + pace * time).min(group),
-            now.max(self.credit.1),
-        );
+        self.earn(pace, group, now);
         // A little less is fine too; otherwise rounding could give a time that is never reached.
         let missing = group - 1.0 - self.credit.0;
         if missing <= 0.0 {
-            Some((now, group as usize))
+            Some((now, self.credit.0 as usize))
         } else {
             let wait = seconds(missing, pace).max(Duration::from_micros(100));
             Some((now + wait, group as usize))
@@ -198,9 +232,19 @@ impl Flow {
     /// A packet with video goes out. `number` is its sequence number, or `None` if it was sent before.
     pub fn packet(&mut self, number: Option<u16>, bytes: usize, now: Instant) {
         self.queued = (self.queued - bytes as f64).max(0.0);
-        self.credit.0 -= bytes as f64;
+        if self.spread.is_some() {
+            self.credit.0 -= bytes as f64;
+        } else {
+            // What goes out at once is no debt for later.
+            self.credit = (0.0, now);
+        }
         self.total += bytes as f64;
-        let Some(number) = number else { return };
+        if let Some(number) = number {
+            self.remember(number, false, now);
+        }
+    }
+
+    fn remember(&mut self, number: u16, thrown: bool, now: Instant) {
         if self.sent.len() == PACKETS {
             self.sent.pop_front();
         }
@@ -208,6 +252,7 @@ impl Flow {
             number,
             at: now,
             total: self.total,
+            thrown,
         });
     }
 
@@ -215,7 +260,9 @@ impl Flow {
         let time = now.saturating_duration_since(self.waiting.1).as_secs_f64();
         // Without a limit this is not used; `limit` sets it anew.
         let gone = self.rate.unwrap_or(0.0) * time;
-        self.waiting = ((self.waiting.0 - gone).max(0.0), now.max(self.waiting.1));
+        // What was not sent yet cannot be gone.
+        let waiting = (self.waiting.0 - gone).max(self.queued);
+        self.waiting = (waiting, now.max(self.waiting.1));
     }
 
     fn delay(&mut self, now: Instant) -> Duration {
@@ -224,10 +271,15 @@ impl Flow {
             .map_or(Duration::ZERO, |r| seconds(self.waiting.0, r))
     }
 
+    /// The first packet that was sent and not reported.
+    fn first_sent(&self) -> Option<&Sent> {
+        self.sent.iter().find(|p| !p.thrown)
+    }
+
     fn silent(&self, now: Instant) -> bool {
         let old = |t: Instant| now.saturating_duration_since(t) > SILENCE;
         self.report.as_ref().is_some_and(|r| old(r.at))
-            && self.sent.front().is_some_and(|p| old(p.at))
+            && self.first_sent().is_some_and(|p| old(p.at))
     }
 
     /// The network should have room for a complete picture.
@@ -262,6 +314,29 @@ impl Flow {
         ok
     }
 
+    /// The bytes per second that the network took at least, when all packets up to this one have arrived now.
+    ///
+    /// It had to take each packet and all after it since that one was sent. The highest speed that follows from this is the real one when
+    /// something waited all the time, and otherwise it is not too high. The time in which we sent nothing must not count: then the network
+    /// would look slower with each picture that we skip.
+    fn speed(&self, last: usize, now: Instant) -> f64 {
+        let end = self.sent[last].total;
+        // The packets of this report were not there yet when the last one was made.
+        let (known, mut before) = self
+            .report
+            .as_ref()
+            .map_or((None, 0.0), |r| (Some(r.at), r.total));
+        let way = self.best.unwrap_or_default();
+        let mut speed = 0.0_f64;
+        for p in self.sent.iter().take(last + 1) {
+            let since = known.map_or(p.at, |k| k.max(p.at));
+            let time = now.saturating_duration_since(since).saturating_sub(way);
+            speed = speed.max((end - before) / time.max(MOMENT).as_secs_f64());
+            before = p.total;
+        }
+        speed
+    }
+
     /// What the browser reported last: the packet with the highest number that arrived, and how many it misses since the beginning.
     /// The same report may come again.
     pub fn report(&mut self, number: u16, lost: u64, now: Instant) {
@@ -269,9 +344,10 @@ impl Flow {
             return;
         };
         let was_silent = self.silent(now);
-        let first = self.sent[0].at;
-        let packets = at as u64 + 1;
+        let thrown = self.sent.iter().take(at).filter(|p| p.thrown).count() as u64;
+        let packets = at as u64 + 1 - thrown;
         let total = self.sent[at].total;
+        let speed = self.speed(at, now);
         self.sent.drain(..=at);
 
         // The counter has 24 bits and may even go down when packets come twice.
@@ -280,14 +356,11 @@ impl Flow {
         let newly = if newly > 0x7f_ffff {
             0
         } else {
-            newly.min(packets)
+            newly.saturating_sub(thrown).min(packets)
         };
         let part = newly as f64 / packets as f64;
 
-        let bytes = total - self.report.as_ref().map_or(0.0, |r| r.total);
-        let since = self.report.as_ref().map_or(first, |r| r.at.max(first));
-        let time = now.saturating_duration_since(since).as_secs_f64().max(0.02);
-        let speed = bytes * (1.0 - part) / time;
+        let speed = speed * (1.0 - part);
         self.report = Some(Report {
             at: now,
             total,
@@ -302,13 +375,13 @@ impl Flow {
             self.complete = Duration::ZERO;
             return;
         }
-        let (late, unread) = self.sent.front().map_or_else(Default::default, |p| {
+        let (late, unread) = self.first_sent().map_or_else(Default::default, |p| {
             (now.saturating_duration_since(p.at), self.unread(p.at))
         });
         // It may be less late than this, but not more. A network that is really slow shows in the next report.
         let late = late.saturating_sub(unread);
         let best = self.best.map_or(late, |b| b.min(late));
-        if !self.sent.is_empty() && unread.is_zero() {
+        if self.first_sent().is_some() && unread.is_zero() {
             self.best = Some(best);
         }
         let waits = late > best + LATE + self.complete;

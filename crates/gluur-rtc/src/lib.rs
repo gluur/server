@@ -5,6 +5,8 @@
 
 pub mod crypto;
 mod flow;
+#[cfg(test)]
+mod poor;
 mod viewer;
 
 pub use viewer::{Error, Protected, Viewer};

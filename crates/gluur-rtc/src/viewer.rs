@@ -204,9 +204,11 @@ impl Viewer {
         let most = QUEUE + self.flow.patience();
         if self.queue.front().is_some_and(|p| now > p.queued + most) {
             self.dropped += self.queue.len() as u64;
-            let video = self.queue.iter().filter(|p| p.video.is_some());
-            self.flow.forget(video.map(|p| p.data.len()).sum());
-            self.queue.clear();
+            for p in self.queue.drain(..) {
+                if let Some(number) = p.video {
+                    self.flow.forget(number, p.data.len(), now);
+                }
+            }
             self.need_complete = true;
         }
         let takes = self.flow.takes(complete, data.len(), now);
@@ -252,7 +254,7 @@ impl Viewer {
             room = bytes;
         }
         while self.queue.front().is_some_and(|p| p.open.is_some()) {
-            self.protect();
+            self.protect(now);
         }
         let Some(first) = self.queue.front() else {
             return (Vec::new(), self.local);
@@ -287,7 +289,7 @@ impl Viewer {
     }
 
     /// Protects or removes at least the first packet, which must be open.
-    fn protect(&mut self) {
+    fn protect(&mut self, now: Instant) {
         let Some(first) = self.queue.front().and_then(|p| p.open.as_ref()) else {
             return;
         };
@@ -317,9 +319,11 @@ impl Viewer {
                 if done < count {
                     // Nobody knows what is in the others now. To protect them again could even undo the encryption, so they are lost.
                     // The browser asks for them, and then they are made again.
-                    let lost = self.queue.drain(done..count);
-                    let video = lost.filter(|p| p.video.is_some());
-                    self.flow.forget(video.map(|p| p.data.len()).sum());
+                    for p in self.queue.drain(done..count) {
+                        if let Some(number) = p.video {
+                            self.flow.forget(number, p.data.len(), now);
+                        }
+                    }
                     self.protection = Protection::Software;
                 }
                 return;
