@@ -13,7 +13,7 @@ use crate::{Report, enter, part, password};
 
 /// The names, with pictures per second at most and kbit/s.
 pub const SMOOTH: (&str, f64, f64) = ("smooth", 60.0, 6000.0);
-pub const SLOW: (&str, f64, f64) = ("slow", 10.0, 800.0);
+pub const SLOW: (&str, f64, f64) = ("slow", 10.0, 500.0);
 pub const SHARP: (&str, f64, f64) = ("sharp", 30.0, 3000.0);
 /// From each one to each other one. It begins with `sharp`.
 const ALL: [(&str, f64, f64); 6] = [SMOOTH, SLOW, SHARP, SLOW, SMOOTH, SHARP];
@@ -176,13 +176,15 @@ fn change(
     let count = p.at.iter().filter(|at| after.contains(*at)).count();
     let seconds = (step - CHANGE).as_secs_f64();
     let (rate, sent) = (count as f64 / seconds, bytes as f64 / 125.0 / seconds);
+    // In so short a time one complete picture is a large part of the slow choice.
+    let one = p.largest[0] as f64 / 125.0 / seconds;
     // Three at the highest rate may be more than the board can do. That is to be seen, not an error.
     let least = if viewers > 1 { 0.5 } else { 0.9 };
     r.check(
         longest < Duration::from_secs(1)
             && rate > fps * least - 0.5
             && rate < fps * 1.1 + 0.5
-            && sent < kbps * 1.5,
+            && sent - one < kbps * 1.5,
         &format!(
             "{who}: no picture for {} ms, then {rate:.1} pictures/s of {fps} and {sent:.0} kbit/s of {kbps}",
             longest.as_millis()

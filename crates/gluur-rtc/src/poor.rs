@@ -30,6 +30,24 @@ struct Network {
     busy: Duration,
 }
 
+/// What the encoder makes, in pictures and bytes.
+#[derive(Clone, Copy, Debug)]
+struct Stream {
+    fps: u32,
+    /// Pictures from one complete picture to the next. 0: only when somebody asks.
+    group: u32,
+    complete: usize,
+    /// The smallest and the largest other picture.
+    other: (usize, usize),
+}
+
+const NORMAL: Stream = Stream {
+    fps: 30,
+    group: 0,
+    complete: 60_000,
+    other: (8000, 12_000),
+};
+
 #[derive(Default, Debug)]
 struct Seen {
     pictures: usize,
@@ -64,6 +82,16 @@ impl Random {
 
 /// Watches for so many seconds. The first `skip` of them do not count.
 fn watch(net: impl Fn(u32) -> Network, seed: u64, skip: u32, seconds: u32) -> Seen {
+    watch_stream(net, NORMAL, seed, skip, seconds)
+}
+
+fn watch_stream(
+    net: impl Fn(u32) -> Network,
+    stream: Stream,
+    seed: u64,
+    skip: u32,
+    seconds: u32,
+) -> Seen {
     let (server, me): (SocketAddr, SocketAddr) =
         (SERVER.parse().unwrap(), BROWSER.parse().unwrap());
     let start = Instant::now();
@@ -89,6 +117,7 @@ fn watch(net: impl Fn(u32) -> Network, seed: u64, skip: u32, seconds: u32) -> Se
     let mut busy_until = now;
     let mut seen = Seen::default();
     let mut ms = 0u32;
+    let mut since = 0;
     let mut next = now;
     loop {
         now += MS;
@@ -117,15 +146,19 @@ fn watch(net: impl Fn(u32) -> Network, seed: u64, skip: u32, seconds: u32) -> Se
                 (next, last_seen) = (now, now);
             }
             if connected.is_some() && now >= next {
-                next += Duration::from_micros(33_333);
-                wanted |= viewer.take_request();
+                next += Duration::from_secs(1) / stream.fps;
+                since += 1;
+                wanted |= viewer.take_request() || since == stream.group;
+                if wanted {
+                    since = 0;
+                }
                 let mut data = vec![0, 0, 0, 1, if wanted { 0x65 } else { 0x41 }];
-                // Between 8 and 12 kB, and 60 kB for a complete one.
                 data.resize(
                     if wanted {
-                        60_000
+                        stream.complete
                     } else {
-                        8000 + random.below(4000) as usize
+                        let (least, most) = stream.other;
+                        least + random.below((most - least) as u32) as usize
                     },
                     7,
                 );
@@ -264,6 +297,63 @@ fn a_poor_network_shows_something_all_the_time() {
                 for seed in 1..=2 {
                     watch(|_| n, seed, 0, 30).check(&format!("{n:?} #{seed}"), pictures, longest);
                 }
+            });
+        }
+    });
+}
+
+/// The slow choice of the quality on a screen full of text that moves, as measured on a real one.
+#[test]
+fn the_slow_choice_gets_through_slow_networks() {
+    let stream = Stream {
+        fps: 10,
+        group: 120,
+        complete: 172_000,
+        other: (3900, 5800),
+    };
+    // Rate and room in kB, and losses.
+    let networks = [(120, 100, 0), (75, 100, 0), (75, 20, 20), (60, 100, 0)];
+    std::thread::scope(|s| {
+        for (rate, room, loss) in networks {
+            s.spawn(move || {
+                let n = Network {
+                    rate: f64::from(rate) * 1e3,
+                    room: f64::from(room) * 1e3,
+                    loss,
+                    way: MS * 13,
+                    busy: Duration::ZERO,
+                };
+                for seed in 1..=2 {
+                    let s = watch_stream(|_| n, stream, seed, 0, 60);
+                    s.check(&format!("slow choice, {n:?} #{seed}"), 370, 6000);
+                }
+            });
+        }
+    });
+}
+
+/// After a time without packets the server took old lost ones for a sign that the network was dead. It forgot the speed, sent a complete
+/// picture much too fast and lost it, again and again: then there was no picture for a minute.
+#[test]
+fn a_quiet_time_is_not_taken_for_a_dead_network() {
+    let stream = Stream {
+        fps: 10,
+        group: 120,
+        complete: 172_000,
+        other: (7000, 10_000),
+    };
+    let n = Network {
+        rate: 75e3,
+        room: 1e5,
+        loss: 0,
+        way: MS * 5,
+        busy: Duration::ZERO,
+    };
+    std::thread::scope(|s| {
+        for seed in [100, 103, 200] {
+            s.spawn(move || {
+                let s = watch_stream(|_| n, stream, seed, 5, 60);
+                s.check(&format!("quiet #{seed}"), 25, 15_000);
             });
         }
     });

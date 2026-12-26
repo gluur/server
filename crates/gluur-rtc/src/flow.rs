@@ -278,8 +278,11 @@ impl Flow {
 
     fn silent(&self, now: Instant) -> bool {
         let old = |t: Instant| now.saturating_duration_since(t) > SILENCE;
-        self.report.as_ref().is_some_and(|r| old(r.at))
-            && self.first_sent().is_some_and(|p| old(p.at))
+        // What was sent before the report and is not in it got lost.
+        self.report.as_ref().is_some_and(|r| {
+            let mut after = self.sent.iter().filter(|p| !p.thrown && p.at > r.at);
+            old(r.at) && after.next().is_some_and(|p| old(p.at))
+        })
     }
 
     /// The network should have room for a complete picture.

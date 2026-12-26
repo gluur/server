@@ -279,7 +279,7 @@ in one of 8 runs before, so this fits the explanation but does not strictly prov
 |---|---|---|---|
 | Sharp (normal) | 30 | 3000 | 30 x 2 pictures |
 | Smooth | 60 | 6000 | 60 x 2 |
-| Slow network | 10 | 800 | 10 x 2 |
+| Slow network | 10 | 500 (800 and 10 x 2 until 2026-12-26, see `slow-networks.md`) | 10 x 12 |
 
 - It is the same for all viewers, because each picture is encoded once. Only the page with control can change it. The web role stores it in `web/quality`.
 - The web role sends the name of the choice, not numbers, so it cannot ask the hardware for anything else. The video role takes down the encoder and the next picture starts a

@@ -32,7 +32,12 @@ pub async fn run(address: SocketAddr, code: &str, name: &str, time: Duration) ->
         tokio::time::sleep(CHANGE).await;
         let mut page = c.page().await;
         let way = Way {
-            keep: time / 3..time * 2 / 3,
+            // With the slow choice complete pictures are rare, and the sample begins with one.
+            keep: if choice == SLOW.0 {
+                Duration::ZERO..time * 2 / 3
+            } else {
+                time / 3..time * 2 / 3
+            },
             ..Way::default()
         };
         let p = watch_through(&mut page, usize::MAX, time, way).await;

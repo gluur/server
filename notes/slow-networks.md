@@ -34,11 +34,37 @@ menu, or later an automatic choice. Not tested: real Wi-Fi, and how a browser hi
 
 The check of 2026-12-26: all tests pass. With five virtual machines at once one of them stood still for 0.6 s; the server had skipped and thrown away nothing, and alone the same test passed twice.
 
+## The slow choice
+
+Card test 12 on the Cube, with text that scrolls: 886 kbit/s on average in place of 800, and 2354 in the worst second. A complete picture has 172 kB there. Every 2 s these need 690 kbit/s, and 2.6 kB were
+left for each other picture. Simulated with these sizes, 24 runs of 60 s each; pictures of 600, the middle and the worst run:
+
+| Network | 800 kbit/s, every 2 s | 800, every 12 s | 500, every 12 s (now) |
+| --- | --- | --- | --- |
+| 120 kB/s, room 100 kB | 421, 364 | 555, 512 | 549, 533 |
+| 100 kB/s, room 100 kB | 443, 373 | 493, 478 | 524, 521 |
+| 75 kB/s, room 100 kB | 283, 215 | 146, 85 | 525, 495 |
+| 75 kB/s, room 20 kB, 2 % lost | 307, 227 | 136, 105 | 545, 508 |
+| 75 kB/s, room 100 kB, 2 % lost | 301, 173 | 141, 65 | 483, 102 |
+| 60 kB/s, room 100 kB | 238, 208 | 90, 31 | 443, 420 |
+| 50 kB/s, room 100 kB, 1 % lost | 231, 165 | 41, 11 | 208, 108 |
+
+Only to send complete pictures less often makes really slow lines worse: the encoder gives the bits to the other pictures. With 500 kbit/s these still get 4.9 kB each, so nearly twice as much as before. A line with
+50 kB/s (400 kbit/s) is too slow for this choice too. The assumption is that the encoder uses all it may; not measured yet on a card. 120 pictures is the longest distance that has run on both
+boards (the smooth choice), so it is no new value for the driver.
+
+A complete picture still comes for each new viewer, after a loss that could not be repaired, and after a change of the choice. So the worst second stays: 172 kB are 1.4 Mbit.
+
+A sixth cause of standstills came up here: after a quiet time, packets that were lost before it looked like a dead network. The server forgot the speed, sent a complete picture much too fast and lost it, again and
+again. In the simulation there were 0 to 3 pictures in a minute; now 115 to 181. Only packets sent after the last report count now.
+
 ## Known weakness: losses, little room and many complete pictures
 
 Found with `gluur-peep ... poor`, while every fourth picture was a complete one of 48 kB. The network took a third more than needed, lost 2 % and had room for 20 kB. In a simulation with 48
 seeds, 120 to 546 of 600 pictures came (83 to 389 with more interruptions). A normal stream, with a complete picture each 2 s, had at least 591 in the same network, and with room
 for 100 kB the hard stream had at least 589 even with 5 % lost.
+
+Card test 12 on the PCIe card confirms it: 169 of 600 pictures, 0.4 s the longest gap. The simulated server had 565 to 570, so it is too kind here.
 
 Tried: after a loss, not to go below 0.7 or 0.8 of the speed before. It helped a little in some networks and cost pictures in others (at exactly the needed speed: 244 in place of 285 for the worst tenth), and
 one form failed an older test. So nothing was changed. `poor` keeps this case as a step of its own, with a low limit.

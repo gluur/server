@@ -45,12 +45,17 @@ impl Quality {
     }
 
     pub fn rate(self) -> Rate {
-        let (fps, kbps) = match self {
-            Quality::Slow => (10, 800),
-            Quality::Sharp => (30, 3000),
-            Quality::Smooth => (60, 6000),
-        };
-        Rate::new(fps, kbps)
+        match self {
+            // A complete picture may have 170 kB. Every two seconds these would need most of the bits, so they come every twelve; who
+            // needs one asks for it. The bits must not all go to the other pictures then: see notes/slow-networks.md.
+            Quality::Slow => Rate {
+                fps: 10,
+                kbps: 500,
+                group: 120,
+            },
+            Quality::Sharp => Rate::new(30, 3000),
+            Quality::Smooth => Rate::new(60, 6000),
+        }
     }
 }
 
