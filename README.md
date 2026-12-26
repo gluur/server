@@ -71,7 +71,7 @@ No HDMI HAT or capture stick has been tested with the Raspberry Pi yet. See [Add
 > [!CAUTION]
 > Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
 
-There is no ready-made image or installation guide yet. To list all commands and options, run `cargo run -p gluur -- --help`.
+For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. For the NanoKVM boards, there is no ready-made image or installation guide yet. To list all commands and options, run `cargo run -p gluur -- --help`.
 
 ## Connecting an AI agent
 

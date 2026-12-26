@@ -55,7 +55,8 @@ This is not supported:
 | HDMI input and camera, with the software encoder | In a virtual machine, with `vivid`, the test driver of the kernel: `tools/test-v4l2.sh` |
 | Encoder of the chip, with 1920 × 1080 and four smaller sizes | On a Raspberry Pi 4 |
 | The whole server with three WebRTC viewers on another computer | On a Raspberry Pi 4, with `--video-input pattern` |
-| Role separation with separate users | In a virtual machine only |
+| The Debian package: install, start, upgrade, and remove | In a virtual machine with Debian for ARM: `tools/test-deb.sh` |
+| Role separation with separate users | In virtual machines only |
 | A real HDMI HAT or capture stick, and pictures that go directly from the HAT to the encoder | **Not yet** |
 | Keyboard, mouse, and drive on the USB-C connector | **Not yet** |
 

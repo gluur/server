@@ -32,7 +32,7 @@ for n in 1 2 3 4 5; do for f in /m/*.ko; do
 done; done
 cd /t
 echo "== devices"; ls /dev/video*; cat /sys/class/video4linux/*/name; [ -e /dev/video1 ] || cat /tmp.txt
-rate="--fps ${FPS:-4} --complete-every 5"
+rate="--fps ${FPS:-2} --complete-every 5"
 echo "== the HDMI input is found"
 ./gluur test-video 20 --board raspberry-pi --state /t/hdmi $rate 2>&1
 echo "== a camera only when somebody names it"

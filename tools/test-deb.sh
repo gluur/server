@@ -44,6 +44,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 cd /new
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi; }
 wait_for() { n=0; until journalctl -u gluur --since "$2" -o cat | grep -q "$1" || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; [ $n -lt 60 ] && echo "ok    the log says: $1" || { echo "FAIL  the log does not say: $1"; journalctl -u gluur -o cat | tail -30; }; }
+# There is no `ps` here. Prints the user and the arguments of each of our processes.
+ours() { for p in /proc/[0-9]*; do a=$(tr '\0' ' ' <$p/cmdline 2>/dev/null); case $a in /usr/bin/gluur\ *|/proc/self/exe\ *|*/gluur\ role\ *) echo "$(awk '/^Uid/ { print $2 }' $p/status) $a";; esac; done; }
 listens() { ss -Hltn | grep -c ':8443'; }
 echo "== somebody else has one of the numbers"
 echo 'other:x:8103:8103::/:/bin/false' >>/etc/passwd
@@ -59,28 +61,28 @@ systemd-analyze verify gluur.service 2>&1 | grep gluur; echo "ok    systemd read
 echo "== the password before the first start, as in README.Debian"
 install -d -m 700 /root/gluur /root/gluur-system
 cp /usr/share/doc/gluur/gluur.toml.example /root/gluur/gluur.toml
-sed -i 's/^#\[admin\]/[admin]/; s/^#name = "admin"/name = "admin"/; s/^#password = .*/password = "only for this test"/' /root/gluur/gluur.toml
+sed -i 's/^#\[admin\]/[admin]/; /^#\[admin\]\|^\[admin\]/,/^#password = /{s/^#name = /name = /; s/^#password = .*/password = "only for this test"/}' /root/gluur/gluur.toml
 gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system; is "it is taken" $? 0
 is "the file with the password is gone" "$(ls /root/gluur/gluur.toml 2>/dev/null)" ""
 sed -i 's/\[::\]:8443"/[::]:8443 --video-input pattern --fps 1"/' /etc/default/gluur
 t=$(date '+%F %T'); systemctl enable --now gluur; wait_for 'web: listening' "$t"
 is "nobody can become the administrator any more" "$(journalctl -u gluur -o cat | grep -c 'no user yet')" 0
 sleep 5; is "it runs" "$(systemctl is-active gluur)$(listens)" active1
-is "each process has its own user" "$(ps -eo uid,args | awk '/role [w]eb|role [v]ideo|role [i]nput|role [d]rive/ { print $1 }' | sort | tr '\n' ' ')" "8101 8102 8103 8104 "
+is "each process has its own user" "$(ours | awk '/ role / { print $1 }' | sort | tr '\n' ' ')" "8101 8102 8103 8104 "
 is "it never started again" "$(systemctl show gluur -p NRestarts --value)" 0
 journalctl -u gluur -o cat | tail -12
 echo "== upgrade"
 before=$(systemctl show gluur -p MainPID --value); t=$(date '+%F %T')
 dpkg -i --force-confold later.deb 2>&1 | tail -3; wait_for 'web: listening' "$t"
 is "the new version runs" "$([ "$(systemctl show gluur -p MainPID --value)" != "$before" ] && systemctl is-active gluur)" active
-is "the settings stay" "$(grep -c pattern /etc/default/gluur) $(ls /var/lib/gluur/web/users.toml /var/lib/gluur/web/auth.toml 2>/dev/null | wc -l | tr -d ' ')" "1 1"
+is "the settings stay" "$(grep -c "pattern --fps 1" /etc/default/gluur) $(ls /var/lib/gluur/web/users.toml /var/lib/gluur/web/auth.toml 2>/dev/null | wc -l | tr -d ' ')" "1 1"
 echo "== the whole way for somebody who sets it up in the browser"
-systemctl stop gluur; is "it stops in order" "$(systemctl show gluur -p Result --value)$(ps -e | grep -c '[g]luur')" success0
+systemctl stop gluur; is "it stops in order" "$(systemctl show gluur -p Result --value)$(ours | wc -l)" success0
 rm -rf /var/lib/gluur; t=$(date '+%F %T'); systemctl start gluur; wait_for 'no user yet' "$t"
 timeout 100 ./gluur-peep 127.0.0.1:8443 1 6 2>&1 | grep 'viewer 1\|the test\|^FAIL' | head -12 | sed 's/^FAIL /info /'
 is "a viewer got a picture" "$(journalctl -u gluur -o cat | grep -c 'a viewer ended; .* in software: [1-9]' | sed 's/[1-9].*/some/')" some
 echo "== remove"
-dpkg -r gluur 2>&1 | tail -2; is "nothing runs" "$(systemctl is-active gluur; ps -e | grep -c '[g]luur')" "inactive
+dpkg -r gluur 2>&1 | tail -2; is "nothing runs" "$(systemctl is-active gluur; ours | wc -l)" "inactive
 0"
 is "the settings stay" "$(ls -d /var/lib/gluur /etc/default/gluur | wc -l | tr -d ' ')" 2
 dpkg -P gluur 2>&1 | tail -2; is "after a purge nothing is left" "$(ls -d /var/lib/gluur /etc/default/gluur /usr/bin/gluur /etc/systemd/system/*/gluur.service 2>/dev/null)" ""

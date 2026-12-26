@@ -38,22 +38,15 @@ for i in sorted(found, key=lambda i: (packages[i]["name"], packages[i]["version"
         with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as t:
             texts.setdefault(t.read().strip(), []).append(title)
 
-# The standard library of Rust, and the C library that comes with it for musl.
+# The C library that comes with Rust for musl.
 root = run("rustc", "--print", "sysroot").strip()
-version = run("rustc", "-V").strip()
-doc = os.path.join(root, "share/doc/rust")
-rust = [f for f in ("COPYRIGHT", "LICENSE-MIT", "LICENSE-APACHE") if os.path.exists(os.path.join(doc, f))]
-if "LICENSE-MIT" not in rust:
-    sys.exit(f"no licence of Rust in {doc}: {os.listdir(doc) if os.path.isdir(doc) else 'missing'}")
-for f in rust:
-    with open(os.path.join(doc, f), encoding="utf-8") as t:
-        texts.setdefault(t.read().strip(), []).append(f"The standard library of {version}")
-MIT = next(t for t in texts if t.startswith("Permission is hereby granted") or "Permission is hereby granted" in t)
-MIT = MIT[MIT.index("Permission is hereby granted"):]
-texts.setdefault("Copyright (c) 2005-2020 Rich Felker, et al.\n\n" + MIT, []).append("musl, the C library (MIT)")
+with open(os.path.join(root, "share/doc/rust/licenses/MIT.txt"), encoding="utf-8") as t:
+    text = t.read()
+text = text[text.index("Permission is hereby granted"):].strip()
+texts.setdefault("Copyright (c) 2005-2020 Rich Felker, et al.\n\n" + text, []).append("musl, the C library (MIT)")
 
 line = "-" * 100
-print("Gluur\n\nThis program contains the following parts. The licence of each one is below.\n")
+print("Gluur\n\nThis program contains the following parts. The licence of each one is below. Those of the standard library\nof Rust are in COPYRIGHT-library.html.gz.\n")
 for text, titles in sorted(texts.items(), key=lambda x: (not any(t.startswith("gluur ") for t in x[1]), x[1][0].lower())):
     print(f"{line}\n" + "\n".join(dict.fromkeys(titles)) + f"\n{line}\n\n{text}\n")
 if bare:

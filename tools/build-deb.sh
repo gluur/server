@@ -7,10 +7,11 @@ umask 022
 cd "$(dirname "$0")/.."
 . tools/env.sh
 P=packaging/debian
-given=$(git describe --tags --dirty --match 'v[0-9]*')
-# 0.1.0~dev.5 comes before 0.1.0, and commits after a tag come after it.
-version=$(echo "${given#v}" | sed 's/-dev\./~dev./; s/-\([0-9]*\)-g/+\1.g/; s/-dirty$/+dirty/')
-grep -aqF "${given#v}" out/aarch64/gluur || { echo "out/aarch64/gluur is not version $given; run tools/build.sh first" >&2; exit 1; }
+# As the program says it, see `GLUUR_VERSION`.
+is=$(git describe --tags --dirty --match 'v[0-9]*' | sed 's/^v//; s/-\([0-9]*\)-g/+\1.g/; s/-dirty$/.dirty/')
+grep -aqF "$is" out/aarch64/gluur || { echo "out/aarch64/gluur is not version $is; run tools/build.sh first" >&2; exit 1; }
+# For Debian 0.1.0~dev.5 comes before 0.1.0.
+version=${is/-dev./~dev.}
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
 W=$(mktemp -d)
@@ -24,6 +25,7 @@ install -D -m 644 $P/gluur.sysusers "$D/usr/lib/sysusers.d/gluur.conf"
 install -D -m 644 $P/gluur.default "$D/etc/default/gluur"
 install -m 644 $P/README.Debian gluur.toml.example "$doc/"
 python3 tools/licences.py aarch64-unknown-linux-musl >"$doc/copyright"
+gzip -9n <"$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" >"$doc/COPYRIGHT-library.html.gz"
 who=$(git log -1 --format='%an <%ae>')
 printf 'gluur (%s) unstable; urgency=medium\n\n  * See the tags in the source code.\n\n -- %s  %s\n' "$version" "$who" \
     "$(LC_ALL=C date -u -R -d "@$SOURCE_DATE_EPOCH")" | gzip -9n >"$doc/changelog.gz"
