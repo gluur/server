@@ -1,7 +1,8 @@
 #!/bin/bash
-# Tests the buttons on the pins of a Raspberry Pi in a small virtual machine on the build machine:
+# Tests the buttons on the pins of a Raspberry Pi, and those of the ATX board of a JetKVM, each in a small virtual machine on the build machine:
 #   tools/test-gpio.sh       after tools/build.sh
 # Real there: our program, its users and filters, and the GPIO interface of the kernel. Simulated by the kernel (gpio-sim): the chip.
+# The ATX board is simulated by gluur-peep, at the end of a pseudo terminal.
 # The kernel comes from tools/kernel.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,6 +48,28 @@ says() { if grep -q "$1" server.txt; then echo "ok    it says: $1"; else echo "F
 peep() { ./gluur-peep 127.0.0.1:8443 hands /lines $1; }
 taken() { ./gluur-peep 127.0.0.1:8443 api GET /api/state >/dev/null && echo "ok    the server runs all the same" || echo "FAIL  no server"; }
 
+if grep -q part=jetkvm /proc/cmdline; then
+echo "== JetKVM with the ATX board"
+mkdir -p /dev/pts /atx; mount -t devpts devpts /dev/pts 2>/dev/null
+./gluur-peep atx /atx >atx.txt 2>&1 & atx=$!
+n=0; until [ -e /atx/line ] || [ $n = 50 ]; do sleep 0.1; n=$((n + 1)); done; cat atx.txt
+jet() { rm -rf state; ./gluur run --board jetkvm --video off --state /t/state --listen 127.0.0.1:8443 --serial-line /atx/line "$@" >server.txt 2>&1 & echo $! >server.pid
+    n=0; until grep -q 'web: listening' server.txt || [ $n = 100 ]; do sleep 0.2; n=$((n + 1)); done; sleep 1.5; }
+both() { echo "$(cat /atx/gpio503/value | head -c 1) $(cat /atx/gpio505/value | head -c 1)"; }
+press() { ./gluur-peep 127.0.0.1:8443 hands /atx $1; }
+printf 'BTN_PWR_ON\n' >/atx/line; sleep 0.2; is "the power button is down before" "$(both)" "1 0"
+jet; says 'nobody said that the ATX board is connected'; taken; is "nothing was sent" "$(both)" "1 0"; stop
+jet --atx-board on; is "both buttons are up" "$(both)" "0 0"
+is "the input role has its user and filter" "$(for p in $(ours 'input '); do awk '/^Uid/ { print $2 } /^Seccomp:/ { print $2 }' /proc/$p/status; done | tr '\n' ' ')" "8103 2 "
+press state:on:power,reset; stop; jet --atx-board on; press light; stop
+jet --atx-board on; press buttons; is "both buttons are up" "$(both)" "0 0"; stop
+jet --atx-board on; press hold >/dev/null; is "the button is down" "$(both)" "1 0"; kill $(cat server.pid); sleep 1; is "the server ends, and it is up" "$(both)" "0 0"; stop
+jet --atx-board on; press hold >/dev/null; kill -9 $(ours); sleep 1; is "all are killed at once: it stays down, as the notes say" "$(both)" "1 0"
+jet --atx-board on; is "the next start lets go" "$(both)" "0 0"
+touch /atx/gone; sleep 5; press state:unknown:power,reset; stop; rm /atx/gone; sleep 2
+touch /atx/gone; jet --atx-board on; says 'no power buttons: .*no ATX board answers'; taken; stop; kill $atx
+echo "== end"; poweroff -f; sleep 60
+fi
 echo "== start"
 rest up
 is "both levels are high before" "$(levels)" "1 1 "
@@ -127,6 +150,13 @@ chmod 755 "$W/disk/init"
 (cd "$W/disk" && find . | cpio -o -H newc --quiet | gzip -1) >"$W/disk.gz"
 export LD_LIBRARY_PATH=$M/usr/lib/x86_64-linux-gnu
 fast=(); [ -w /dev/kvm ] && fast=(-enable-kvm -cpu host)
-timeout "${LIMIT:-400}" "$M/usr/bin/qemu-system-x86_64" -L "$M/usr/share/qemu" -L "$M/usr/share/seabios" "${fast[@]}" -m 512 -smp 1 -nographic -no-reboot -nic none \
-    -kernel "$D/root/vmlinuz" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | tee out/gpio.txt
-grep -q '^== end' out/gpio.txt && ! grep -q '^FAIL' out/gpio.txt
+machine() { timeout "${LIMIT:-400}" "$M/usr/bin/qemu-system-x86_64" -L "$M/usr/share/qemu" -L "$M/usr/share/seabios" "${fast[@]}" -m 512 -smp 1 -nographic -no-reboot -nic none \
+    -kernel "$D/root/vmlinuz" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1 part=$1" </dev/null | tr -d '\r' >"out/gpio-$1.txt"; }
+# Side by side. PARTS=jetkvm runs only that one.
+for p in ${PARTS:-pins jetkvm}; do machine $p & done; wait
+bad=0
+for p in ${PARTS:-pins jetkvm}; do
+    cat "out/gpio-$p.txt"
+    grep -q '^== end' "out/gpio-$p.txt" && ! grep -q '^FAIL' "out/gpio-$p.txt" || bad=1
+done
+exit $bad

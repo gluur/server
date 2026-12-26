@@ -261,7 +261,7 @@ fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
         });
     }
     let board = options.hardware();
-    let buttons: Option<Box<dyn PowerButtons>> = if board.has_free_pins() {
+    let buttons: Option<Box<dyn PowerButtons>> = if board.shares_buttons() {
         // The starting process has said why there are none.
         lines.and_then(|l| board.shared_buttons(l, options))
     } else {

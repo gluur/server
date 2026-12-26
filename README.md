@@ -116,7 +116,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Video in other screen sizes | Yes, 17 more sizes on the Cube | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
-| Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins |
+| Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins, and with a simulated ATX board of the JetKVM |
 | Network settings and Wi-Fi | No | Yes |
 | Updates and the way back | No | Yes, with test keys |
 | Screen on the device and its button | No | Yes, with a simulated display on a simulated bus |
@@ -141,7 +141,7 @@ These limits are known:
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |
 | `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
-| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, and the simulated board |
+| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, and the simulated board |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |

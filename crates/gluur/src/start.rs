@@ -211,7 +211,7 @@ impl Watch {
             Ok(b) => Some(b),
             Err(e) => {
                 // Otherwise the input role opens them too, and says why there are none.
-                if options.hardware().has_free_pins() {
+                if options.hardware().shares_buttons() {
                     gluur_core::log!("start: no power buttons: {e}");
                 }
                 None

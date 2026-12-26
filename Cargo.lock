@@ -234,6 +234,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-jetkvm"
+version = "0.1.0-dev"
+dependencies = [
+ "gluur-core",
+ "rustix",
+]
+
+[[package]]
 name = "board-sg2002"
 version = "0.1.0-dev"
 dependencies = [
@@ -820,6 +828,7 @@ version = "0.1.0-dev"
 dependencies = [
  "base64 0.22.1",
  "board-gpio",
+ "board-jetkvm",
  "board-sg2002",
  "board-sim",
  "board-v4l2",

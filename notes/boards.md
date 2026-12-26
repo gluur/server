@@ -15,7 +15,8 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `pins` | The pins of the buttons, if they are always the same | The owner chooses them, or the board opens them itself |
 | `start` | Lines of the board that must keep one level while the server runs | Nothing is touched |
 | `usb_help` | What to do so that the USB port can be a device | The log says only that there is none |
-| `has_free_pins`, `shared_buttons` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
+| `has_free_pins` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
+| `shares_buttons`, `shared_buttons` | Only the starting process can open the buttons, and gives a copy to the input role | The input role opens them itself |
 | `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
 | `device_button` | The button of that display | The display wakes only for changes |
 | `crypto` | A chip that protects video packets | The processor does it |
@@ -158,3 +159,32 @@ On the Raspberry Pi 4 (kernel 6.18), the chip encodes up to 55 pictures per seco
 The software encoder was measured alone on the Raspberry Pi 4, without capturing and sending: 47 to 120 pictures per second at 1920 × 1080, with three threads. The whole server with it was **not yet** tried on a Raspberry Pi. It needs an even width and height, from 16 to 4096. It makes a complete picture only when a viewer asks, and that one is large: up to 400 kB for the test picture. So a slow network recovers badly with it.
 
 To measure this on a device with an encoder, build the tests of `board-v4l2` for it, and run them with `--ignored --nocapture chip`.
+
+## JetKVM
+
+> [!NOTE]
+> Nobody has run this on a real JetKVM yet. It needs a Linux system with open drivers for the video, which is a project of its own, and a build of the server for ARM with 32 bits, which `tools/build.sh` does not make yet.
+
+`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The display of the device is not supported yet.
+
+### Power and reset buttons
+
+They need the ATX extension board of the JetKVM. Add `--atx-board on` when it is connected.
+
+> [!WARNING]
+> Use this option only with the ATX board. The server sends commands to that connector, and another device there, such as the serial console of a computer, would receive them.
+
+The server shows the buttons only if the board answers when the server starts. After you connect it later, restart the server.
+
+The ATX board has no time limit of its own: a button that is down stays down until a program lets go of it.
+
+| What happens during a press | The button |
+| --- | --- |
+| The press is over, or the server ends or restarts | Comes up |
+| The process that presses is killed or hangs | The starting process lets go: at once, or after 7.5 s |
+| The starting process is killed | The process that presses lets go |
+| All processes are killed at the same moment, or the system stops | **Stays down** until the server starts again, or the board loses power. The computer can turn off |
+
+The DC extension board, which switches the supply of a small computer, has code in `crates/board-jetkvm`, but the server does not use it yet.
+
+What is known about both boards is in [the fact sheet](extension-boards.md). `tools/test-gpio.sh` tests the buttons with the whole server in a virtual machine, with a simulated ATX board.

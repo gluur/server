@@ -58,10 +58,15 @@ pub trait Board: Sync {
         &[]
     }
 
-    /// The owner says where the buttons are connected. Then only one process can open them: the starting process does, and gives a copy
-    /// to the input role, for [`Self::shared_buttons`].
+    /// The owner says to which pins the buttons are connected.
     fn has_free_pins(&self) -> bool {
         false
+    }
+
+    /// Only one process can open the buttons: the starting process does, and gives a copy to the input role, for
+    /// [`Self::shared_buttons`].
+    fn shares_buttons(&self) -> bool {
+        self.has_free_pins() || self.pins().is_some()
     }
 
     /// The buttons and the light are always at these pins, so the owner does not say where.
@@ -128,6 +133,7 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "sim" => Some(&Sim),
         "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002),
         "raspberry-pi" => Some(&RaspberryPi),
+        "jetkvm" => Some(&JetKvm),
         "pikvm-v3" => Some(&PIKVM_V3),
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
         "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
@@ -390,6 +396,47 @@ impl Board for RaspberryPi {
     }
 }
 
+// ---- The JetKVM, with an open kernel ----
+
+struct JetKvm;
+
+impl Board for JetKvm {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        RaspberryPi.video(options)
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        RaspberryPi.video_requests()
+    }
+
+    fn shares_buttons(&self) -> bool {
+        true
+    }
+
+    fn shared_buttons(&self, line: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        let buttons = board_jetkvm::atx::Buttons::from_fd(line);
+        match buttons {
+            Ok(b) => Some(Box::new(b)),
+            Err(e) => {
+                gluur_core::log!("input: no power buttons: {e}");
+                None
+            }
+        }
+    }
+
+    /// Something else can be at this connector, such as the console of the computer. So nothing is sent there before the owner says
+    /// that it is the ATX board.
+    fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        if !options.atx_board {
+            let text = "nobody said that the ATX board is connected, see --atx-board";
+            return Err(io::Error::other(text));
+        }
+        let line = options.serial_line.as_deref();
+        let line = line.unwrap_or(std::path::Path::new(board_jetkvm::LINE));
+        Ok(Box::new(board_jetkvm::atx::Buttons::open(line)?))
+    }
+}
+
 const PI_4: &str = "Raspberry Pi 4";
 const COMPUTE_MODULE: &str = "Raspberry Pi Compute Module 4";
 const USB_HELP: &str = "the USB port is not ready to be a device. In /boot/firmware/config.txt there must be the line dtoverlay=dwc2,dr_mode=peripheral and no line otg_mode=1, and the module libcomposite must be loaded. Then restart the device";
@@ -500,10 +547,6 @@ impl Board for PiKvm {
 
     fn button_requests(&self) -> &'static [u32] {
         RaspberryPi.button_requests()
-    }
-
-    fn has_free_pins(&self) -> bool {
-        true
     }
 
     fn pins(&self) -> Option<board_gpio::Pins> {

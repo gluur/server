@@ -3,6 +3,7 @@
 mod agent;
 mod api;
 mod attached;
+mod atx;
 mod choices;
 #[allow(unsafe_code)]
 mod glass;
@@ -41,6 +42,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
+       gluur-peep atx <folder>
        gluur-peep glass <bus> <address> <folder>
 
 Sets up a new server and watches: one viewer over WebRTC, one without WebRTC, and three at once.
@@ -80,6 +82,9 @@ the settings back. It sends no input to the computer. With `watch` one viewer wa
 of the whole screen are taken one after another, and it says how the video was both times.
 
 With `writes` it uses no server and writes to the USB device on this board.
+
+With `atx` it is the ATX board of a JetKVM at the end of the serial line <folder>/line, for tools/test-gpio.sh, with files for `hands` in
+that folder. With the file `gone` there it does not answer.
 
 With `glass` it is a display and its button, for tools/test-screen.sh: /dev/<bus>, with an SSD1306 at this address, and an input device. What it
 shows is in <folder>/shown. With the file `gone` there it does not answer, and with `hangs` it answers never.
@@ -537,6 +542,17 @@ fn main() -> ExitCode {
         let Err(e) = glass::run(bus, address, std::path::Path::new(folder));
         println!("FAIL  {e}");
         return ExitCode::FAILURE;
+    }
+    if let [what, folder] = &args[..]
+        && what == "atx"
+    {
+        return match atx::run(folder.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                println!("FAIL  {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
         return end(hands::look(&args[1]));

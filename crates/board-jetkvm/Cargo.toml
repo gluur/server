@@ -1,0 +1,18 @@
+[package]
+name = "board-jetkvm"
+description = "The extension boards of the JetKVM for power, for the Gluur server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
+[lints]
+workspace = true
