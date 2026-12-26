@@ -345,7 +345,7 @@ fn main() -> ExitCode {
             }
         }
         Some("--version") => {
-            println!("gluur {}", env!("CARGO_PKG_VERSION"));
+            println!("gluur {}", gluur_update::this());
             return ExitCode::SUCCESS;
         }
         Some("--help" | "-h") => {

@@ -78,3 +78,13 @@ new one emptied it a moment later. With only those lines, 4 of 300 tries went wr
 - If an update does not fit, it is refused before anything is removed, and the page says that there is not enough room. 4 MB always stay free for the state. The server never
   looks for another place by itself.
 - Uploads of images leave 64 MB of the partition for data free.
+
+## Versions
+
+The version is the last Git tag, `v` and a version as in SemVer: `v0.1.0-dev.2`. `build.rs` in `gluur-update` asks Git when it builds, and `Cargo.toml` counts only without Git. It says 0.1.0-dev, which is
+older than all tags of 0.1.0.
+
+- The order is that of SemVer: 0.1.0-dev.2, 0.1.0-dev.10, 0.1.0.
+- What `git describe` calls `v0.1.0-3-g1a2b3c4` is 0.1.0+3.g1a2b3c4 here. With the `-` it would be older than 0.1.0, and `v0.1.0-dev.1-3-g...` would be newer than 0.1.0-dev.2. `tools/build.sh` adds `dirty` when
+  something was not committed.
+- An update must have the version of a tag, without a `+`. `gluur-sign` and the device refuse others.

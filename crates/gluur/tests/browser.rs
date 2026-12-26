@@ -1060,7 +1060,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.dark(false).await;
     t.setup().await;
     t.click("#settings-open").await;
-    t.sees("This device runs version 0.1.0.").await;
+    t.sees(&format!("This device runs version {}.", gluur_update::this())).await;
     t.until("!document.querySelector('#back-part').checkVisibility()")
         .await;
     let folder = Dir::new();
@@ -1092,13 +1092,13 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.click("#settings-open").await;
     t.sees("This device runs version 9.0.1.").await;
     t.unfold("#back").await;
-    t.sees("Go back to version 0.1.0").await;
+    t.sees(&format!("Go back to version {}", gluur_update::this())).await;
     t.write("#back-password", PASSWORD).await;
     t.click("#back button").await;
     t.sees("Starting the version before").await;
     t.until("document.querySelector('#login')?.checkVisibility() === true")
         .await;
-    d.says("start: version 0.1.0", 2);
+    d.says(&format!("start: version {}", gluur_update::this()), 2);
     // While it restarts, the page cannot reach it.
     t.no_errors(&[
         "409 (Conflict)",

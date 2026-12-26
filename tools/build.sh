@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
+# With "dirty" when something was not committed. Without Git the version is the one in Cargo.toml.
+GLUUR_VERSION=$(git describe --tags --dirty --match 'v[0-9]*' 2>/dev/null) || GLUUR_VERSION=
+export GLUUR_VERSION
 RV=riscv64gc-unknown-linux-musl
 [ $# -gt 0 ] || set -- --workspace
 # Side by side, each in its own folder: cargo would otherwise make one wait for the other.

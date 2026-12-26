@@ -143,7 +143,7 @@ echo "== the partition for data is missing, or can only be read"
 mkdir ro; mount -t tmpfs -o size=20m none ro; cp -r versions ro/; mount -o remount,ro ro
 for V in /dev/null/versions /tmp/test/ro/versions /tmp/test/ro/new; do
     : >up.txt; begin --images "$V/images"; says 1 'web: listening'; says 1 'no images, because'
-    if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=0.1.0; fi
+    if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=$(./gluur --version | cut -d" " -f2); fi
     ./gluur-peep $A visit $v; kill $P; none; grep '^start:' up.txt
 done
 echo "== the partition for the versions is too small for an update"

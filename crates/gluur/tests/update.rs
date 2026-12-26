@@ -14,6 +14,11 @@ use hyper::{Request, StatusCode};
 use serde_json::{Value, json};
 use updates::{Device, program, retiring, signed, update};
 
+/// The version of the program under test.
+fn this() -> String {
+    gluur_update::this().to_string()
+}
+
 async fn permit(c: &mut Client) -> String {
     let (status, body) = c
         .call(
@@ -55,7 +60,7 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
     let i = info(&mut c).await;
     assert_eq!(
         i,
-        json!({ "version": "0.1.0", "before": null, "failed": null, "possible": true, "damaged": false })
+        json!({ "version": this(), "before": null, "failed": null, "possible": true, "damaged": false })
     );
     let (status, body) = install(&mut c, update("9.0.1")).await;
     assert_eq!(
@@ -71,7 +76,7 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         StatusCode::UNAUTHORIZED
     );
     let mut c = d.login().await;
-    assert_eq!(info(&mut c).await["before"], "0.1.0");
+    assert_eq!(info(&mut c).await["before"], this());
     assert!(!d.server.output.text().contains("works and stays"));
     let mut page = c.page().await;
     common::has_control(&mut page).await;
@@ -128,7 +133,7 @@ async fn without_a_visit_the_old_version_comes_back() {
     let i = info(&mut c).await;
     assert_eq!(
         (&i["version"], &i["failed"]),
-        (&json!("0.1.0"), &json!("9.0.1"))
+        (&json!(this()), &json!("9.0.1"))
     );
 }
 
@@ -146,7 +151,7 @@ async fn versions_that_do_not_work_go_away_at_once() {
         let i = info(&mut c).await;
         assert_eq!(
             (&i["version"], &i["failed"]),
-            (&json!("0.1.0"), &json!(version))
+            (&json!(this()), &json!(version))
         );
     }
 }
@@ -162,7 +167,7 @@ async fn only_our_updates_with_the_password() {
     for (data, word) in [
         (signed("9.0.1", "sim", program, 2), "signature"),
         (signed("9.0.1", "nanokvm-cube", program, 0), "board"),
-        (signed("0.1.0", "sim", program, 0), "old"),
+        (signed("0.0.1", "sim", program, 0), "old"),
         (changed, "damaged"),
         (good[..good.len() / 2].to_vec(), "cut"),
         (vec![7; 3_000_000], "form"),
@@ -257,7 +262,7 @@ async fn a_retired_key_no_longer_counts_for_the_old_version_either() {
     assert_eq!(status, StatusCode::OK);
     d.runs(3);
     let mut c = d.login().await;
-    assert_eq!(info(&mut c).await["version"], "0.1.0");
+    assert_eq!(info(&mut c).await["version"], this());
     let answer = install(&mut c, signed("9.0.2", "sim", program(), 0)).await;
     assert_eq!(answer.1["error"], "signature");
     let answer = install(&mut c, signed("9.0.2", "sim", program(), 1)).await;
@@ -277,7 +282,7 @@ async fn without_the_storage_for_data_the_server_starts() {
     let i = info(&mut c).await;
     assert_eq!(
         (&i["version"], &i["possible"], &i["damaged"]),
-        (&json!("0.1.0"), &json!(false), &json!(true))
+        (&json!(this()), &json!(false), &json!(true))
     );
     assert_eq!(
         install(&mut c, update("9.0.1")).await.1["error"],

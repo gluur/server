@@ -117,7 +117,7 @@ fn files(program: &str, more: &[String]) -> io::Result<Files> {
 /// What must be signed, and the files.
 fn list(version: &str, boards: &str, files: &Files, retires: &[PublicKey]) -> io::Result<Vec<u8>> {
     let version = version.parse();
-    let version = version.map_err(|()| wrong("a version is three numbers: 1.2.3"))?;
+    let version = version.map_err(|()| wrong("a version looks like 1.2.3 or 1.2.3-dev.4"))?;
     let boards: Vec<String> = boards.split(',').map(str::to_owned).collect();
     to_sign(version, &boards, files, retires)
 }

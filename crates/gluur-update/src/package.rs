@@ -175,7 +175,9 @@ impl List {
             .files
             .iter()
             .try_fold(0u64, |n, f| n.checked_add(f.size));
-        self.retires.iter().all(|f| is_fingerprint(f))
+        // What is between two tags is not for others.
+        self.version.is_tagged()
+            && self.retires.iter().all(|f| is_fingerprint(f))
             && self.retires.len() <= KEYS_MAX
             && self.files.iter().all(|f| good(&f.name))
             && names.len() == self.files.len()
