@@ -33,3 +33,12 @@ What stays: a network that takes two thirds of the pictures shows each one half 
 menu, or later an automatic choice. Not tested: real Wi-Fi, and how a browser hides losses.
 
 The check of 2026-12-26: all tests pass. With five virtual machines at once one of them stood still for 0.6 s; the server had skipped and thrown away nothing, and alone the same test passed twice.
+
+## Known weakness: losses, little room and many complete pictures
+
+Found with `gluur-peep ... poor`, while every fourth picture was a complete one of 48 kB. The network took a third more than needed, lost 2 % and had room for 20 kB. In a simulation with 48
+seeds, 120 to 546 of 600 pictures came (83 to 389 with more interruptions). A normal stream, with a complete picture each 2 s, had at least 591 in the same network, and with room
+for 100 kB the hard stream had at least 589 even with 5 % lost.
+
+Tried: after a loss, not to go below 0.7 or 0.8 of the speed before. It helped a little in some networks and cost pictures in others (at exactly the needed speed: 244 in place of 285 for the worst tenth), and
+one form failed an older test. So nothing was changed. `poor` keeps this case as a step of its own, with a low limit.

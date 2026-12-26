@@ -3,10 +3,12 @@
 #
 #   sh card-live.sh [seconds] [pictures/s] [kbit/s] [on|off]     one server; the last one is the crypto engine
 #   sh card-live.sh load                                         one server after another, each with more to send
+#   sh card-live.sh load short                                   three of them: 10000 kbit/s, with and without the crypto engine and groups
 #   sh card-live.sh load60                                       the same at 60 pictures/s, for one viewer
-#   sh card-live.sh starts                                       ten servers one after another, for one viewer each
+#   sh card-live.sh starts [how many]                            ten servers one after another, for one viewer each
 #   sh card-live.sh viewers                                      one server for five minutes, for many viewers one after another
 #   sh card-live.sh choices                                      one server for at most five minutes, where a viewer can choose the quality
+#   sh card-live.sh poor                                         one server for at most five minutes; also a screen that does not change needs much
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC, with the code that this prints:
@@ -16,6 +18,8 @@
 #   ./gluur-peep <address>:8443 <setup code> 30 5 load 10 1     for starts
 #   ./gluur-peep <address>:8443 <setup code> viewers 50 [busy]  for viewers
 #   ./gluur-peep <address>:8443 <setup code> choices            for choices, then stop the server with a signal
+#   ./gluur-peep <address>:8443 <setup code> moving <name>      for choices too, with a picture that moves; <name> says what
+#   ./gluur-peep <address>:8443 <setup code> poor               for poor, or for choices with a picture that moves
 #
 # It never makes a USB device, and the server gets no lines for the power buttons.
 #
@@ -148,7 +152,7 @@ serve() {
     [ -z "$hangs" ] || exit 1
     [ ! -e "$stop" ] || { echo "info  ended by a signal"; exit 1; }
 }
-# A signal ends the test in order: the server first, and then the checks as always. Only `viewers` and `choices` have no time of their own, so for these it is
+# A signal ends the test in order: the server first, and then the checks as always. Only `viewers`, `choices` and `poor` have no time of their own, so for these it is
 # the usual end. The shell hears a signal only while it waits, so the tests run in the background and look for this file.
 stop="$here/live-stop"
 rm -f "$stop"
@@ -165,7 +169,8 @@ test_live() {
 # Each picture is complete, so that also a screen that does not change needs the whole bit rate.
 test_load() {
     run=0
-    for kbps in 5000 10000 20000; do
+    [ "$1" = short ] && rates=10000 || rates="5000 10000 20000"
+    for kbps in $rates; do
         for how in "off off" "on off" "on on"; do
             run=$((run + 1))
             serve "run $run" 90 --fps 30 --kbps $kbps --complete-every 1 --engine "${how% *}" --groups "${how#* }"
@@ -187,7 +192,7 @@ test_load60() {
 test_starts() {
     last=1
     run=0
-    while [ $run -lt 10 ]; do
+    while [ $run -lt "${1:-10}" ]; do
         run=$((run + 1))
         serve "run $run" 60 --fps 30
         sleep 4
@@ -199,14 +204,18 @@ test_viewers() {
 test_choices() {
     serve "live choices" 300
 }
+# A quarter of the pictures is complete, and those are large on every screen.
+test_poor() {
+    serve "live poor" 300 --fps 30 --kbps 3000 --complete-every 4
+}
 test_roles() {
     ./gluur test-roles --board "$board" --state "$state" --filter "$filter"
     rm -rf "$state"
     ./gluur test-video 10 --board "$board" --state "$state" --filter "$filter"
 }
 echo "info  $(./gluur --version), board $board" >live-version.txt
-case "$1" in load | load60 | starts | viewers | choices | roles)
-    all "test_$1" 2>&1 | tee "live-$1.txt" &
+case "$1" in load | load60 | starts | viewers | choices | poor | roles)
+    all "test_$1" "$2" 2>&1 | tee "live-$1.txt" &
     ;;
 *)
     fps=${2:-30}

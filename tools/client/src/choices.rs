@@ -12,21 +12,31 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::{Report, enter, part, password};
 
 /// The names, with pictures per second at most and kbit/s.
-const SMOOTH: (&str, f64, f64) = ("smooth", 60.0, 6000.0);
-const SLOW: (&str, f64, f64) = ("slow", 10.0, 800.0);
-const SHARP: (&str, f64, f64) = ("sharp", 30.0, 3000.0);
+pub const SMOOTH: (&str, f64, f64) = ("smooth", 60.0, 6000.0);
+pub const SLOW: (&str, f64, f64) = ("slow", 10.0, 800.0);
+pub const SHARP: (&str, f64, f64) = ("sharp", 30.0, 3000.0);
 /// From each one to each other one. It begins with `sharp`.
 const ALL: [(&str, f64, f64); 6] = [SMOOTH, SLOW, SHARP, SLOW, SMOOTH, SHARP];
 /// A change is over after this time.
 const CHANGE: Duration = Duration::from_secs(2);
 
-async fn choose(page: &mut Page, name: &str) {
+pub async fn choose(page: &mut Page, name: &str) {
     let m = json!({ "type": "quality", "quality": name }).to_string();
     page.send(Message::text(m)).await.unwrap();
 }
 
+/// Waits until the server knows the signal, and says what it is.
+pub async fn ready(page: &mut Page) {
+    let mut signal = text(page, "signal").await;
+    // Just after its start the server has not measured it yet.
+    while signal["known"] == false && signal["stuck"] != true {
+        signal = text(page, "signal").await;
+    }
+    println!("info  signal {signal}");
+}
+
 /// Waits until the server says this rate, or half of it: then the computer sends fewer. Returns what it said last.
-async fn rate(page: &mut Page, wanted: f64) -> f64 {
+pub async fn rate(page: &mut Page, wanted: f64) -> f64 {
     loop {
         let next = tokio::time::timeout(CHANGE, text(page, "signal")).await;
         match next.ok().and_then(|s| s["fps"].as_f64()) {
@@ -63,12 +73,7 @@ pub async fn run(address: SocketAddr, code: &str, step: Duration, many: u32) -> 
     };
     // The first page has control, and it does not watch.
     let mut desk = c.page().await;
-    let mut signal = text(&mut desk, "signal").await;
-    // Just after its start the server has not measured it yet.
-    while signal["known"] == false && signal["stuck"] != true {
-        signal = text(&mut desk, "signal").await;
-    }
-    println!("info  signal {signal}");
+    ready(&mut desk).await;
     let begin = Duration::from_secs(3);
     for count in [1, 3] {
         let time = begin + step * ALL.len() as u32;

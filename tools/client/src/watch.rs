@@ -74,6 +74,12 @@ pub struct Pictures {
     /// When the board got each picture from its encoder, in seconds since some moment.
     pub made: Vec<f64>,
     pub complete: usize,
+    /// The largest complete picture, and the largest other one, in bytes.
+    pub largest: [usize; 2],
+    /// All bytes of pictures that are not complete. A screen that does not change needs nearly none.
+    pub changes: usize,
+    /// What [`Way::keep`] asked for, as a file with H.264.
+    pub sample: Vec<u8>,
     /// The parts of the first picture.
     pub first: Vec<u8>,
     /// Pictures before which others are missing.
@@ -91,7 +97,11 @@ impl Pictures {
     fn add(&mut self, at: Duration, made: f64, data: &[u8]) {
         self.made.push(made);
         let parts = parts(data);
-        self.complete += usize::from(parts.contains(&5));
+        let complete = parts.contains(&5);
+        self.complete += usize::from(complete);
+        self.changes += if complete { 0 } else { data.len() };
+        let largest = &mut self.largest[usize::from(!complete)];
+        *largest = data.len().max(*largest);
         if self.at.is_empty() {
             self.first = parts;
         }
@@ -169,6 +179,30 @@ impl Numbers {
     }
 }
 
+/// What is between the server and somebody who watches. It is made here, in front of the receiver, so it needs no rights on this computer.
+#[derive(Debug, Clone)]
+pub struct Way {
+    /// Bytes per second.
+    pub rate: f64,
+    /// Bytes that may wait. The rest is thrown away.
+    pub room: f64,
+    /// Out of 1000 packets with video, so many get lost.
+    pub loss: u64,
+    /// The time from which on the pictures are kept, beginning with a complete one, and the time until which.
+    pub keep: std::ops::Range<Duration>,
+}
+
+impl Default for Way {
+    fn default() -> Self {
+        Way {
+            rate: f64::INFINITY,
+            room: f64::INFINITY,
+            loss: 0,
+            keep: Duration::ZERO..Duration::ZERO,
+        }
+    }
+}
+
 /// Watches over WebRTC like a browser. It ends after `enough` pictures or after `limit`. Other messages that come meanwhile are lost.
 pub async fn watch(page: &mut Page, enough: usize, limit: Duration) -> Pictures {
     watch_slowly(page, enough, limit, f64::INFINITY).await
@@ -187,6 +221,31 @@ pub async fn watch_without_room(
     rate: f64,
     room: f64,
 ) -> Pictures {
+    let way = Way {
+        rate,
+        room,
+        ..Way::default()
+    };
+    watch_through(page, enough, limit, way).await
+}
+
+/// The same with everything that can be between the two.
+pub async fn watch_through(page: &mut Page, enough: usize, limit: Duration, way: Way) -> Pictures {
+    let Way {
+        rate,
+        room,
+        loss,
+        keep,
+    } = way;
+    let mut chance = {
+        use std::hash::{BuildHasher, RandomState};
+        let random = RandomState::new();
+        let mut n = 0u64;
+        move || {
+            n += 1;
+            random.hash_one(n) % 1000
+        }
+    };
     let server = page.get_ref().get_ref().0.peer_addr().unwrap();
     let probe = std::net::UdpSocket::bind(if server.is_ipv4() {
         "0.0.0.0:0"
@@ -227,7 +286,12 @@ pub async fn watch_without_room(
                 }
                 Output::Event(Event::MediaData(d)) => {
                     got.breaks += usize::from(!d.contiguous);
-                    got.add(start.elapsed(), d.time.as_seconds(), &d.data);
+                    let now = start.elapsed();
+                    let begins = !got.sample.is_empty() || parts(&d.data).contains(&5);
+                    if keep.contains(&now) && begins {
+                        got.sample.extend_from_slice(&d.data);
+                    }
+                    got.add(now, d.time.as_seconds(), &d.data);
                 }
                 Output::Event(Event::IceConnectionStateChange(
                     IceConnectionState::Disconnected,
@@ -263,6 +327,9 @@ pub async fn watch_without_room(
                 let data = &buf[..n];
                 let wait = free.saturating_duration_since(Instant::now());
                 if room.is_finite() && wait.as_secs_f64() * rate > room {
+                    continue;
+                }
+                if data[0] >> 6 == 2 && chance() < loss {
                     continue;
                 }
                 // Video, and not the messages about it, which use the types 64 to 95.

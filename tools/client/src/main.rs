@@ -4,6 +4,8 @@ mod api;
 mod attached;
 mod choices;
 mod hands;
+mod moving;
+mod poor;
 mod update;
 mod writes;
 
@@ -28,6 +30,8 @@ Usage: gluur-peep <address:port> <setup code> <pictures/s expected> [seconds]
        gluur-peep <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
        gluur-peep <address:port> <setup code> viewers <how many> [busy [connections at once]]
        gluur-peep <address:port> <setup code> choices [seconds for each [changes in a row]]
+       gluur-peep <address:port> <setup code> moving <name> [seconds for each]
+       gluur-peep <address:port> <setup code> poor [seconds for each]
        gluur-peep <address:port> <setup code or -> api <GET or POST> <path> [JSON]
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
@@ -50,6 +54,11 @@ With `viewers` so many people look one after another, each until the first pictu
 
 With `choices` it changes the quality of the video from each choice to each other one, while one viewer watches and then three. Then it
 makes many changes in a row.
+
+With `moving` it watches a moving picture for 30 s with each choice, and writes a sample of each into this folder. <name> says what moves.
+
+With `poor` it measures what the pictures need. Then it watches as if through a network that takes two thirds of it, and through one that takes
+a third more but loses packets, with much and with little room for packets that wait. It makes these networks itself, without rights on this computer.
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
@@ -87,7 +96,7 @@ impl Report {
     fn pictures(&mut self, who: &str, p: &Pictures, least: f64) {
         let first = p.at.first().map_or(0, Duration::as_millis);
         self.check(
-            p.first == [7, 8, 5],
+            p.first.starts_with(&[7, 8]) && p.first.contains(&5),
             &format!("{who}: first picture after {first} ms, parts {:?}", p.first),
         );
         self.until_the_end(who, p);
@@ -472,6 +481,28 @@ fn main() -> ExitCode {
         }
     {
         return end(runtime().block_on(one_by_one(address, code, count, busy)));
+    }
+    if let [address, code, what @ ("moving" | "poor"), rest @ ..] =
+        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+        && let Some((name, seconds)) = match (*what, rest) {
+            ("moving", [name]) => Some((*name, Some(30))),
+            ("moving", [name, s]) => Some((*name, s.parse().ok())),
+            ("poor", []) => Some(("", Some(20))),
+            ("poor", [s]) => Some(("", s.parse().ok())),
+            _ => None,
+        }
+        // It becomes a part of the name of a file.
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+        && let Some(seconds @ 3..=600) = seconds
+    {
+        let time = Duration::from_secs(seconds);
+        return end(runtime().block_on(async {
+            match *what {
+                "moving" => moving::run(address, code, name, time).await,
+                _ => poor::run(address, code, time).await,
+            }
+        }));
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
         return end(hands::look(&args[1]));

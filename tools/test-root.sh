@@ -98,15 +98,28 @@ count -ge 'video role ended' 1; count -le 'video role ended' 4
 kill $P; sleep 2
 echo "== the tests of the card with many starts"
 # An emulated processor is too slow to say anything about the rate, so `choices` runs only on a real one.
-[ "$(uname -m)" = x86_64 ] && more="choices 3 5" || more=
-for test in "viewers 5 busy" ${more:+"$more"}; do
+[ "$(uname -m)" = x86_64 ] && fast=yes || fast=
+for test in "viewers 5 busy" ${fast:+"choices 3 5" "poor 10" "moving text 6"}; do
     rm live.txt; touch live.txt
-    BOARD=sim sh card-live.sh ${test%% *} >live.txt 2>&1 & v=$!
+    [ "${test%% *}" = moving ] && mode=choices || mode=${test%% *}
+    BOARD=sim sh card-live.sh $mode >live.txt 2>&1 & v=$!
     n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+    [ "${test%% *}" = moving ] && printf busy >"$(find live-state -name 'sim-*' | head -n 1 | sed 's|/[^/]*$||')/sim-screen"
     ./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" $test
     kill $v; wait $v
     if grep -q '^FAIL' live.txt || ! grep -q 'ended by a signal' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%% *}: the script ends in order after a signal"; fi
     if ps | grep -q '[l]ive-state'; then echo "FAIL  the server is left"; else echo "ok    no server is left"; fi
+done
+for test in ${fast:+"load short/30 3 load 3" "starts 2/30 3 load 2 1"}; do
+    rm live.txt; touch live.txt
+    # shellcheck disable=SC2086
+    BOARD=sim sh card-live.sh ${test%/*} >live.txt 2>&1 & v=$!
+    n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+    # Each server of these has a code of its own only when the state is new, and here it stays.
+    # shellcheck disable=SC2086
+    ./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt | head -n 1)" ${test#*/}
+    wait $v
+    if grep -q '^FAIL' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%/*}: the script ends by itself"; fi
 done
 echo "== updates"
 A=127.0.0.1:8446
