@@ -1,0 +1,24 @@
+[Unit]
+Description=Gluur, a KVM over IP
+Documentation=file:///usr/share/doc/gluur/README.Debian
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/default/gluur
+ExecStart=/usr/bin/gluur run --state /var/lib/gluur $GLUUR_OPTIONS
+# It needs root to separate its own processes, and each of them gives up what it does not need.
+StateDirectory=gluur
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+# The processes for the video and the buttons end by themselves, in order.
+TimeoutStopSec=30
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

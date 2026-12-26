@@ -1,0 +1,53 @@
+Gluur on a Raspberry Pi
+=======================
+
+Gluur shows and controls another computer in your browser. This package is for a Raspberry Pi 4 with a system of 64 bits.
+
+It is EXPERIMENTAL: the encoder and the page were tested on a Raspberry Pi 4, but no HDMI HAT and no capture stick yet.
+
+
+Video input
+-----------
+
+A USB capture stick needs no settings.
+
+An HDMI HAT with the chip TC358743 needs this line in /boot/firmware/config.txt, and a restart:
+
+    dtoverlay=tc358743
+
+To try Gluur without an input, add "--video-input pattern" to GLUUR_OPTIONS in /etc/default/gluur.
+
+
+First start
+-----------
+
+The first person who opens the page becomes the administrator. Either be that person:
+
+    sudo systemctl enable --now gluur
+
+and open https://THIS-DEVICE:8443 at once. Or set the name and the password before the first start:
+
+    sudo install -d -m 700 /root/gluur /root/gluur-system
+    sudo cp /usr/share/doc/gluur/gluur.toml.example /root/gluur/gluur.toml
+    sudoedit /root/gluur/gluur.toml                    (only the part [admin])
+    sudo gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system
+    sudo systemctl enable --now gluur
+
+The browser warns about the certificate, because the device made it itself. The log has its SHA-256:
+
+    journalctl -u gluur
+
+
+What does not work with this package
+------------------------------------
+
+- Power and reset buttons.
+- Keyboard, mouse and drive, until you add "--usb-id VENDOR:PRODUCT" with numbers of your own, and turn on the USB-C connector as a device
+  (dtoverlay=dwc2). This was never tested on a Raspberry Pi, and the connector is also the power supply.
+- Updates and network settings in the page. Install a newer package, and use the tools of your system.
+
+
+Removing
+--------
+
+"apt remove gluur" keeps the users, the settings and the images in /var/lib/gluur. "apt purge gluur" deletes them.

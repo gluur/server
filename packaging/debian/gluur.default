@@ -1,0 +1,8 @@
+# Options for the Gluur server. All of them: gluur --help
+# After a change: sudo systemctl restart gluur
+#
+# --listen [::]:8443        every address of this device, with HTTPS
+# --listen 127.0.0.1:8443   only this device
+# --video-input /dev/video0 choose the HDMI input or the capture stick
+# --video-input pattern     pictures for a test, without any input
+GLUUR_OPTIONS="--board raspberry-pi --listen [::]:8443"

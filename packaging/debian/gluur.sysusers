@@ -1,0 +1,6 @@
+# The numbers are fixed in the program.
+u gluur-web   8101 "Gluur web page"
+u gluur-video 8102 "Gluur video"
+u gluur-input 8103 "Gluur keyboard and mouse"
+u gluur-drive 8104 "Gluur drive"
+u gluur-net   8105 "Gluur network settings"

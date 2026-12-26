@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers gluur.conf
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        [ -z "$2" ] || systemctl try-restart gluur.service
+    fi
+    if [ -z "$2" ]; then
+        cat <<'TEXT'
+Gluur is installed, but does not run yet: the first person who opens its page becomes the administrator.
+Start it when you are ready, and then open https://THIS-DEVICE:8443 at once:
+    sudo systemctl enable --now gluur
+More, also how to set the password first: /usr/share/doc/gluur/README.Debian
+TEXT
+    fi
+fi

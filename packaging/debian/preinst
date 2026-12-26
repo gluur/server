@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+# The program knows its users by these numbers, so nobody else may have them.
+for user in web:8101 video:8102 input:8103 drive:8104 net:8105; do
+    id=${user#*:}
+    for kind in passwd group; do
+        name=$(getent $kind "$id" | cut -d: -f1) || true
+        if [ -n "$name" ] && [ "$name" != "gluur-${user%:*}" ]; then
+            echo "gluur: the number $id already belongs to \"$name\" in /etc/$kind, so Gluur cannot be installed." >&2
+            exit 1
+        fi
+    done
+done
