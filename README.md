@@ -1,76 +1,161 @@
 # Gluur server
 
-A KVM-over-IP server in Rust: see and control a computer from a browser. It is new and not ready for use. So far it runs with a
-simulated board only.
+Gluur lets you see and control a computer from a browser, even when its operating system does not run. This server runs on a small device that is plugged into the computer. The device captures the video output and acts as a USB keyboard, mouse, and drive. Such a device is called a KVM over IP.
 
-## Try it
+![The Gluur page in a browser. It shows the screen of a simulated computer, with buttons for keys, power, disk, full screen, and settings.](notes/images/live.png)
 
-On a Linux PC with the Rust toolchain:
+> [!WARNING]
+> Gluur is in development and not ready for daily use. There are no releases and no signed updates yet. See [Status](#status).
 
-```sh
-cargo run -p gluur -- run --board sim --state /tmp/gluur
-```
+## Features
 
-Open <https://127.0.0.1:8443/>. The browser warns about the certificate, because the server made it itself at the first start; its
-SHA-256 is printed so that you can compare. Choose a name and a password. You then see a simulated screen that shows
-what you type and where the mouse is. `<state>/sim/sim-input.log` records everything the simulated keyboard and mouse received, `sim-power.log` the power buttons,
-`sim-drive.log` the virtual drive, and `sim-network.log` the network settings. The simulator never changes the network of your PC.
+- **Video:** H.264 over WebRTC, with a WebSocket as the fallback. You choose between sharp, smooth, and slow network.
+- **Control:** keyboard, mouse, touch, and the power and reset buttons. One person has control at a time, and others can watch.
+- **Virtual drive:** upload a CD or disk image and start the computer from it.
+- **Users:** a password and permissions for each user, with optional passkeys and login codes from an app.
+- **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
+- **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 
-## AI agents
+The server uses HTTPS only. Each part of it runs as a separate process with only the rights it needs.
 
-Programs such as Claude can use the computer through the Model Context Protocol. Turn it on in the settings under "AI agents", make a token there, and
-give the program the command that the page shows. For Claude Code, also copy the folder `skills/gluur` to `~/.claude/skills/`.
+## Trying it with a simulated computer
 
-Delete the state folder to start again from the setup.
+You need no KVM device for this. The simulated computer shows what you type and where the mouse is.
 
-## Parts
+### Prerequisites
 
-| Folder | What it is |
+- A Linux PC with Git and a C compiler
+- [Rust, installed with rustup](https://rustup.rs). The first build downloads the pinned version of the compiler.
+
+### Starting the server
+
+1. Clone the repository:
+
+   ```sh
+   git clone https://github.com/gluur/server.git
+   cd server
+   ```
+
+2. Build and start the server:
+
+   ```sh
+   cargo run -p gluur -- run --board sim --state /tmp/gluur
+   ```
+
+   When it is ready, it prints its address and the fingerprint of its certificate:
+
+   ```text
+   web: listening on https://127.0.0.1:8443
+   web: certificate SHA-256 DD:79:50:10:...
+   web: there is no user yet: the first visitor of the page makes the administrator
+   ```
+
+3. Open <https://127.0.0.1:8443/> in a browser on the same PC.
+4. Accept the certificate warning. The server made this certificate itself. To be sure that it is the right one, compare its SHA-256 fingerprint with the one in the output.
+5. Choose a name and a password of at least 10 characters. You are now the administrator and see the simulated screen.
+
+To stop the server, press <kbd>Ctrl</kbd>+<kbd>C</kbd>. To begin again from the setup, delete `/tmp/gluur`.
+
+The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, and `sim-network.log` for the network settings. It never changes the network of your PC.
+
+## Running it on a device
+
+The server supports two boards with the SG2002 chip. It needs the kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002).
+
+| Board | Value of `--board` |
 |---|---|
-| `crates/gluur` | The program: starts one process per role and passes them their sockets |
-| `crates/gluur-web` | The web role: HTTPS, logins, sessions, the live connection |
-| `crates/gluur-rtc` | WebRTC for one viewer, and its crypto |
-| `crates/gluur-core` | Messages between the roles, the rules for images, the limits for the power buttons, and what a board must offer |
-| `crates/board-sim` | The simulated board |
-| `crates/gluur-usb` | Keyboard, mice and drive on the USB port, through the gadget framework of Linux |
-| `crates/gluur-net` | The network settings: the trial of new ones, DHCP and Wi-Fi with the programs of Linux |
-| `crates/gluur-update` | Signed updates, the installed versions, and the way back |
-| `crates/board-sg2002` | Boards with the SG2002 chip: capture, H.264, crypto and the power buttons |
-| `tools/client` | Test client, and `gluur-peep`, which measures the video from another computer |
-| `tools/sign` | `gluur-sign`, which makes updates around a signature from elsewhere. There are no keys for real releases yet, see `notes/signing-keys.md` |
-| `page` | The web page, built into the program |
-| `skills/gluur` | A skill that tells AI agents how to use the computer through the MCP server of the device. See [notes/mcp.md](notes/mcp.md) |
-| `tools/bench` | Measures what a board can do |
-| `vendor` | Changed copies of other people's crates, see [vendor/README.md](vendor/README.md) |
+| NanoKVM Cube | `nanokvm-cube` |
+| NanoKVM PCIe | `nanokvm-pcie` |
 
-## Check it
+> [!CAUTION]
+> Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
+
+There is no ready-made image or installation guide yet. To list all commands and options, run `cargo run -p gluur -- --help`.
+
+## Connecting an AI agent
+
+An agent can see the screen and use the keyboard, mouse, power button, and drive. It never gets more permissions than the user who made its token, and it cannot manage users.
+
+1. In the page, open **Settings** and go to **AI agents**.
+2. Under **Let programs in**, enter your password and select **Turn on**.
+3. Under **Make a token**, make a token for the agent.
+4. Run the command for Claude Code that the page shows, or give the address and the token to another MCP client.
+5. Optionally, for Claude Code, install the skill that explains how to use the computer safely. Run this in the folder of the repository:
+
+   ```sh
+   mkdir -p ~/.claude/skills
+   cp -r skills/gluur ~/.claude/skills/
+   ```
+
+For the tools, the tokens, and certificates, see [Programs and AI agents](notes/mcp.md) and [the skill](skills/gluur/SKILL.md).
+
+## Status
+
+| Part | Tested on a device | Tested with the simulator or in a virtual machine |
+|---|---|---|
+| Video, 1920 × 1080 | Yes, on both boards | Yes |
+| Keyboard, mouse, and drive | Yes, on the Cube | Yes |
+| Power and reset buttons | No | Yes |
+| Network settings and Wi-Fi | No | Yes |
+| Updates and the way back | No | Yes, with test keys |
+| Passkeys | No | Yes, with a simulated security key |
+
+These limits are known:
+
+- On a device, only 1920 × 1080 video works.
+- The project has no USB vendor and product number yet. Without `--usb-id`, the computer sees no keyboard, mouse, or drive.
+- The small screen and button of the Cube do not work yet.
+
+## Project structure
+
+| Folder | Contents |
+|---|---|
+| `crates/gluur` | The program, which starts one process for each role |
+| `crates/gluur-web` | HTTPS, users, sessions, and the MCP server |
+| `crates/gluur-rtc` | WebRTC and its encryption |
+| `crates/gluur-usb` | The USB keyboard, mouse, and drive |
+| `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
+| `crates/gluur-update` | Signed updates and the way back to the version before |
+| `crates/gluur-core` | Messages between the roles, and what a board must offer |
+| `crates/board-sg2002`, `crates/board-sim` | The boards with the SG2002 chip, and the simulated one |
+| `page` | The web page, which is built into the program |
+| `skills` | The skill for AI agents |
+| `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |
+| `vendor` | [Changed copies of other people's code](vendor/README.md) |
+| `notes` | How each part works, and test results |
+
+## Developing
+
+Run these checks before you commit. `cargo deny check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
-tsc -p page/jsconfig.json
+```
+
+The tests of the page need Chromium:
+
+```sh
 GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored
 ```
 
-`tools/check.sh` does the first four on the build machine, with a time limit for each.
+The scripts in `tools` build the program for the device and run more tests in virtual machines. They expect the build machine of the project, so they do not work elsewhere without changes.
 
-`tools/test-root.sh` tests the users and rights of the roles in a virtual machine.
+## Further reading
 
-`tools/test-hands.sh` tests the USB device, the drive and the power buttons in another one, with a simulated USB port. See
-[notes/host-control.md](notes/host-control.md).
+- [First settings from the card](notes/import.md)
+- [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
+- [Programs and AI agents](notes/mcp.md)
+- [Keyboard, mouse, drive, and power](notes/host-control.md)
+- [Network settings](notes/network.md)
+- [Slow networks and video quality](notes/slow-networks.md)
 
-`tools/test-net.sh` tests the network settings in a third one, with real programs, a router and a simulated radio. See [notes/network.md](notes/network.md).
+## License
 
-`tools/test-import.sh` tests the first settings from the card, `gluur import-config`, with a real FAT partition. See [notes/import.md](notes/import.md).
+Gluur is available under the [BSD 3-Clause License](LICENSE). Some parts have other licenses:
 
-`tools/test-clients.sh` connects real MCP clients to the simulated board. See [notes/mcp.md](notes/mcp.md).
-
-`tools/build.sh` makes the static program for the board (`riscv64gc-unknown-linux-musl`).
-
-## Licence
-
-BSD-3-Clause, see [LICENSE](LICENSE). The H.264 encoder of the simulated board is MIT, see
-[crates/board-sim/LICENSE-MIT](crates/board-sim/LICENSE-MIT). So is the code for the video drivers of the SG2002, see
-[crates/board-sg2002/LICENSE-MIT](crates/board-sg2002/LICENSE-MIT).
+- The video code for the SG2002 is under the [MIT License](crates/board-sg2002/LICENSE-MIT).
+- The H.264 encoder of the simulator is under the [MIT License](crates/board-sim/LICENSE-MIT).
+- The copy of `dimpl` is under the MIT License or the Apache License 2.0, as described in [vendor](vendor/README.md).
