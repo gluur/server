@@ -58,7 +58,7 @@ power, drive and quality. `mcp.rs` in the web role has a table of each tool agai
 In a browser: turning on, making and removing a token.
 `tools/test-clients.sh`: the SDK of the protocol for JavaScript and Claude Code connect with their check of the certificate on, and the SDK types and takes a picture (2026-12-26). They use the version with `initialize`.
 
-`gluur-peep <address:port> screenshots <name>` does the same with a device, without input, and says how long each picture took. In the virtual machines (`tools/test-root.sh`) it
+`gluur-peep <address:port> screenshots <name>` does the same with a device, without input, and says how long each picture took. With `watch` behind it, it also says what a viewer notices. In the virtual machines (`tools/test-root.sh`) it
 runs with the real users and filters of the roles, also on RISC-V.
 
 Not tested: a picture of the real encoder, how long it takes on the board, an agent that does a whole task, and a real client with version 2026-07-28.

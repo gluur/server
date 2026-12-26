@@ -34,7 +34,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> moving <name> [seconds for each]
        gluur-peep <address:port> poor [seconds for each]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
-       gluur-peep <address:port> screenshots <name>
+       gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
 
@@ -68,7 +68,8 @@ one USB device with these numbers, and types only when no other program can hear
 With `api` it makes one request and prints the answer. An empty password in the JSON becomes the one of the setup.
 
 With `screenshots` it makes a token and takes pictures as an AI agent does, writes them as <name>-0.jpg and so on into this folder, and puts
-the settings back. It sends no input to the computer.
+the settings back. It sends no input to the computer. With `watch` one viewer watches over WebRTC for 10 s, and then for 20 s while 8 pictures
+of the whole screen are taken one after another, and it says how the video was both times.
 
 With `writes` it uses no server and writes to the USB device on this board.
 ";
@@ -460,10 +461,16 @@ fn main() -> ExitCode {
         return end(runtime().block_on(async {
             match what {
                 "update" => update::update(address, rest).await,
-                "screenshots" => agent::screenshots(address, rest).await,
+                "screenshots" => agent::screenshots(address, rest, false).await,
                 _ => update::visit(address, rest).await,
             }
         }));
+    }
+    if let [address, "screenshots", name, "watch"] =
+        args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+    {
+        return end(runtime().block_on(agent::screenshots(address, name, true)));
     }
     if let [address, "api", method, path, body @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]

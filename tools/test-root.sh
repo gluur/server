@@ -91,6 +91,7 @@ echo "== an AI agent"
 ./gluur run --board sim --state agent --listen 127.0.0.1:8446 >agent.txt 2>&1 & P=$!
 n=0; until grep -q 'web: listening' agent.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 ./gluur-peep 127.0.0.1:8446 screenshots agent
+./gluur-peep 127.0.0.1:8446 screenshots agent watch
 kill $P; sleep 1; rm -f gluur-peep.password; cat agent.txt; ls -l agent-*.jpg
 echo "== another process has the video hardware"
 sleep 300 3</dev/cvi-vi & holder=$!
