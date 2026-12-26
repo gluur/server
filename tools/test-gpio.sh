@@ -48,6 +48,7 @@ says() { if grep -q "$1" server.txt; then echo "ok    it says: $1"; else echo "F
 peep() { ./gluur-peep 127.0.0.1:8443 hands /lines $1; }
 taken() { ./gluur-peep 127.0.0.1:8443 api GET /api/state >/dev/null && echo "ok    the server runs all the same" || echo "FAIL  no server"; }
 
+# gluur/jetkvm takes this block and the functions above from this file, for its test on ARM. Tell it about new names.
 if grep -q part=jetkvm /proc/cmdline; then
 echo "== JetKVM with the ATX board"
 mkdir -p /dev/pts /atx; mount -t devpts devpts /dev/pts 2>/dev/null

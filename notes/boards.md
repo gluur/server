@@ -187,4 +187,4 @@ The ATX board has no time limit of its own: a button that is down stays down unt
 
 The DC extension board, which switches the supply of a small computer, has code in `crates/board-jetkvm`, but the server does not use it yet.
 
-What is known about both boards is in [the fact sheet](extension-boards.md). `tools/test-gpio.sh` tests the buttons with the whole server in a virtual machine, with a simulated ATX board.
+What is known about both boards is in [the fact sheet](extension-boards.md). `tools/test-gpio.sh` tests the buttons with the whole server in a virtual machine, with a simulated ATX board. The same steps passed in a virtual machine for ARM with 32 bits.
