@@ -392,9 +392,12 @@ impl Video {
         self.pool = Some(number);
         // The encoder also reads the lines past the end of the picture. Without this they would hold old memory.
         let (picture, block) = (picture_bytes(size), block_bytes(size));
-        for i in 0..BLOCKS {
-            let at = address + u64::from(i * block + picture);
-            k.0.fill(at, (block - picture) as usize, 0x80)?;
+        // There are none when the height is a multiple of 16.
+        if block > picture {
+            for i in 0..BLOCKS {
+                let at = address + u64::from(i * block + picture);
+                k.0.fill(at, (block - picture) as usize, 0x80)?;
+            }
         }
         Ok(())
     }

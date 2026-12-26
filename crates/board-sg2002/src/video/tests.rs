@@ -220,12 +220,14 @@ impl Kernel for Fake {
         Ok(())
     }
     fn copy(&mut self, address: u64, length: usize, to: &mut Vec<u8>) -> Done {
+        assert!(length > 0, "the real one refuses that");
         assert_eq!(address, MEMORY + 4);
         assert!(self.0.borrow().held, "read after the release");
         to.resize(to.len() + length, 7);
         Ok(())
     }
     fn fill(&mut self, address: u64, length: usize, byte: u8) -> Done {
+        assert!(length > 0, "the real one refuses that");
         assert!(!self.0.borrow().confined, "nothing can be opened any more");
         if self.0.borrow().no_fill {
             return Err(Fail::Io("memory", io::ErrorKind::PermissionDenied.into()));
@@ -640,7 +642,13 @@ fn every_size_is_set_everywhere() {
             );
             let row = w.div_ceil(64) * 64;
             assert_eq!(s.block, row * (h.div_ceil(16) * 16) * 3 / 2);
-            assert_eq!(s.filled, [row * h * 3 / 2 % s.block; 2]);
+            // Only what the encoder reads after the last line, and that is nothing with these heights.
+            let wanted = if h % 16 == 0 {
+                vec![]
+            } else {
+                vec![row * h * 3 / 2; 2]
+            };
+            assert_eq!(s.filled, wanted);
             assert_eq!(get32(&s.config, 8), row * (h.div_ceil(32) * 32) * 2);
         }
         drop(v);
