@@ -1,6 +1,6 @@
 # screen-h264
 
-This is a copy. The encoder has a repository of its own, `pi-h264/encoder`, and changes go there first. The copy is from commit `9b31065`; only `Cargo.toml` and this file differ.
+This is a copy. The encoder has a repository of its own, `pi-h264/encoder`, and changes go there first. The copy is from commit `62f456b`; only `Cargo.toml` and this file differ.
 
 An H.264 encoder for computer screens, in Rust without unsafe code. It is a first version. On a Raspberry Pi 4 it makes 47 to 120 pictures per second at 1080p with three threads.
 
