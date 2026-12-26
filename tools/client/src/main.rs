@@ -21,18 +21,18 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
 const HELP: &str = "\
-Usage: gluur-peep <address:port> <setup code> <pictures/s expected> [seconds]
-       gluur-peep <address:port> <setup code> <pictures/s expected> <seconds> load <runs> [viewers]
-       gluur-peep <address:port> <setup code> drive [MB]
-       gluur-peep <address:port> <setup code> hands <lines> all|attached|letters|buttons|hold
-       gluur-peep <address:port> <setup code or -> update <file>
-       gluur-peep <address:port> <setup code or -> visit <version expected>
-       gluur-peep <address:port> <setup code> attached <vendor:product> [keys,drive,letters]
-       gluur-peep <address:port> <setup code> viewers <how many> [busy [connections at once]]
-       gluur-peep <address:port> <setup code> choices [seconds for each [changes in a row]]
-       gluur-peep <address:port> <setup code> moving <name> [seconds for each]
-       gluur-peep <address:port> <setup code> poor [seconds for each]
-       gluur-peep <address:port> <setup code or -> api <GET or POST> <path> [JSON]
+Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
+       gluur-peep <address:port> <pictures/s expected> <seconds> load <runs> [viewers]
+       gluur-peep <address:port> drive [MB]
+       gluur-peep <address:port> hands <lines> all|attached|letters|buttons|hold
+       gluur-peep <address:port> update <file>
+       gluur-peep <address:port> visit <version expected>
+       gluur-peep <address:port> attached <vendor:product> [keys,drive,letters]
+       gluur-peep <address:port> viewers <how many> [busy [connections at once]]
+       gluur-peep <address:port> choices [seconds for each [changes in a row]]
+       gluur-peep <address:port> moving <name> [seconds for each]
+       gluur-peep <address:port> poor [seconds for each]
+       gluur-peep <address:port> api <GET or POST> <path> [JSON]
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
 
@@ -46,8 +46,8 @@ With `drive` it uploads an image of 32 MB, or of another size, while somebody wa
 With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
 others are steps of tools/card-hands.sh.
 
-With `update` it installs an update, and with `visit` it opens the page afterwards. `-` logs in with the random password of the
-setup, which is in the file gluur-peep.password.
+With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api` these keep the random
+password of the setup in the file gluur-peep.password, and log in with it when the server has a user.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
 4 at once if no number is given.
@@ -158,12 +158,12 @@ impl Report {
 }
 
 /// Sets up the server, or logs in when an earlier run did that.
-async fn enter(address: SocketAddr, code: &str, password: &str) -> Option<Client> {
+async fn enter(address: SocketAddr, password: &str) -> Option<Client> {
     let mut c = Client {
         address,
         cookie: None,
     };
-    let (mut status, _) = c.setup(code, password).await;
+    let (mut status, _) = c.setup(password).await;
     if !status.is_success() {
         (status, _) = c.login(password).await;
     }
@@ -193,7 +193,6 @@ async fn viewers(c: &Client, count: usize, time: Duration) -> Vec<Pictures> {
 
 async fn load(
     address: SocketAddr,
-    code: &str,
     expected: f64,
     time: Duration,
     runs: usize,
@@ -211,7 +210,7 @@ async fn load(
         }
         // The first connections of a server take longer; that is not what is measured here.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let Some(c) = enter(address, code, &password).await else {
+        let Some(c) = enter(address, &password).await else {
             r.check(false, &format!("run {run}: no login"));
             break;
         };
@@ -254,7 +253,7 @@ fn password() -> String {
     format!("pw{:016x}{:016x}", part(), part())
 }
 
-async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> u32 {
+async fn run(address: SocketAddr, expected: f64, time: Duration) -> u32 {
     let mut r = Report {
         failed: 0,
         expected,
@@ -268,11 +267,8 @@ async fn run(address: SocketAddr, code: &str, expected: f64, time: Duration) -> 
         cookie: None,
     };
     let password = password();
-    let (status, _) = c.setup(code, &password).await;
-    r.check(
-        status.is_success(),
-        &format!("setup with the code: {status}"),
-    );
+    let (status, _) = c.setup(&password).await;
+    r.check(status.is_success(), &format!("setup: {status}"));
     if !status.is_success() {
         return r.failed;
     }
@@ -324,12 +320,12 @@ async fn work(c: &Client, end: &tokio::sync::Notify) -> u32 {
 }
 
 /// One viewer after another, each until its first picture, so that the encoder starts so many times: s9-encoder-start.md, 4.
-async fn one_by_one(address: SocketAddr, code: &str, count: usize, busy: usize) -> u32 {
+async fn one_by_one(address: SocketAddr, count: usize, busy: usize) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 30.0,
     };
-    let Some(c) = enter(address, code, &password()).await else {
+    let Some(c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };
@@ -391,14 +387,14 @@ async fn drive_shows(page: &mut Page, m: Value, inside: Value) -> bool {
     false
 }
 
-async fn drive(address: SocketAddr, code: &str, megabytes: usize) -> u32 {
+async fn drive(address: SocketAddr, megabytes: usize) -> u32 {
     let size = megabytes.clamp(4, 2000) / 4 * PART;
     const PART: usize = 4 << 20;
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let Some(mut c) = enter(address, code, &password()).await else {
+    let Some(mut c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };
@@ -450,27 +446,27 @@ fn main() -> ExitCode {
             }
         };
     }
-    let megabytes = args.get(3).map_or(Some(32), |s| s.parse::<usize>().ok());
-    let with_drive = matches!(args.len(), 3 | 4) && args[2] == "drive";
-    if let [address, code, what @ ("update" | "visit"), rest] =
+    let megabytes = args.get(2).map_or(Some(32), |s| s.parse::<usize>().ok());
+    let with_drive = matches!(args.len(), 2 | 3) && args[1] == "drive";
+    if let [address, what @ ("update" | "visit"), rest] =
         args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let Ok(address) = address.parse()
     {
         return end(runtime().block_on(async {
             match what {
-                "update" => update::update(address, code, rest).await,
-                _ => update::visit(address, code, rest).await,
+                "update" => update::update(address, rest).await,
+                _ => update::visit(address, rest).await,
             }
         }));
     }
-    if let [address, code, "api", method, path, body @ ..] =
+    if let [address, "api", method, path, body @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let Ok(address) = address.parse()
     {
         let body = body.first().copied();
-        return end(runtime().block_on(api::call(address, code, method, path, body)));
+        return end(runtime().block_on(api::call(address, method, path, body)));
     }
-    if let [address, code, "viewers", count, rest @ ..] =
+    if let [address, "viewers", count, rest @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let (Ok(address), Ok(count)) = (address.parse(), count.parse())
         && let Some(busy) = match rest {
@@ -480,9 +476,9 @@ fn main() -> ExitCode {
             _ => None,
         }
     {
-        return end(runtime().block_on(one_by_one(address, code, count, busy)));
+        return end(runtime().block_on(one_by_one(address, count, busy)));
     }
-    if let [address, code, what @ ("moving" | "poor"), rest @ ..] =
+    if let [address, what @ ("moving" | "poor"), rest @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && let Ok(address) = address.parse()
         && let Some((name, seconds)) = match (*what, rest) {
@@ -499,77 +495,75 @@ fn main() -> ExitCode {
         let time = Duration::from_secs(seconds);
         return end(runtime().block_on(async {
             match *what {
-                "moving" => moving::run(address, code, name, time).await,
-                _ => poor::run(address, code, time).await,
+                "moving" => moving::run(address, name, time).await,
+                _ => poor::run(address, time).await,
             }
         }));
     }
     if args.first().is_some_and(|a| a == "look") && args.len() == 2 {
         return end(hands::look(&args[1]));
     }
-    if let [address, code, "attached", id, parts @ ..] =
+    if let [address, "attached", id, parts @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
         && parts.len() <= 1
         && let Ok(address) = address.parse()
     {
         let parts = parts.first().unwrap_or(&"keys,drive");
-        let failed = runtime().block_on(hands::attached(address, code, id, parts));
+        let failed = runtime().block_on(hands::attached(address, id, parts));
         attached::leave();
         return end(failed);
     }
-    if matches!(args.len(), 3..=5) && args[2] == "choices" {
+    if matches!(args.len(), 2..=4) && args[1] == "choices" {
         let number = |i, normal| {
             args.get(i)
                 .map_or(Some(normal), |s: &String| s.parse().ok())
         };
         let (Ok(address), Some(step @ 3..), Some(many)) =
-            (args[0].parse(), number(3, 7u32), number(4, 40u32))
+            (args[0].parse(), number(2, 7u32), number(3, 40u32))
         else {
             eprint!("{HELP}");
             return ExitCode::from(2);
         };
         let step = Duration::from_secs(step.into());
-        return end(runtime().block_on(choices::run(address, &args[1], step, many)));
+        return end(runtime().block_on(choices::run(address, step, many)));
     }
-    if matches!(args.len(), 5 | 6) && args[2] == "hands" {
+    if matches!(args.len(), 4 | 5) && args[1] == "hands" {
         let Ok(address) = args[0].parse() else {
             eprint!("{HELP}");
             return ExitCode::from(2);
         };
         return end(runtime().block_on(hands::run(
             address,
-            &args[1],
-            args[3].as_ref(),
-            &args[4],
-            args.get(5).map(String::as_str),
+            args[2].as_ref(),
+            &args[3],
+            args.get(4).map(String::as_str),
         )));
     }
     let parsed = (|| {
-        let seconds = args.get(3).map_or(Some(10), |s| s.parse().ok())?;
-        let runs: Option<(usize, Vec<usize>)> = match args.get(4).map(String::as_str) {
+        let seconds = args.get(2).map_or(Some(10), |s| s.parse().ok())?;
+        let runs: Option<(usize, Vec<usize>)> = match args.get(3).map(String::as_str) {
             Some("load") => {
-                let counts = match args.get(6) {
+                let counts = match args.get(5) {
                     Some(n) => vec![n.parse().ok()?],
                     None => vec![1, 3],
                 };
-                Some((args.get(5)?.parse().ok()?, counts))
+                Some((args.get(4)?.parse().ok()?, counts))
             }
             Some(_) => return None,
             None => None,
         };
         Some((
             args.first()?.parse().ok()?,
-            args.get(1)?,
             if with_drive {
                 0.0
             } else {
-                args.get(2)?.parse().ok()?
+                args.get(1)?.parse().ok()?
             },
             Duration::from_secs(seconds),
             runs,
         ))
     })();
-    let Some((address, code, expected, time, runs)) = parsed else {
+    let Some((address, expected, time, runs)) = parsed else {
         eprint!("{HELP}");
         return ExitCode::from(2);
     };
@@ -579,11 +573,11 @@ fn main() -> ExitCode {
             None if with_drive => {
                 let megabytes = megabytes.unwrap_or(32);
                 let limit = Duration::from_secs(180 + megabytes as u64);
-                tokio::time::timeout(limit, drive(address, code, megabytes)).await
+                tokio::time::timeout(limit, drive(address, megabytes)).await
             }
-            None => tokio::time::timeout(one, run(address, code, expected, time)).await,
+            None => tokio::time::timeout(one, run(address, expected, time)).await,
             Some((n, counts)) => {
-                let all = load(address, code, expected, time, n, &counts);
+                let all = load(address, expected, time, n, &counts);
                 tokio::time::timeout(one * n as u32, all).await
             }
         }

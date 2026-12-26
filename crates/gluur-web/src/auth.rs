@@ -1,4 +1,4 @@
-//! Users with their passwords, the setup code, login delay and sessions.
+//! Users with their passwords, login delay and sessions.
 
 use std::collections::HashMap;
 use std::io;
@@ -20,12 +20,8 @@ use crate::rights::Rights;
 
 pub const PASSWORD_MIN: usize = 10;
 pub const PASSWORD_MAX: usize = 256;
-/// Letters and digits that are hard to confuse. Eight of them are about 40 bits. That is enough for one run of the server.
+/// Letters and digits that are hard to confuse.
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const CODE_LEN: usize = 8;
-/// About 59 bits, for a code that stays valid over restarts. Then the limit on guesses does not matter: it is for each address and in memory
-/// only, so many addresses and each restart give more guesses. A thousand per second for ten years find it with a chance of 1 to 2 million.
-const LONG_CODE_LEN: usize = 12;
 /// For each user, so that nobody can push out the sessions of somebody else.
 const SESSIONS_MAX: usize = 16;
 const USERS_MAX: usize = 32;
@@ -307,9 +303,6 @@ struct Tries {
     of: Option<String>,
 }
 
-/// Stands for the setup code in [`Tries::of`]. No user has this id.
-const CODE: &str = "";
-
 impl Throttle {
     const FREE: u32 = 3;
     const LONGEST: Duration = Duration::from_secs(300);
@@ -459,7 +452,6 @@ struct Inner {
     saved: Option<AuthFile>,
     /// For names that nobody has: to check it takes as long as for a real one.
     nobody: Stored,
-    code: Option<String>,
     sessions: Vec<Session>,
     throttle: Throttle,
     questions: Questions,
@@ -519,32 +511,11 @@ pub fn letters(count: usize) -> String {
     code
 }
 
-/// In groups of four, as a person reads it.
-fn grouped(code: &str) -> String {
-    let parts: Vec<&str> = (0..code.len())
-        .step_by(4)
-        .map(|i| &code[i..code.len().min(i + 4)])
-        .collect();
-    parts.join("-")
-}
-
-/// A new code for the first setup that may stay valid for long.
-pub fn setup_code() -> String {
-    grouped(&letters(LONG_CODE_LEN))
-}
-
-pub fn is_setup_code(text: &str) -> bool {
-    let code = tidy(text);
-    code.len() == LONG_CODE_LEN
-        && code.bytes().all(|b| CODE_LETTERS.contains(&b))
-        && grouped(&code) == text
-}
-
 /// What a person types: small letters, spaces and dashes are fine.
 fn tidy(code: &str) -> String {
     code.chars()
         .filter(char::is_ascii_alphanumeric)
-        .take(2 * CODE_LEN)
+        .take(16)
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
@@ -580,7 +551,6 @@ impl Auth {
                 Err(e) => crate::log(&format!("the new form of auth.toml cannot be stored: {e}")),
             }
         }
-        let code = saved.is_none().then(|| letters(CODE_LEN));
         Ok(Auth {
             file,
             cost,
@@ -591,7 +561,6 @@ impl Auth {
                     salt: hex(&random::<16>()),
                     hash: hex(&random::<32>()),
                 },
-                code,
                 sessions: Vec::new(),
                 throttle: Throttle::default(),
                 questions: Questions::default(),
@@ -603,21 +572,8 @@ impl Auth {
         })
     }
 
-    /// Takes this code for the first setup, if that is still to be done.
-    pub fn with_code(self, code: &str) -> Self {
-        if let Some(c) = &mut self.inner().code {
-            *c = tidy(code);
-        }
-        self
-    }
-
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The code for the first setup, as shown to the person at the device. `None` once a password is set.
-    pub fn code(&self) -> Option<String> {
-        self.inner().code.as_ref().map(|c| grouped(c))
     }
 
     pub fn needs_setup(&self) -> bool {
@@ -639,26 +595,17 @@ impl Auth {
             .map_err(|_| Denied::Busy)
     }
 
-    /// The first setup. Returns the cookie value of the new session.
+    /// Whoever comes first makes the first user, who is an administrator. There is no code: the owner chose that. Returns the cookie value of the new session.
     pub async fn setup(
         &self,
         ip: IpAddr,
         browser: &str,
-        code: &str,
         name: &str,
         password: String,
     ) -> Result<String, Denied> {
         let name = AuthFile::default().name(name, None)?;
-        {
-            let mut inner = self.inner();
-            inner.throttle.check(ip, Instant::now())?;
-            let Some(want) = &inner.code else {
-                return Err(Denied::State);
-            };
-            if !bool::from(tidy(code).as_bytes().ct_eq(want.as_bytes())) {
-                inner.throttle.wrong(ip, Some(CODE), Instant::now());
-                return Err(Denied::Wrong);
-            }
+        if !self.needs_setup() {
+            return Err(Denied::State);
         }
         fit(&password)?;
         let cost = self.cost;
@@ -667,8 +614,8 @@ impl Auth {
             .await?
             .ok_or(Denied::Storage)?;
         let mut inner = self.inner();
-        // The code works once, also when it was sent twice at the same time.
-        if inner.code.is_none() {
+        // Another one may have been faster.
+        if inner.saved.is_some() {
             return Err(Denied::State);
         }
         let first = User {
@@ -682,8 +629,6 @@ impl Auth {
         };
         let id = first.id.clone();
         self.store(&mut inner, AuthFile { users: vec![first] })?;
-        inner.code = None;
-        inner.throttle.right(ip, CODE);
         Ok(inner.open(ip, browser, &id, None))
     }
 
@@ -1319,16 +1264,12 @@ mod tests {
 
     async fn ready(dir: &Dir) -> (Auth, String) {
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        let code = a.code().unwrap();
-        let cookie = a
-            .setup(IP, "Test", &code, FIRST, PASSWORD.into())
-            .await
-            .unwrap();
+        let cookie = a.setup(IP, "Test", FIRST, PASSWORD.into()).await.unwrap();
         (a, cookie)
     }
 
     #[tokio::test]
-    async fn setup_needs_the_code_and_works_once() {
+    async fn the_first_visitor_is_the_owner_and_only_that_one() {
         let dir = Dir::new();
         let a = Auth::load(&dir.0, CHEAP).unwrap();
         assert_eq!(
@@ -1336,34 +1277,20 @@ mod tests {
             Err(Denied::State)
         );
         assert_eq!(
-            a.setup(IP, "", "AAAA-AAAA", FIRST, PASSWORD.into()).await,
-            Err(Denied::Wrong)
-        );
-        assert_eq!(
-            a.setup(IP, "", "", FIRST, PASSWORD.into()).await,
-            Err(Denied::Wrong)
-        );
-        let code = a.code().unwrap();
-        assert_eq!(
-            a.setup(IP, "", &code, FIRST, "short".into()).await,
+            a.setup(IP, "", FIRST, "short".into()).await,
             Err(Denied::Unfit)
         );
-        // Typed by hand.
-        let typed = code.to_lowercase().replace('-', " ");
-        let cookie = a
-            .setup(IP, "", &typed, FIRST, PASSWORD.into())
-            .await
-            .unwrap();
+        let cookie = a.setup(IP, "", FIRST, PASSWORD.into()).await.unwrap();
         assert!(a.session(&cookie).is_some());
         assert_eq!(
-            a.setup(IP, "", &code, FIRST, PASSWORD.into()).await,
+            a.setup(IP, "", FIRST, PASSWORD.into()).await,
             Err(Denied::State)
         );
-        assert!(a.code().is_none());
+        assert!(!a.needs_setup());
 
-        // After a restart the password is still there and no code is given out.
+        // After a restart the password is still there and nobody can do the setup again.
         let b = Auth::load(&dir.0, CHEAP).unwrap();
-        assert!(b.code().is_none() && !b.needs_setup());
+        assert!(!b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
         assert!(b.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
     }
@@ -1372,10 +1299,9 @@ mod tests {
     async fn two_setups_at_once_give_one_owner() {
         let dir = Dir::new();
         let a = Auth::load(&dir.0, CHEAP).unwrap();
-        let code = a.code().unwrap();
         let (x, y) = tokio::join!(
-            a.setup(IP, "", &code, "one", "first password".into()),
-            a.setup(OTHER, "", &code, "two", "second password".into())
+            a.setup(IP, "", "one", "first password".into()),
+            a.setup(OTHER, "", "two", "second password".into())
         );
         assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1);
     }
@@ -1597,7 +1523,7 @@ mod tests {
             // The second time it is a new file already.
             for _ in 0..2 {
                 let a = Auth::load(&dir.0, CHEAP).unwrap();
-                assert!(!a.needs_setup() && a.code().is_none());
+                assert!(!a.needs_setup());
                 assert_ne!(std::fs::read_to_string(&path).unwrap(), text);
                 // The version before can still read it.
                 let now = std::fs::read_to_string(&path).unwrap();
@@ -1800,13 +1726,12 @@ mod tests {
             passes: 2,
         };
         let a = Auth::load(&dir.0, cost).unwrap();
-        let code = a.code().unwrap();
         let bad = ["", " ", "a\nb", "a\"b", &"x".repeat(33)[..]];
         for name in bad {
-            let r = a.setup(IP, "", &code, name, PASSWORD.into()).await;
+            let r = a.setup(IP, "", name, PASSWORD.into()).await;
             assert_eq!(r, Err(Denied::UserName), "{name:?}");
         }
-        let c = a.setup(IP, "", &code, " Zoë ", PASSWORD.into()).await;
+        let c = a.setup(IP, "", " Zoë ", PASSWORD.into()).await;
         let me = a.session(&c.unwrap()).unwrap();
         assert_eq!(me.name, "Zoë");
         let new = async |name: &str| {
@@ -1866,7 +1791,6 @@ mod tests {
         let mut inner = Inner {
             saved: None,
             nobody: Stored::new("", CHEAP).unwrap(),
-            code: None,
             sessions: vec![],
             throttle: Throttle::default(),
             questions: Questions::default(),

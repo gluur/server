@@ -19,16 +19,8 @@ async fn from_the_first_start_to_the_end_of_a_session() {
         json!({ "setup": true, "signedIn": false, "user": null, "passkeys": false })
     );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
-    assert_eq!(
-        c.setup("AAAA-AAAA", PASSWORD).await.0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        c.setup(&server.code(), "short").await.0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(c.setup(&server.code(), PASSWORD).await.0, StatusCode::OK);
-    server.output.wait("The setup code is no longer needed.");
+    assert_eq!(c.setup("short").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(c.setup(PASSWORD).await.0, StatusCode::OK);
     let mut state = c.call("GET", "/api/state", None).await.1;
     let user = state["user"].take();
     assert_eq!(
@@ -38,7 +30,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     assert_eq!(user["name"], "admin");
     assert_eq!(user["rights"].as_array().unwrap().len(), 8);
     assert_eq!(
-        server.client().setup(&server.code(), PASSWORD).await.0,
+        server.client().setup(PASSWORD).await.0,
         StatusCode::CONFLICT
     );
 
@@ -340,86 +332,46 @@ async fn a_login_needs_the_code_of_the_app() {
 }
 
 #[tokio::test]
-async fn the_setup_code_in_a_file_stays_valid_until_the_setup() {
-    use std::os::unix::fs::{MetadataExt, symlink};
-    let dir = common::Dir::new();
-    let (file, other) = (dir.0.join("setup-code"), dir.0.join("other"));
-    // What is there already is replaced, and a link is not followed.
-    std::fs::write(&other, "untouched").unwrap();
-    symlink(&other, &file).unwrap();
-    let options = ["--setup-code-file", file.to_str().unwrap()];
-    let mut server = Server::with(&options);
-    let kept = server.dir.0.join("setup-code");
-    let code = server.code();
-    assert_eq!(code.len(), 14);
-    let is_there = || {
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        (text == format!("{code}\n")).then_some(())
-    };
-    common::eventually("the file", is_there);
-    for f in [&file, &kept] {
-        let m = std::fs::symlink_metadata(f).unwrap();
-        assert!(m.is_file() && m.mode() & 0o777 == 0o600);
-    }
-    assert_eq!(std::fs::read_to_string(&other).unwrap(), "untouched");
-
-    // The web role starts again.
-    let role = server.role("web").unwrap();
-    let pid = rustix::process::Pid::from_raw(role.cast_signed()).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    common::eventually("a new web role", || {
-        server.role("web").filter(|new| *new != role)
-    });
-    common::eventually("the same code twice", || {
-        let text = server.output.text();
-        (text.matches(&format!("Setup code: {code}")).count() == 2).then_some(())
-    });
-    is_there().expect("the same code in the file");
-
-    // The device restarts, and /run is empty.
-    std::fs::remove_file(&file).unwrap();
-    server.restart(&options);
-    assert_eq!(server.code(), code);
-    common::eventually("the file is there again", is_there);
-    let mut c = server.client();
-    assert_eq!(
-        c.setup("ABCD-EFGH-JKMN", PASSWORD).await.0,
-        StatusCode::FORBIDDEN
-    );
-    // As a person may type it.
-    let typed = code.to_lowercase().replace('-', " ");
-    assert_eq!(c.setup(&typed, PASSWORD).await.0, StatusCode::OK);
-    common::eventually("the files go", || {
-        (!file.exists() && !kept.exists()).then_some(())
-    });
-    assert_eq!(
-        std::fs::read_dir(&dir.0).unwrap().count(),
-        1,
-        "only the other file"
-    );
-
-    // The power went after the user was stored and before the code was removed, or `import-config` made the user.
-    std::fs::write(&kept, format!("{code}\n")).unwrap();
-    server.restart(&options);
-    common::eventually("the old code goes", || (!kept.exists()).then_some(()));
-    assert!(!file.exists() && !server.output.text().contains("Setup code"));
-    assert_eq!(
-        server.client().setup(&code, PASSWORD).await.0,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(server.client().login(PASSWORD).await.0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn without_a_file_each_start_has_another_setup_code() {
+async fn the_setup_waits_for_the_first_visitor_and_never_comes_back() {
     let mut server = Server::start();
-    let code = server.code();
-    assert_eq!(code.len(), 9);
-    assert!(!server.dir.0.join("setup-code").exists());
+    server.output.wait("web: there is no user yet");
+    // Off and on again before anybody came.
     server.restart(&[]);
-    assert_ne!(server.code(), code);
-    assert_eq!(
-        server.client().setup(&code, PASSWORD).await.0,
-        StatusCode::FORBIDDEN
-    );
+    let mut late = server.client();
+    let state = async |c: &mut gluur_client::Client| {
+        c.call("GET", "/api/state", None).await.1["setup"].take()
+    };
+    assert_eq!(state(&mut late).await, true);
+    // Another site cannot do it with the browser of the owner.
+    let foreign = Request::builder()
+        .method("POST")
+        .uri("/api/setup")
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body(Full::from(json!({ "password": PASSWORD }).to_string()))
+        .unwrap();
+    assert_eq!(late.send(foreign).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(state(&mut late).await, true);
+
+    let mut c = server.client();
+    let body = json!({ "name": "Zoë", "password": PASSWORD });
+    let (status, _) = c.call("POST", "/api/setup", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    server.output.wait("web: the setup is done, from 127.0.0.1");
+    for _ in 0..2 {
+        // Who still has the page open is too late, also after a restart.
+        assert_eq!(state(&mut late).await, false);
+        assert_eq!(late.setup("another password").await.0, StatusCode::CONFLICT);
+        assert_eq!(
+            late.login("another password").await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            server.client().login_as("zoë", PASSWORD).await.0,
+            StatusCode::OK
+        );
+        server.restart(&[]);
+        late = server.client();
+    }
+    assert!(!server.output.text().contains("no user yet"));
 }

@@ -32,9 +32,9 @@ cd /t
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: '$2' and not '$3'"; fi; }
 import() { ./gluur import-config --from /card --state state --system-out state/system >import.txt 2>&1; code=$?; }
 owner() { stat -c '%u:%g %a' state/$1; }
-begin() { ./gluur run --board sim --state state --setup-code-file /t/setup-code --listen 127.0.0.1:8443 >server.txt 2>&1 & P=$!; n=0; until grep -q 'web: listening' server.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; }
+begin() { ./gluur run --board sim --state state --listen 127.0.0.1:8443 >server.txt 2>&1 & P=$!; n=0; until grep -q 'web: listening' server.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; }
 # An administrator logs in with this password.
-login() { printf '%s' "$1" >gluur-peep.password; ./gluur-peep 127.0.0.1:8443 - api GET /api/users 2>&1 | grep -c '"admin"'; }
+login() { printf '%s' "$1" >gluur-peep.password; ./gluur-peep 127.0.0.1:8443 api GET /api/users 2>&1 | grep -c '"admin"'; }
 stop() { kill $P; wait $P; sleep 1; }
 admin() { printf '[admin]\r\nname = "admin"\r\npassword = "%s"\r\n' "$1"; }
 dd if=/dev/zero of=fat bs=1M count=8 2>/dev/null; mkdosfs -n GLUUR-CONF fat >/dev/null
@@ -42,8 +42,6 @@ card() { mount -t vfat -o loop,nosuid,nodev,noexec,umask=077$1 fat /card || echo
 
 echo "== a new device"
 card; import; is "nothing to do" "$code $(ls state 2>/dev/null)" "0 "
-# The device ran before without a user, so there is a setup code.
-mkdir -m 700 state; echo ABCD-EFGH-JKMN >state/setup-code; chmod 600 state/setup-code
 cp tls.crt /card/TLS.CRT; cp tls.key /card/tls.key
 { admin "first password"; printf '[device]\r\nhostname = "kvm-1"\r\n[ssh]\r\nenabled = false\r\n[network]\r\nmode = "fixed"\r\naddress = "192.0.2.10/24"\r\n'; } >/card/GLUUR.TOML
 import; is "imported" $code 0; cat import.txt
@@ -58,8 +56,7 @@ is "no note is left" "$(ls state/imported 2>/dev/null)" ""
 
 echo "== the server with it"
 begin
-is "no setup code" "$(grep -c '^Setup code' server.txt)" 0
-is "the setup code from before is gone" "$(ls state/setup-code setup-code 2>/dev/null)" ""
+is "nobody else can do the setup" "$(grep -c 'there is no user yet' server.txt)" 0
 is "the certificate" "$(grep -c "$(cat fingerprint)" server.txt)" 1
 is "the administrator logs in" "$(login "first password")" 1; stop; cat server.txt
 

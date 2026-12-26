@@ -455,7 +455,6 @@ fn with_cookie(value: &str, keep: bool) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Setup {
-    code: String,
     /// Of the first user.
     #[serde(default)]
     name: Option<String>,
@@ -469,12 +468,8 @@ async fn setup(
     Given(b): Given<Setup>,
 ) -> Result<Response, Refusal> {
     let (ip, name) = (ends.remote.ip(), b.name.as_deref().unwrap_or(FIRST));
-    let c = app
-        .auth
-        .setup(ip, &browser, &b.code, name, b.password)
-        .await?;
-    app.hide_code();
-    crate::log("the setup is done");
+    let c = app.auth.setup(ip, &browser, name, b.password).await?;
+    crate::log(&format!("the setup is done, from {}", ip.to_canonical()));
     Ok(with_cookie(&c, true))
 }
 

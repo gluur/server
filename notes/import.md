@@ -25,19 +25,10 @@ The same file once more is a new wish when the first one was removed: the owner 
 - A password hash must have the cost of our own. Another one would take another time to check, which would tell a stranger that the user exists.
 - Keys for SSH may have no options, because these can start programs.
 
-## The setup code
+## Without `[admin]`
 
-Without `[admin]` the first user is made in the browser with the setup code, and that was only in the system log. With `--setup-code-file <file>` the starting process (root) also writes it to
-that file, mode 600, in one step. The image copies it into `result.txt` on the FAT partition, so only who holds the card, or is root on the device, can read it.
-
-- With this option the starting process makes the code and keeps it in `STATE/setup-code` (root, 600). The web role gets it over their link at each start, because it has to compare it, but cannot
-  read the file. So the code stays the same until there is a user: the owner takes the card out to read it, and that is a restart. Without the option each start of the web role has a new code.
-- The order: the web role says that it waits for this code; it is stored; then it appears in the file. When there is a user, also one from `import-config`, the web role says so and both files go. A
-  power cut in between is made good at the next start, because the web role says it at each start. A user that is stored makes the code worthless in any case.
-- It has 12 characters, about 59 bits, instead of 8 (40 bits). The limit on wrong tries is for each address and in memory only, so a restart or many addresses give more guesses. With 59 bits
-  that does not matter: a thousand guesses per second for ten years have a chance of 1 to 2 million.
-- The file goes at the end and at each start until the web role is ready. A server that is killed leaves it, with the right code. It still belongs in `/run`.
-- When the file is gone, the image should remove the code from `result.txt`, so that nobody tries it.
+The first visitor of the page makes the administrator. There is no code for that. So until then everybody who can reach the device can take it over. A
+person who did not want that uses `[admin]`. Who comes too late sees that somebody else was faster, the log has the address of the first one, and `[admin]` is also the way back.
 
 ## Tests
 

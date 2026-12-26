@@ -30,7 +30,7 @@ a PC and watches: one viewer over WebRTC, one without WebRTC, and three at once.
 packets that were lost when they were first sent, and breaks in the video. Losses that were repaired are not errors.
 
     card:  sh card-live.sh 90 30
-    PC:    ./gluur-peep <address>:8443 <setup code> 30 10
+    PC:    ./gluur-peep <address>:8443 30 10
 
 Result on the PCIe card (2026-12-25), one network hop away, still text screen at about 500 kbit/s: passed.
 
@@ -64,7 +64,7 @@ groups. Each picture is a complete one, so a still screen needs the whole bit ra
 then with three.
 
     card:  sh card-live.sh load
-    PC:    ./gluur-peep <address>:8443 <setup code> 30 8 load 9
+    PC:    ./gluur-peep <address>:8443 30 8 load 9
 
 Result on the PCIe card (2026-12-25): passed, all nine runs. Pictures per second, kbit/s; the part of the processor for the web role and
 for everything; with three viewers the longest gap. No packet was lost or thrown away, and the engine did every packet when it was on.

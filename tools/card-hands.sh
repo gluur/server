@@ -67,15 +67,14 @@ server() {
     pid=$!
     echo $pid >server.pid
     tries=0
-    until grep -q '^Setup code' "$log" || [ $tries = 30 ]; do sleep 1; tries=$((tries + 1)); done
-    code=$(sed -n 's/^Setup code: //p' "$log")
-    [ -n "$code" ] || { say "FAIL  the server does not start"; cat "$log"; finish; exit 1; }
+    until grep -q 'web: listening' "$log" || [ $tries = 30 ]; do sleep 1; tries=$((tries + 1)); done
+    grep -q 'web: listening' "$log" || { say "FAIL  the server does not start"; cat "$log"; finish; exit 1; }
     sleep 3
     if [ -n "$USB_ID" ] && [ -z "$(cat "$G/gluur/UDC" 2>/dev/null)" ]; then
         say "FAIL  the server made no USB device: $(grep -i 'usb' "$log" | tail -n 2)"; finish; exit 1
     fi
 }
-watch() { ./gluur-peep 127.0.0.1:8443 "$code" "$@" 2>&1 | tee -a "$here/hands-steps.txt"; }
+watch() { ./gluur-peep 127.0.0.1:8443 "$@" 2>&1 | tee -a "$here/hands-steps.txt"; }
 stop() {
     grep '^start: \|^input: \|^drive: ' "$log" | grep -v 'video role ended' | sed 's/^/log   /' | tail -n 40 | tee -a "$here/hands-steps.txt"
     kill $pid 2>/dev/null
@@ -150,7 +149,7 @@ writes)
 serve)
     need_usb
     server
-    say "info  https://<address of the card>:8443, setup code $code"
+    say "info  https://<address of the card>:8443"
     n=0
     while [ $n -lt "${SECONDS_LONG:-1800}" ] && kill -0 $pid 2>/dev/null; do sleep 1; n=$((n + 1)); done
     stop

@@ -48,7 +48,7 @@ echo "== roles, as on a card"
 echo "== server"
 BOARD=sim sh card-live.sh 45 30 >live.txt 2>&1 &
 n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 30 4
+./gluur-peep 127.0.0.1:8443 30 4
 wait
 cat live.txt
 echo "== the other tests of the card"
@@ -56,11 +56,11 @@ BOARD=sim sh card-live.sh roles
 rm live.txt; touch live.txt
 BOARD=sim sh card-live.sh load60 >live.txt 2>&1 &
 n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" 60 4 load 2 1
+./gluur-peep 127.0.0.1:8443 60 4 load 2 1
 wait
 cat live.txt
-echo "== the setup code is always there"
-for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >code.txt 2>&1; grep -q '^Setup code' code.txt && echo "ok    code $i" || { echo "FAIL  no code $i"; cat code.txt; }; done
+echo "== it always starts"
+for i in 1 2 3 4 5 6 7 8; do BOARD=sim sh card-live.sh 1 30 >start.txt 2>&1; grep -q '^ok .*the server runs' start.txt && echo "ok    start $i" || { echo "FAIL  no start $i"; cat start.txt; }; done
 echo "== the steps, one by one"
 export BOARD=sim
 for s in a 1 2 3a 3b 4a 4b 5 6a 6b c1 f3; do sh card-steps.sh $s; done
@@ -76,17 +76,9 @@ mkdir -p old/web; echo '# old' >old/web/tls.key; chmod 600 old/web/tls.key
 ./gluur run --board sim --state old --listen 127.0.0.1:8444 & sleep 8; kill $!; sleep 1
 ls -ln old old/web
 echo "== the virtual drive"
-./gluur run --board sim --state drive --images /tmp/test/images --setup-code-file /tmp/test/setup-code --listen "[::]:8445" >drive.txt 2>&1 & P=$!
-n=0; until [ -e setup-code ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-if [ "$(stat -c '%u:%g %a' setup-code)" = "0:0 600" ]; then echo "ok    only root can read the setup code"; else echo "FAIL  the setup code: $(stat -c '%u:%g %a' setup-code)"; fi
-if [ "$(stat -c '%u:%g %a' drive/setup-code)" = "0:0 600" ]; then echo "ok    also where it survives a restart"; else echo "FAIL  the kept code: $(stat -c '%u:%g %a' drive/setup-code)"; fi
-code=$(cat setup-code); kill -9 $P; sleep 2; rm setup-code
-./gluur run --board sim --state drive --images /tmp/test/images --setup-code-file /tmp/test/setup-code --listen "[::]:8445" >drive.txt 2>&1 & P=$!
-n=0; until [ -e setup-code ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-if [ "$(cat setup-code)" = "$code" ]; then echo "ok    the setup code is the same after a restart"; else echo "FAIL  another setup code after a restart"; fi
+./gluur run --board sim --state drive --images /tmp/test/images --listen "[::]:8445" >drive.txt 2>&1 & P=$!
 n=0; until grep -q 'web: listening' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-./gluur-peep 127.0.0.1:8445 "$code" drive
-if [ -e setup-code ] || [ -e drive/setup-code ]; then echo "FAIL  the setup code is left"; else echo "ok    the setup code goes away after the setup"; fi
+./gluur-peep 127.0.0.1:8445 drive
 kill $P; sleep 1; cat drive.txt drive/sim/sim-drive.log; ls -ln drive/web
 if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the folder for images has the right users"; else echo "FAIL  the folder for images: $(stat -c '%u:%g %a' images)"; fi
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi
@@ -113,7 +105,7 @@ for test in "viewers 5 busy" ${fast:+"choices 3 5" "poor 10" "moving text 6"}; d
     BOARD=sim sh card-live.sh $mode >live.txt 2>&1 & v=$!
     n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
     [ "${test%% *}" = moving ] && printf busy >"$(find live-state -name 'sim-*' | head -n 1 | sed 's|/[^/]*$||')/sim-screen"
-    ./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt)" $test
+    ./gluur-peep 127.0.0.1:8443 $test
     kill $v; wait $v
     if grep -q '^FAIL' live.txt || ! grep -q 'ended by a signal' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%% *}: the script ends in order after a signal"; fi
     if ps | grep -q '[l]ive-state'; then echo "FAIL  the server is left"; else echo "ok    no server is left"; fi
@@ -123,9 +115,8 @@ for test in ${fast:+"load short/30 3 load 3" "starts 2/30 3 load 2 1"}; do
     # shellcheck disable=SC2086
     BOARD=sim sh card-live.sh ${test%/*} >live.txt 2>&1 & v=$!
     n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
-    # Each server of these has a code of its own only when the state is new, and here it stays.
     # shellcheck disable=SC2086
-    ./gluur-peep 127.0.0.1:8443 "$(sed -n 's/^Setup code: //p' live.txt | head -n 1)" ${test#*/}
+    ./gluur-peep 127.0.0.1:8443 ${test#*/}
     wait $v
     if grep -q '^FAIL' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%/*}: the script ends by itself"; fi
 done
@@ -136,29 +127,29 @@ begin() { ./gluur-test run --board sim --state up --versions ${V:-/tmp/test/vers
 # Waits until a line is there so often.
 says() { n=0; until [ "$(grep -c "$2" up.txt)" -ge "$1" ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; if [ $n -lt 60 ]; then echo "ok    $1 times: $2"; else echo "FAIL  not $1 times: $2"; fi; }
 none() { n=0; while ps | grep -q '[v]ersions'; do [ $n = 20 ] && break; sleep 1; n=$((n + 1)); done; if [ $n -lt 20 ]; then echo "ok    no process is left"; else echo "FAIL  left:"; ps | grep '[v]ersions'; fi; }
-: >up.txt; begin; says 1 '^Setup code'
-./gluur-peep $A "$(sed -n 's/^Setup code: //p' up.txt)" update good.update
-says 2 'web: listening'; ./gluur-peep $A - visit 9.0.1; says 1 'version 9.0.1 works and stays'
+: >up.txt; begin; says 1 'web: listening'
+./gluur-peep $A update good.update
+says 2 'web: listening'; ./gluur-peep $A visit 9.0.1; says 1 'version 9.0.1 works and stays'
 if [ "$(stat -c '%u:%g %a' versions/9.0.1/gluur)" = "0:0 755" ]; then echo "ok    the new program belongs to root"; else echo "FAIL  $(stat -c '%u:%g %a' versions/9.0.1/gluur)"; fi
-./gluur-peep $A - update broken.update
-says 3 'web: listening'; ./gluur-peep $A - visit 9.0.1
-./gluur-peep $A - update next.update; says 4 'web: listening'
+./gluur-peep $A update broken.update
+says 3 'web: listening'; ./gluur-peep $A visit 9.0.1
+./gluur-peep $A update next.update; says 4 'web: listening'
 # As in a power cut, twice before anybody could look.
 for i in 5 6; do kill -9 $P; none; begin; says $i 'web: listening'; done
-says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-peep $A - visit 9.0.1
-if ./gluur-peep $A - update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
+says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-peep $A visit 9.0.1
+if ./gluur-peep $A update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
 kill $P; none; cat up.txt; ls -ln versions versions/*; cat versions/retired
 echo "== the partition for data is missing, or can only be read"
 mkdir ro; mount -t tmpfs -o size=20m none ro; cp -r versions ro/; mount -o remount,ro ro
 for V in /dev/null/versions /tmp/test/ro/versions /tmp/test/ro/new; do
     : >up.txt; begin --images "$V/images"; says 1 'web: listening'; says 1 'no images, because'
     if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=0.1.0; fi
-    ./gluur-peep $A - visit $v; kill $P; none; grep '^start:' up.txt
+    ./gluur-peep $A visit $v; kill $P; none; grep '^start:' up.txt
 done
 echo "== the partition for the versions is too small for an update"
 mkdir small; mount -t tmpfs -o size=8m none small; mkdir -p small/versions/0.0.9; echo old >small/versions/0.0.9/gluur
 V=/tmp/test/small/versions; : >up.txt; begin; says 1 'web: listening'
-if ./gluur-peep $A - update good.update | grep '"error":"no-room"' >/dev/null; then echo "ok    it does not fit"; else echo "FAIL  not refused"; fi
+if ./gluur-peep $A update good.update | grep '"error":"no-room"' >/dev/null; then echo "ok    it does not fit"; else echo "FAIL  not refused"; fi
 if [ -e $V/0.0.9/gluur ] && [ "$(ls $V)" = 0.0.9 ]; then echo "ok    nothing was changed"; else echo "FAIL  $(ls $V)"; fi
 kill $P; none
 echo "== end"

@@ -100,8 +100,9 @@ function onSubmit(form, send) {
 
 onSubmit(setup, async () => {
   if (value("setup-password") !== value("setup-again")) return "The passwords are not the same.";
-  const r = await call("POST", "/api/setup", { code: value("setup-code"), name: value("setup-name"), password: value("setup-password") });
-  if (!r.ok) return problem(r, "That code is not right.");
+  const r = await call("POST", "/api/setup", { name: value("setup-name"), password: value("setup-password") });
+  if (r.error === "state") return "Somebody else has just set up this device. If you do not know who, make your own administrator with gluur.toml on its card.";
+  if (!r.ok) return problem(r, "");
   await start();
   return "";
 });

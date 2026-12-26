@@ -42,8 +42,6 @@ form { display: grid; }
 label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .hint { color: var(--quiet); font-size: .875rem; margin-top: .25rem; }
 .problem { color: var(--problem); min-height: 1.5rem; margin: .5rem 0; }
-.code { font-family: ui-monospace, monospace; font-size: 1.25rem; letter-spacing: .1em; text-transform: uppercase; }
-.code::placeholder { color: var(--quiet); opacity: .7; }
 .plain { padding: 2rem; }
 
 /* Setup and login */

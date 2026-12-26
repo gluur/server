@@ -11,15 +11,15 @@
 #   sh card-live.sh poor                                         one server for at most five minutes; also a screen that does not change needs much
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
-# Then on a PC, with the code that this prints:
-#   ./gluur-peep <address>:8443 <setup code> <pictures/s> 10
-#   ./gluur-peep <address>:8443 <setup code> 30 8 load 9
-#   ./gluur-peep <address>:8443 <setup code> 60 8 load 2 1      for load60
-#   ./gluur-peep <address>:8443 <setup code> 30 5 load 10 1     for starts
-#   ./gluur-peep <address>:8443 <setup code> viewers 50 [busy]  for viewers
-#   ./gluur-peep <address>:8443 <setup code> choices            for choices, then stop the server with a signal
-#   ./gluur-peep <address>:8443 <setup code> moving <name>      for choices too, with a picture that moves; <name> says what
-#   ./gluur-peep <address>:8443 <setup code> poor               for poor, or for choices with a picture that moves
+# Then on a PC:
+#   ./gluur-peep <address>:8443 <pictures/s> 10
+#   ./gluur-peep <address>:8443 30 8 load 9
+#   ./gluur-peep <address>:8443 60 8 load 2 1      for load60
+#   ./gluur-peep <address>:8443 30 5 load 10 1     for starts
+#   ./gluur-peep <address>:8443 viewers 50 [busy]  for viewers
+#   ./gluur-peep <address>:8443 choices            for choices, then stop the server with a signal
+#   ./gluur-peep <address>:8443 moving <name>      for choices too, with a picture that moves; <name> says what
+#   ./gluur-peep <address>:8443 poor               for poor, or for choices with a picture that moves
 #
 # It never makes a USB device, and the server gets no lines for the power buttons.
 #
@@ -115,10 +115,6 @@ serve() {
     pid=$!
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
-    # It comes from another process, a moment later. There is none if an earlier server of this test was set up already.
-    code=0
-    while ! grep -q '^Setup code' "$log" && [ ! -e "$state/web/auth.toml" ] && [ $code -lt 10 ]; do sleep 1; code=$((code + 1)); done
-    grep '^Setup code' "$log"
     if [ $tries -lt 20 ]; then echo "ok    $name: the server runs after $tries s"; else echo "FAIL  $name: the server does not run"; left=0; fi
     [ $tries -lt 20 ] && sleep 2 && rights
     phases=""

@@ -137,10 +137,6 @@ impl Server {
         (child, output, address)
     }
 
-    pub fn code(&self) -> String {
-        self.output.wait("Setup code: ")
-    }
-
     /// What the simulated screen does, see `board_sim::screen_file`.
     pub fn screen(&self, kind: &str) {
         std::fs::write(self.dir.0.join("sim/sim-screen"), kind).unwrap();
@@ -191,7 +187,7 @@ impl Server {
     /// A client that did the setup.
     pub async fn owner(&self) -> Client {
         let mut c = self.client();
-        let (status, _) = c.setup(&self.code(), PASSWORD).await;
+        let (status, _) = c.setup(PASSWORD).await;
         assert_eq!(status, StatusCode::OK);
         c
     }

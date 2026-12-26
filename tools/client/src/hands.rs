@@ -539,7 +539,7 @@ pub fn look(id: &str) -> u32 {
 
 /// The tests on a computer that may be in use for something else: it starts no program, writes no file, and opens only what belongs to the
 /// USB device with these numbers.
-pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) -> u32 {
+pub async fn attached(address: SocketAddr, id: &str, parts: &str) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
@@ -558,7 +558,7 @@ pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) ->
     let Some(events) = take(&mut r, &computer).await else {
         return r.failed;
     };
-    let Some(mut c) = enter(address, code, &password()).await else {
+    let Some(mut c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };
@@ -594,18 +594,12 @@ pub async fn attached(address: SocketAddr, code: &str, id: &str, parts: &str) ->
 
 /// On the device itself, where commands of the shell may be used. `part` is what to do: `all` in tools/test-hands.sh, where the device is
 /// its own computer, and the others in tools/card-hands.sh.
-pub async fn run(
-    address: SocketAddr,
-    code: &str,
-    lines: &Path,
-    part: &str,
-    id: Option<&str>,
-) -> u32 {
+pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let Some(mut c) = enter(address, code, &password()).await else {
+    let Some(mut c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };

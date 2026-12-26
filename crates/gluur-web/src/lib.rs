@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gluur_core::board::OpenPacketCrypto;
-use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_core::handoff::{self, ToRole};
 use socket2::{Domain, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket, UnixStream};
@@ -37,7 +37,6 @@ use auth::{Auth, Cost};
 use cert::Certificate;
 use hub::{Hub, ToHub};
 
-pub use auth::{is_setup_code, setup_code};
 pub use http::API;
 pub use rights::{Need, Rights};
 
@@ -56,8 +55,6 @@ pub struct Config {
     pub network: bool,
     /// Somebody can choose the quality of the video.
     pub quality: bool,
-    /// The code for the first setup. `None`: make one.
-    pub code: Option<String>,
     /// Protects video packets, if the board has something for that.
     pub crypto: Option<OpenPacketCrypto>,
     /// Hand several video packets to the kernel at once, if it can do that.
@@ -70,16 +67,9 @@ struct App {
     hub: mpsc::Sender<ToHub>,
     screen: watch::Receiver<hub::Screen>,
     desk: watch::Receiver<hub::Desk>,
-    control: Arc<UnixStream>,
     updates: Arc<update::Updates>,
     images: media::Images,
     network: Arc<network::Net>,
-}
-
-impl App {
-    fn hide_code(&self) {
-        let _ = handoff::send_from_web(&*self.control, &FromWeb::HideCode);
-    }
 }
 
 pub(crate) fn log(text: &str) {
@@ -173,20 +163,18 @@ async fn web(
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
     let images = media::Images::load(config.images.as_deref());
-    let mut auth = Auth::load(&config.state, Cost::default())?;
-    if let Some(code) = &config.code {
-        auth = auth.with_code(code);
-    }
+    let auth = Auth::load(&config.state, Cost::default())?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
     let udp = UdpSocket::from_std(udp)?;
 
     // It keeps the borders between messages, unlike a real stream, but waiting for it works the same.
     let control = Arc::new(stream(config.control)?);
-    let code = auth.code().map_or(FromWeb::HideCode, FromWeb::ShowCode);
-    handoff::send_from_web(&*control, &code)?;
     log(&format!("listening on https://{address}"));
     log(&format!("certificate SHA-256 {}", certificate.info().0));
+    if auth.needs_setup() {
+        log("there is no user yet: the first visitor of the page makes the administrator");
+    }
 
     let (to_hub, commands) = mpsc::channel(256);
     let (screen_in, screen) = watch::channel(hub::Screen::default());
@@ -208,7 +196,6 @@ async fn web(
         hub: to_hub.clone(),
         screen,
         desk,
-        control: control.clone(),
         updates: updates.clone(),
         images,
         network: network.clone(),
@@ -243,8 +230,6 @@ async fn links(
         let command = match message {
             None => return Ok(()),
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
-            // Only the first message, and that was read before.
-            Some(ToRole::Code(_)) => continue,
             Some(ToRole::VideoStuck(is)) => ToHub::VideoStuck(is),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),

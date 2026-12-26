@@ -29,17 +29,11 @@ pub enum ToRole {
     Net(OwnedFd),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
-    /// For the web role, as its first message: the code for the first setup.
-    Code(String),
 }
 
 /// From the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromWeb {
-    /// Show this code to the person at the device. It is needed for the first setup.
-    ShowCode(String),
-    /// The setup is done.
-    HideCode,
     /// Start the update role and connect it with us.
     Update,
     /// Somebody uses this version, so it stays.
@@ -73,11 +67,6 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Net(fd) => (6, fd),
         ToRole::VideoStuck(is) => {
             rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
-            return Ok(());
-        }
-        ToRole::Code(code) => {
-            let data = [&[7], code.as_bytes()].concat();
-            rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
             return Ok(());
         }
     };
@@ -115,12 +104,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         _ => None,
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    let length = match data[0] {
-        5 => 2,
-        7 => got.bytes,
-        _ => 1,
-    };
-    if got.bytes != length
+    if got.bytes != if data[0] == 5 { 2 } else { 1 }
         || got
             .flags
             .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
@@ -129,10 +113,6 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     }
     match (data[0], fd) {
         (5, None) if data[1] < 2 => Ok(Some(ToRole::VideoStuck(data[1] == 1))),
-        (7, None) => match str::from_utf8(&data[1..got.bytes]) {
-            Ok(code) => Ok(Some(ToRole::Code(code.to_owned()))),
-            Err(_) => bad("bad code"),
-        },
         (1, Some(fd)) => Ok(Some(ToRole::Video(fd))),
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
@@ -145,11 +125,6 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
 pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
     let mut data = Vec::with_capacity(MAX);
     match message {
-        FromWeb::ShowCode(code) => {
-            data.push(1);
-            data.extend_from_slice(code.as_bytes());
-        }
-        FromWeb::HideCode => data.push(2),
         FromWeb::Update => data.push(3),
         FromWeb::Keep => data.push(4),
         FromWeb::Back => data.push(5),
@@ -178,7 +153,7 @@ pub fn receive_stuck(from: impl AsFd) -> io::Result<Option<bool>> {
     }
 }
 
-/// The next message from the web role. `None` means that it ended. The code may only have characters that are safe to print.
+/// The next message from the web role. `None` means that it ended.
 pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
     let mut data = [0; MAX];
     // With TRUNC the result is the real length, also when it did not fit.
@@ -189,18 +164,6 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad message from the web role");
     let data = data.get(..n).ok_or_else(bad)?;
     match data {
-        [1, code @ ..] if (4..=16).contains(&code.len()) => {
-            if !code
-                .iter()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'-')
-            {
-                return Err(bad());
-            }
-            Ok(Some(FromWeb::ShowCode(
-                String::from_utf8_lossy(code).into_owned(),
-            )))
-        }
-        [2] => Ok(Some(FromWeb::HideCode)),
         [3] => Ok(Some(FromWeb::Update)),
         [4] => Ok(Some(FromWeb::Keep)),
         [5] => Ok(Some(FromWeb::Back)),
@@ -226,31 +189,18 @@ mod tests {
         let mut got = String::new();
         UnixStream::from(b).read_to_string(&mut got).unwrap();
         assert_eq!(got, "hi");
-        send_to_role(&starter, ToRole::Code("ABCD-2345".into())).unwrap();
-        assert!(
-            matches!(receive_in_role(&role).unwrap(), Some(ToRole::Code(c)) if c == "ABCD-2345")
-        );
         drop(starter);
         assert!(receive_in_role(&role).unwrap().is_none());
     }
 
     #[test]
-    fn only_clean_codes_are_shown() {
+    fn only_known_messages_arrive() {
         let (starter, web) = pair().unwrap();
-        let plain = [
-            FromWeb::HideCode,
-            FromWeb::Update,
-            FromWeb::Keep,
-            FromWeb::Back,
-        ];
-        for m in plain
-            .into_iter()
-            .chain([FromWeb::ShowCode("ABCD-2345".into())])
-        {
+        for m in [FromWeb::Update, FromWeb::Keep, FromWeb::Back] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
         }
-        for bad in [&b"\x01AB\x1b[2J"[..], b"\x01", b"\x06", b"\x03x", &[1; 200]] {
+        for bad in [&b"\x01"[..], b"\x02", b"\x06", b"\x03x", &[1; 200]] {
             rustix::net::send(&web, bad, SendFlags::empty()).unwrap();
             assert!(receive_from_web(&starter).is_err(), "{bad:?}");
         }

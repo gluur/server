@@ -15,13 +15,14 @@ use crate::Report;
 /// The password of the setup, for later visits. It is random, so that no device is left with one that others know.
 const KEPT: &str = "gluur-peep.password";
 
-/// Sets up the server, or logs in when the code is `-`. Returns the password too.
-pub async fn enter(address: SocketAddr, code: &str) -> (Client, String) {
+/// Sets up the server, or logs in when it has a user. Returns the password too.
+pub async fn enter(address: SocketAddr) -> (Client, String) {
     let mut c = Client {
         address,
         cookie: None,
     };
-    let (status, password) = if code == "-" {
+    let (_, state) = c.call("GET", "/api/state", None).await;
+    let (status, password) = if state["setup"] == false {
         let password = std::fs::read_to_string(KEPT).expect(KEPT);
         (c.login(&password).await.0, password)
     } else {
@@ -30,18 +31,18 @@ pub async fn enter(address: SocketAddr, code: &str) -> (Client, String) {
         let file = o.write(true).create(true).truncate(true).mode(0o600);
         let mut file = file.open(KEPT).expect(KEPT);
         file.write_all(password.as_bytes()).expect(KEPT);
-        (c.setup(code, &password).await.0, password)
+        (c.setup(&password).await.0, password)
     };
     assert!(status.is_success(), "no login: {status}");
     (c, password)
 }
 
-pub async fn update(address: SocketAddr, code: &str, file: &str) -> u32 {
+pub async fn update(address: SocketAddr, file: &str) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let (mut c, password) = enter(address, code).await;
+    let (mut c, password) = enter(address).await;
     let password = json!({ "password": password });
     let (_, body) = c.call("POST", "/api/update/permit", Some(password)).await;
     let request = Request::builder()
@@ -62,12 +63,12 @@ pub async fn update(address: SocketAddr, code: &str, file: &str) -> u32 {
 }
 
 /// Opens the page as a person does, and checks the version.
-pub async fn visit(address: SocketAddr, code: &str, version: &str) -> u32 {
+pub async fn visit(address: SocketAddr, version: &str) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let (mut c, _) = enter(address, code).await;
+    let (mut c, _) = enter(address).await;
     let _page = c.page().await;
     let (_, info) = c.call("GET", "/api/update", None).await;
     r.check(info["version"] == version, &format!("it runs {info}"));

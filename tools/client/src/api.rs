@@ -7,18 +7,12 @@ use serde_json::Value;
 use crate::Report;
 
 /// Prints the answer. An empty `password` in the body becomes the one of the setup.
-pub async fn call(
-    address: SocketAddr,
-    code: &str,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-) -> u32 {
+pub async fn call(address: SocketAddr, method: &str, path: &str, body: Option<&str>) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let (mut c, password) = crate::update::enter(address, code).await;
+    let (mut c, password) = crate::update::enter(address).await;
     let mut body: Option<Value> = body.map(|b| serde_json::from_str(b).expect("JSON"));
     if let Some(p) = body.as_mut().and_then(|b| b.get_mut("password")) {
         *p = password.into();

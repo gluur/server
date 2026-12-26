@@ -112,8 +112,8 @@ impl Client {
         (r.status(), body)
     }
 
-    pub async fn setup(&mut self, code: &str, password: &str) -> (StatusCode, Value) {
-        let body = serde_json::json!({ "code": code, "password": password });
+    pub async fn setup(&mut self, password: &str) -> (StatusCode, Value) {
+        let body = serde_json::json!({ "password": password });
         self.call("POST", "/api/setup", Some(body)).await
     }
 

@@ -274,11 +274,8 @@ impl Tab {
         std::fs::write(file, data.as_str().unwrap()).unwrap();
     }
 
-    async fn setup(&mut self, server: &Server) {
+    async fn setup(&mut self) {
         self.sees("Set up this device").await;
-        // Small letters and a missing dash are fine too.
-        self.write("#setup-code", &server.code().to_lowercase())
-            .await;
         self.write("#setup-password", PASSWORD).await;
         self.write("#setup-again", PASSWORD).await;
         self.click("#setup button").await;
@@ -325,16 +322,14 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.sees("Set up this device").await;
     t.dark(false).await;
     t.picture("setup-light").await;
-    t.write("#setup-code", "AAAA-AAAA").await;
     t.write("#setup-password", PASSWORD).await;
     t.write("#setup-again", "something else").await;
     t.click("#setup button").await;
     t.sees("The passwords are not the same.").await;
     t.js("document.querySelector('#setup-again').value = document.querySelector('#setup-password').value").await;
     t.click("#setup button").await;
-    t.sees("That code is not right.").await;
-    t.js("document.querySelector('#setup').reset()").await;
-    t.setup(&server).await;
+    t.until("document.querySelector('#status').textContent.startsWith('1280')")
+        .await;
 
     // WebRTC, and the picture goes on.
     assert!(
@@ -415,7 +410,7 @@ async fn viewers_stay_for_minutes() {
     const TIME: Duration = Duration::from_secs(150);
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.until("document.querySelector('video').videoWidth === 1280")
         .await;
     let n = "document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames";
@@ -452,7 +447,7 @@ async fn without_webrtc_the_picture_still_comes() {
         &["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
     )
     .await;
-    t.setup(&server).await;
+    t.setup().await;
     t.sees("without WebRTC").await;
     t.until("document.querySelector('canvas').width === 1280")
         .await;
@@ -466,7 +461,7 @@ async fn without_webrtc_the_picture_still_comes() {
 async fn a_person_manages_users() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#settings-open").await;
     t.sees("You are admin.").await;
     t.sees("You. Administrator").await;
@@ -568,7 +563,7 @@ async fn a_person_manages_users() {
 async fn a_person_logs_in_with_codes_from_an_app() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.dark(false).await;
     t.click("#settings-open").await;
     t.sees("Codes are off.").await;
@@ -649,7 +644,7 @@ async fn a_person_logs_in_with_codes_from_an_app() {
 async fn a_person_chooses_the_quality() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     let shows = |fps: u32| {
         format!("document.querySelector('#status').textContent.includes(', {fps} pictures')")
     };
@@ -696,7 +691,7 @@ async fn a_phone_fits_and_touch_works() {
     t.sees("Set up this device").await;
     t.fits(360).await;
     t.picture("phone-setup-dark").await;
-    t.setup(&server).await;
+    t.setup().await;
     t.fits(360).await;
     t.picture("phone-live").await;
     // A tap in the middle.
@@ -739,7 +734,7 @@ async fn a_phone_fits_and_touch_works() {
 async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#power-open").await;
     t.sees("The computer is on.").await;
     t.picture("power").await;
@@ -800,7 +795,7 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
 async fn a_captured_mouse_tells_how_far_it_moved() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#keys-open").await;
     t.sees("Capture mouse").await;
     t.picture("keys").await;
@@ -845,7 +840,7 @@ async fn a_captured_mouse_tells_how_far_it_moved() {
 async fn a_missing_picture_is_explained() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     server.screen("stuck");
     t.sees("sends a signal, but no picture arrives").await;
     t.picture("no-picture").await;
@@ -863,7 +858,7 @@ async fn a_missing_picture_is_explained() {
 async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.dark(false).await;
     t.click("#drive-open").await;
     t.sees("The drive is empty.").await;
@@ -959,7 +954,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
 
     // With a number instead of a name there are no passkeys, and the page says why.
     t.go(&server.address.to_string()).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#settings-open").await;
     t.sees("You opened this page with a number.").await;
     t.until("!document.querySelector('#passkey').checkVisibility()")
@@ -1063,7 +1058,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     let d = updates::Device::start("60");
     let mut t = Tab::open(&d.server, &[]).await;
     t.dark(false).await;
-    t.setup(&d.server).await;
+    t.setup().await;
     t.click("#settings-open").await;
     t.sees("This device runs version 0.1.0.").await;
     t.until("!document.querySelector('#back-part').checkVisibility()")
@@ -1119,7 +1114,7 @@ async fn a_person_installs_an_update_and_goes_back() {
 async fn missing_storage_is_explained() {
     let server = Server::with(&["--versions", "/dev/null/v", "--images", "/dev/null/i"]);
     let mut t = Tab::open(&server, &[]).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#drive-open").await;
     t.sees("The storage for images is missing or damaged").await;
     t.picture("drive-missing").await;
@@ -1135,7 +1130,7 @@ async fn a_person_changes_the_network() {
     let server = Server::with(&["--network-trial", "9"]);
     let mut t = Tab::open(&server, &[]).await;
     t.dark(false).await;
-    t.setup(&server).await;
+    t.setup().await;
     t.click("#settings-open").await;
     t.sees("192.0.2.10. Hardware address 02:6b:76:6d:00:01")
         .await;

@@ -13,12 +13,12 @@ const PACKETS: f64 = 1.06;
 /// In bytes per second. Below this a network can hardly be too slow for the pictures.
 const LEAST: f64 = 60_000.0;
 
-pub async fn run(address: SocketAddr, code: &str, time: Duration) -> u32 {
+pub async fn run(address: SocketAddr, time: Duration) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let Some(c) = enter(address, code, &password()).await else {
+    let Some(c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };

@@ -5,7 +5,7 @@ Date: 2026-12-25. Everything here was tested on a Linux PC, nothing on a device 
 ## What works
 
 - One program, four processes: the starter, web, video and input. A role that stops is started again, and open pages go on.
-- First start with a setup code, then a password (Argon2id). Wrong tries are delayed. Sessions can be listed and ended.
+- First start with a setup code (removed on 2026-12-26), then a password (Argon2id). Wrong tries are delayed. Sessions can be listed and ended.
 - HTTPS only (TLS 1.3), with a certificate made at the first start.
 - Live picture over WebRTC. When WebRTC is blocked, H.264 over the WebSocket after 6 seconds.
 - Keyboard, mouse, touch, keys such as Ctrl+Alt+Del. Held keys are released when the page goes away.

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{Dir, Output, PROGRAM, eventually, lines};
 use gluur_client::Client;
-use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_core::handoff::{self, ToRole};
 use gluur_core::input::ToInput;
 use gluur_core::link::{Inbox, encode};
 use gluur_core::power::Press;
@@ -253,11 +253,6 @@ fn the_video_role_survives_junk() {
 #[tokio::test]
 async fn the_web_role_survives_a_hostile_video_role() {
     let mut role = Role::start("web");
-    let control = role.control.as_ref().unwrap();
-    assert!(matches!(
-        handoff::receive_from_web(control).unwrap(),
-        Some(FromWeb::ShowCode(_))
-    ));
     let address = role
         .output
         .wait("web: listening on https://")

@@ -36,7 +36,7 @@ Memory: a request keeps at most 256 kB and what one read brings. Files are writt
   page, bad names and sizes, pages without control, killed web and input roles.
 - 3 tests of the folder with leftovers of a power cut (made by hand; no real power was cut), 3 of the messages with 20 000 random ones.
 - 1 test in the browser.
-- `gluur-peep <address> <code> drive` does the complete way from another computer and measures the upload and the pictures during it. It runs in
+- `gluur-peep <address> drive` does the complete way from another computer and measures the upload and the pictures during it. It runs in
   both virtual machines, there with own users and filters.
 
 ## Not done

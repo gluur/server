@@ -11,7 +11,6 @@ mod probe;
 mod roles;
 #[allow(unsafe_code)]
 mod sandbox;
-mod setup_code;
 mod start;
 mod test_capture;
 mod test_crypto;
@@ -56,8 +55,6 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
-  --setup-code-file <file>   as long as there is no user, write the setup code to this file, which only root can read. The code stays the same
-            until the setup; without this option each start has another one. Best in a folder like /run, which does not survive a restart
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
@@ -104,8 +101,6 @@ pub struct Options {
     pub key_pace: Duration,
     pub large_cd: bool,
     pub buttons_at: Option<PathBuf>,
-    /// Where the setup code goes, besides the output.
-    pub setup_code_file: Option<PathBuf>,
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
     /// Whose signatures count for updates.
@@ -142,7 +137,6 @@ fn options(args: &[String]) -> Result<Options, String> {
         (None, None, 5, false, None);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
-    let mut setup_code_file = None;
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
     let mut args = args.iter();
@@ -173,7 +167,6 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--key-pace" => key_pace = number(name, value, 0, 1000)?,
             "--large-cd" => large_cd = switch(name, value)?,
             "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
-            "--setup-code-file" => setup_code_file = Some(PathBuf::from(value)),
             "--versions" => versions = Some(PathBuf::from(value)),
             // Only builds for tests know this, so that nobody can make a released program accept a test key.
             "--update-key" if TEST_KEYS => {
@@ -222,7 +215,6 @@ fn options(args: &[String]) -> Result<Options, String> {
         key_pace: Duration::from_millis(key_pace.into()),
         large_cd,
         buttons_at,
-        setup_code_file,
         versions,
         update_keys: keys,
         trial_time,

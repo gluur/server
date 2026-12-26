@@ -62,12 +62,12 @@ async fn watched<T>(
     tokio::join!(all, work)
 }
 
-pub async fn run(address: SocketAddr, code: &str, step: Duration, many: u32) -> u32 {
+pub async fn run(address: SocketAddr, step: Duration, many: u32) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let Some(c) = enter(address, code, &password()).await else {
+    let Some(c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };

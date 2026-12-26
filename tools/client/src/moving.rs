@@ -13,12 +13,12 @@ const CHANGE: Duration = Duration::from_secs(2);
 /// The changes of a picture that moves need at least this part of the limit. With less, the test says nothing.
 const MOVES: f64 = 0.1;
 
-pub async fn run(address: SocketAddr, code: &str, name: &str, time: Duration) -> u32 {
+pub async fn run(address: SocketAddr, name: &str, time: Duration) -> u32 {
     let mut r = Report {
         failed: 0,
         expected: 0.0,
     };
-    let Some(c) = enter(address, code, &password()).await else {
+    let Some(c) = enter(address, &password()).await else {
         r.check(false, "no login");
         return r.failed;
     };
