@@ -98,6 +98,27 @@ server --power-button 23 --listen 127.0.0.1:8444; mv server.pid first.pid; cp se
 ./gluur run --board raspberry-pi --video off --state /t/state2 --listen 127.0.0.1:8445 --power-button 23 --reset-button 27 >server.txt 2>&1 & echo $! >server.pid; sleep 5
 says 'GPIO 23 for the power button is in use by "gluur"'
 kill -9 $(cat first.pid); stop
+echo "== PiKVM"
+all() { for n in "$@"; do cat $S$n/value; done | tr '\n' ' '; }
+board() { n=$1; shift; rm -rf state; ./gluur run --board $n --video off --state /t/state --listen 127.0.0.1:8443 --model-file /t/model "$@" >server.txt 2>&1 & echo $! >server.pid
+    n=0; until grep -q 'web: listening' server.txt || [ $n = 100 ]; do sleep 0.2; n=$((n + 1)); done; sleep 0.5; }
+kill $(jobs -p) 2>/dev/null; rest up; for n in 4 6 12 13 22 24; do echo pull-up >$S$n/pull; done; echo pull-down >${S}22/pull
+printf 'Raspberry Pi Compute Module 4 Rev 1.1\0' >model
+board pikvm-v4-plus
+is "both buttons are up, USB is connected, and line 6 is low" "$(all 23 27 22 6)" "0 0 1 0 "
+is "the light of the V3 and both fans are not touched" "$(all 24 12 13)" "1 1 1 "
+says 'nothing controls the fan.*gpio=13=op,dh'; echo pull-up >${S}4/pull; sleep 1; peep state:on:power,reset
+says 'gets no keyboard, mouse and drive: the USB port is not ready.*dtoverlay=dwc2,dr_mode=peripheral'
+echo pull-down >${S}4/pull; sleep 0.5; kill -9 $(ours 'input '); sleep 2.5; is "USB stays connected without a role" "$(all 22)" "1 "
+stop
+printf 'Raspberry Pi 4 Model B Rev 1.4\0' >model
+board pikvm-v4-mini; says 'no power buttons: pikvm-v4-mini is for a Raspberry Pi Compute Module 4, and this is "Raspberry Pi 4 Model B Rev 1.4"'
+is "nothing was changed" "$(all 23 27 22 6)" "1 1 0 1 "; taken; stop
+rm model; board pikvm-v3; says 'not known which Raspberry Pi this is'; is "nothing was changed" "$(all 23 27)" "1 1 "; stop
+printf 'Raspberry Pi 4 Model B Rev 1.4\0' >model; board pikvm-v3; says 'GPIO 5 for the USB connection to the computer is in use by "a-fan"'
+is "the buttons work all the same" "$(all 23 27)" "0 0 "; stop
+printf 'Raspberry Pi Compute Module 4 Rev 1.1\0' >model
+board raspberry-pi; says 'If it is in a PiKVM V4, use --board pikvm-v4-mini or pikvm-v4-plus'; is "nothing was changed" "$(all 23 27 22 6)" "1 1 0 1 "; stop
 echo "== the next server starts while the last one is still ending, as after an update"
 server --power-button 23; (sleep 2; kill -9 $(ours)) & sleep 0.5; mv server.txt first.txt
 ./gluur run --board raspberry-pi --video off --state /t/state2 --listen 127.0.0.1:8445 --power-button 23 >server.txt 2>&1 & sleep 1.2; is "it waits" "$(grep -c 'no power buttons\|listening' server.txt)" 0

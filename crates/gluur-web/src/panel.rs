@@ -25,6 +25,8 @@ pub struct Panel {
     file: PathBuf,
     /// The board has such a screen.
     possible: bool,
+    /// With a button that wakes it.
+    pub button: bool,
     dark: watch::Sender<Dark>,
     /// `None`: it has not said yet.
     works: watch::Sender<Option<bool>>,
@@ -33,7 +35,7 @@ pub struct Panel {
 
 impl Panel {
     /// The receiver is for [`run`]. Anything in the file that we do not know counts as no choice.
-    pub fn load(folder: &Path, possible: bool) -> (Self, mpsc::Receiver<UnixStream>) {
+    pub fn load(folder: &Path, possible: bool, button: bool) -> (Self, mpsc::Receiver<UnixStream>) {
         let file = folder.join(SCREEN);
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let dark = text.trim().parse().ok().and_then(Dark::from_minutes);
@@ -41,6 +43,7 @@ impl Panel {
         let panel = Panel {
             file,
             possible,
+            button,
             dark: watch::channel(dark.unwrap_or_default()).0,
             works: watch::channel(None).0,
             links,
@@ -179,7 +182,7 @@ mod tests {
     fn the_time_is_remembered_and_junk_is_no_choice() {
         let folder = std::env::temp_dir().join(files::hex(&files::random::<8>()));
         std::fs::create_dir(&folder).unwrap();
-        let load = || Panel::load(&folder, true).0;
+        let load = || Panel::load(&folder, true, true).0;
         assert_eq!(load().dark(), Dark::Five);
         for d in Dark::ALL {
             load().set(d).unwrap();

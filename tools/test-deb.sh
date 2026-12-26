@@ -58,6 +58,8 @@ is "it does not run yet" "$(systemctl is-active gluur; systemctl is-enabled gluu
 disabled
 0"
 systemd-analyze verify gluur.service 2>&1 | grep gluur; echo "ok    systemd read the service"
+is "the lines for each PiKVM are there" "$(grep -l dr_mode=peripheral /usr/share/doc/gluur/config-pikvm-*.txt | wc -l | tr -d ' ')" 3
+is "the modules are loaded at the start" "$(grep -v '#' /usr/lib/modules-load.d/gluur.conf | tr '\n' ' ')" "libcomposite i2c-dev "
 echo "== the password before the first start, as in README.Debian"
 install -d -m 700 /root/gluur /root/gluur-system
 cp /usr/share/doc/gluur/gluur.toml.example /root/gluur/gluur.toml

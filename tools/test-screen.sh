@@ -48,7 +48,7 @@ stop
 
 echo "== the test for a person"
 mkfifo $G/key
-./gluur-peep glass i2c-5 0x3c $G & sleep 1; ls -l /dev/i2c-5
+./gluur-peep glass i2c-5 0x3c $G & GLASS=$!; sleep 1; ls -l /dev/i2c-5
 (sleep 1; key) &
 (sleep 2; cp $G/shown first; sleep 3; cp $G/shown second) &
 ./gluur test-screen 3 --board nanokvm-pcie --state /disk/test >test.txt 2>&1; is "the test is content" "$?" 0; cat test.txt
@@ -99,6 +99,14 @@ before=$(cat $G/shown); echo pull-down >$P; sleep 0.1; other "$before" "a low le
 before=$(cat $G/shown); echo pull-up >$P; sleep 0.5; is "the end of it is none" "$(cat $G/shown)" "$before"
 grep 'screen: ' server.txt; stop
 server --board raspberry-pi; is "without the option there is no role for it" "$(ours ' screen ')" ""; stop
+echo "== PiKVM"
+kill $GLASS; sleep 0.5; rm -f $G/shown $G/addresses; ./gluur-peep glass i2c-1 0x3c $G & sleep 1
+printf 'Raspberry Pi 4 Model B Rev 1.4\0' >model
+server --board pikvm-v3 --model-file /t/model; until_is on; setup; cat $G/shown
+is "USB is connected" "$(cat $(dirname $P | sed 's/17$/5/')/value)" 1
+works | grep -q '"button":false' && echo "ok    the page knows that there is no button" || echo "FAIL  the page thinks that there is a button"
+is "no other part of the bus was used" "$(sort -u $G/addresses)" 0x3c
+stop; until_is off "at the end"
 echo "== what the roles may do"
 ./gluur test-roles --board nanokvm-pcie --state /disk/roles --only devices | grep 'i2c\|FAIL\|result'
 echo "== end"

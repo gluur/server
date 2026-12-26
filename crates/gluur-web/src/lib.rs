@@ -61,6 +61,8 @@ pub struct Config {
     pub network: bool,
     /// There is a tiny screen on the device, with a role of its own.
     pub screen: bool,
+    /// It has a button.
+    pub screen_button: bool,
     /// Somebody can choose the quality of the video.
     pub quality: bool,
     /// Protects video packets, if the board has something for that.
@@ -208,7 +210,8 @@ async fn web(
     let (used_in, used) = watch::channel(hub::Used::default());
     let (crypto, groups) = (config.crypto, config.groups);
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?.run());
-    let (panel, panel_links) = panel::Panel::load(&config.state, config.screen);
+    let (panel, panel_links) =
+        panel::Panel::load(&config.state, config.screen, config.screen_button);
     let app = Arc::new(App {
         auth,
         certificate: certificate.clone(),

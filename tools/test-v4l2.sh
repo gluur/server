@@ -51,5 +51,5 @@ chmod 755 "$W/disk/init"
 export LD_LIBRARY_PATH=$M/usr/lib/x86_64-linux-gnu
 timeout "${LIMIT:-500}" "$M/usr/bin/qemu-system-riscv64" -machine virt -bios "$M/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin" \
     -m 1024 -smp 2 -nographic -no-reboot -nic none -kernel "$(ls "$B"/boot/vmlinu[xz]-* | tail -1)" -initrd "$W/disk.gz" \
-    -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | sed '/^== end/q' | tee out/v4l2.txt
+    -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | sed -n '1,/^== end/p' | tee out/v4l2.txt
 grep -q '^== end' out/v4l2.txt && ! grep -q 'FAIL' out/v4l2.txt

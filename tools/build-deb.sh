@@ -22,8 +22,9 @@ install -d -m 755 "$D/DEBIAN" "$doc"
 install -D -m 755 out/aarch64/gluur "$D/usr/bin/gluur"
 install -D -m 644 $P/gluur.service "$D/usr/lib/systemd/system/gluur.service"
 install -D -m 644 $P/gluur.sysusers "$D/usr/lib/sysusers.d/gluur.conf"
+install -D -m 644 $P/gluur.modules "$D/usr/lib/modules-load.d/gluur.conf"
 install -D -m 644 $P/gluur.default "$D/etc/default/gluur"
-install -m 644 $P/README.Debian gluur.toml.example "$doc/"
+install -m 644 $P/README.Debian gluur.toml.example packaging/pikvm/config-*.txt "$doc/"
 python3 tools/licences.py aarch64-unknown-linux-musl >"$doc/copyright"
 gzip -9n <"$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" >"$doc/COPYRIGHT-library.html.gz"
 who=$(git log -1 --format='%an <%ae>')
@@ -43,7 +44,8 @@ Priority: optional
 Description: see and control a computer from a browser (KVM over IP)
  The server takes the picture of another computer from an HDMI HAT or a USB
  capture stick, and shows it in a browser with WebRTC. This package is for a
- Raspberry Pi 4 with a system of 64 bits. It is experimental.
+ Raspberry Pi 4 with a system of 64 bits, and for PiKVM V3 and V4. It is
+ experimental.
 CONTROL
 (cd "$D" && find . -path ./DEBIAN -prune -o -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 md5sum >DEBIAN/md5sums)
 find "$D" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +

@@ -58,6 +58,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 info: options.info,
                 network: options.network,
                 screen: options.screen.is_some(),
+                screen_button: options.screen.as_ref().is_some_and(|s| s.button.is_some()),
                 quality: options.choice,
                 crypto: crypto.map(|c| c.open),
                 groups: options.groups,

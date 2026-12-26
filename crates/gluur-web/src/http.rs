@@ -904,8 +904,7 @@ async fn go_back(
 /// When the tiny screen on the device turns off, in minutes. 0 is never.
 async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
     let p = &app.panel;
-    let info =
-        json!({ "possible": p.is_possible(), "minutes": p.dark().minutes(), "works": p.works() });
+    let info = json!({ "possible": p.is_possible(), "button": p.button, "minutes": p.dark().minutes(), "works": p.works() });
     Ok(Json(info).into_response())
 }
 

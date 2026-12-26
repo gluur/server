@@ -1,0 +1,16 @@
+# ---- Gluur on a PiKVM V4 Plus ----
+# Add this to the end of /boot/firmware/config.txt, delete every line  otg_mode=1  above it, and restart.
+[all]
+# The HDMI input, on four lanes.
+camera_auto_detect=0
+dtoverlay=tc358743,4lane=1
+# The USB port to the computer is a device, for the keyboard, the mouse and the drive.
+dtoverlay=dwc2,dr_mode=peripheral
+# The display and the clock.
+dtparam=i2c_arm=on
+dtoverlay=i2c-rtc,pcf8563
+# The fan always turns at full speed.
+gpio=13=op,dh
+# Quieter, but nobody has tried it on a PiKVM yet: the kernel sets the speed, and the fan stands still below 55 degrees. For that, put a # before
+# the line above, and remove the one here. Then watch the temperature for some time with  vcgencmd measure_temp
+#dtoverlay=pwm-gpio-fan,fan_gpio=13

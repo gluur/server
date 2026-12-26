@@ -9,4 +9,7 @@
 # The buttons of the computer, with GPIO numbers. First read "Power and reset buttons" in /usr/share/doc/gluur/README.Debian: never connect
 # a pin directly to a computer. The numbers of the wiring there, each can be left out:
 # --power-button 23 --reset-button 27 --power-light 24
+#
+# On a PiKVM, use --board pikvm-v3, --board pikvm-v4-mini or --board pikvm-v4-plus instead of --board raspberry-pi. Then the pins and the
+# display are known, and need no options. First read "On a PiKVM V3 or V4" in /usr/share/doc/gluur/README.Debian.
 GLUUR_OPTIONS="--board raspberry-pi --listen [::]:8443"

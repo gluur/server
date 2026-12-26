@@ -259,6 +259,11 @@ fn create(root: &Path, device: &Device, controller: &str) -> io::Result<()> {
     write(&root.join("UDC"), controller.as_bytes())
 }
 
+/// Whether the kernel can be a USB device here, and has the interface for that.
+pub fn has_port() -> bool {
+    Path::new(GADGETS).exists() && controller(Path::new(CONTROLLERS)).is_ok()
+}
+
 /// Defines the USB device and connects it to the port. One that is there already as it should be stays, so that a computer that installs
 /// from the drive does not notice that the server started again.
 pub fn define(device: &Device) -> io::Result<()> {

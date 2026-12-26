@@ -12,6 +12,9 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `video_requests` | The `ioctl` numbers that the video role may use later | The filter refuses all of them |
 | `buttons` | `PowerButtons`: power, reset, and the power light | The page shows no buttons |
 | `button_requests` | The `ioctl` numbers that the input role may use later for the buttons | The filter refuses all of them |
+| `pins` | The pins of the buttons, if they are always the same | The owner chooses them, or the board opens them itself |
+| `start` | Lines of the board that must keep one level while the server runs | Nothing is touched |
+| `usb_help` | What to do so that the USB port can be a device | The log says only that there is none |
 | `has_free_pins`, `shared_buttons` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
 | `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
 | `device_button` | The button of that display | The display wakes only for changes |
@@ -50,6 +53,17 @@ This is not supported:
 
 - An HDMI HAT on the Raspberry Pi 5. Its camera connector needs more settings than the server makes.
 - A system with 32 bits.
+
+### Keyboard, mouse, and drive
+
+The computer connects to the USB-C connector of the Raspberry Pi 4, which must work as a device:
+
+1. In `/boot/firmware/config.txt`, add the line `dtoverlay=dwc2,dr_mode=peripheral`, and delete a line `otg_mode=1`.
+2. Load the module `libcomposite` at each start. The Debian package does that.
+3. Restart the Raspberry Pi.
+4. Add `--usb-id VENDOR:PRODUCT` with numbers that you may use. The project has none of its own yet.
+
+If the port is not ready, the log says what is missing. The same connector is the power supply, so you need a cable or adapter that takes the power from somewhere else. Nobody has tried this on a real Raspberry Pi yet.
 
 ### Power and reset buttons
 
@@ -131,6 +145,8 @@ GPIO 2 and 3 belong to the display, so they cannot be used for the power and res
 | Buttons: start, press, hold, light, killed processes, and pins in use | In a virtual machine, with `gpio-sim`, the GPIO simulator of the kernel: `tools/test-gpio.sh` |
 | Buttons on real pins | **Not yet** |
 | Display and its button | In a virtual machine, with a simulated display on a simulated I2C bus: `tools/test-screen.sh` |
+| The lines of a PiKVM | In a virtual machine, with `gpio-sim`: `tools/test-gpio.sh` and `tools/test-screen.sh` |
+| A real PiKVM | **Not yet** |
 | A real display | **Not yet** |
 | Role separation with separate users | In virtual machines only |
 | A real HDMI HAT or capture stick, and pictures that go directly from the HAT to the encoder | **Not yet** |

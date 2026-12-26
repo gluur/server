@@ -189,6 +189,47 @@ fn take(header: &Header, chip: Option<&str>, wanted: &[(&str, Line)]) -> io::Res
         .map_err(|e| io::Error::new(e.kind(), format!("cannot use the GPIO lines: {e}")))
 }
 
+/// A line of the board itself that must have one level while the server runs.
+#[derive(Debug, Clone, Copy)]
+pub struct Fixed {
+    pub name: &'static str,
+    pub number: u32,
+    pub high: bool,
+}
+
+/// Lines that keep their levels as long as this exists.
+pub struct Held(#[allow(dead_code)] Lines);
+
+/// Takes these lines, all or none, with their levels from the first moment.
+pub fn hold(header: &Header, chip: Option<&str>, fixed: &[Fixed]) -> io::Result<Held> {
+    let wanted: Vec<(&str, Line)> = fixed
+        .iter()
+        .map(|f| {
+            // An output begins with "not pressed", and with `low` that is the high level.
+            let line = Line {
+                number: f.number,
+                low: f.high,
+                output: true,
+                edges: false,
+            };
+            (f.name, line)
+        })
+        .collect();
+    take(header, chip, &wanted).map(Held)
+}
+
+/// Whether something gives this line a level. Asking changes nothing.
+pub fn is_driven(header: &Header, chip: Option<&str>, number: u32) -> io::Result<bool> {
+    let labels = chip.as_slice();
+    let labels = if labels.is_empty() {
+        header.chips
+    } else {
+        labels
+    };
+    let (_, file, _) = find(Path::new("/dev"), labels)?;
+    chip::is_driven(&file, number)
+}
+
 /// Our lines, in the order of [`Pins::named`].
 pub struct Buttons {
     lines: Lines,

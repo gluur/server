@@ -65,6 +65,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 |---|---|---|
 | NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
+| PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
 
 No HDMI HAT, capture stick, or power button has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
@@ -154,6 +155,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 - [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
 - [Programs and AI agents](notes/mcp.md)
 - [Adding a board, and the Raspberry Pi](notes/boards.md)
+- [Gluur on a PiKVM V3 or V4](notes/pikvm.md)
 - [Keyboard, mouse, drive, and power](notes/host-control.md)
 - [Network settings](notes/network.md)
 - [The screen on the device](notes/screen.md)

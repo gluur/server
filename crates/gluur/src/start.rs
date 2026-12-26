@@ -304,6 +304,10 @@ fn prepare(options: &Options) -> io::Result<Images> {
     if sim {
         return Ok(result);
     }
+    let help = options.hardware().usb_help();
+    if !help.is_empty() && !gluur_usb::has_port() {
+        gluur_core::log!("start: the computer gets no keyboard, mouse and drive: {help}");
+    }
     let device = match options.usb {
         None => {
             gluur_core::log!(
@@ -529,6 +533,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         options.given.extend(["--network".into(), "off".into()]);
     }
     let options = &options;
+    let _held = options.hardware().start(options);
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),

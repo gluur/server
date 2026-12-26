@@ -8,6 +8,6 @@ mod disk;
 mod hid;
 mod reports;
 
-pub use device::{Device, Id, define, drive_folders, open_hid};
+pub use device::{Device, Id, define, drive_folders, has_port, open_hid};
 pub use disk::Disk;
 pub use hid::{Bus, Hid, Node, Tuning};

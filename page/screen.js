@@ -11,9 +11,11 @@ function hint() {
   get("panel-burn", HTMLElement).hidden = choice.value !== "0";
 }
 
-/** @param {{ possible: boolean, minutes: number, works: boolean | null }} now */
+/** @param {{ possible: boolean, button: boolean, minutes: number, works: boolean | null }} now */
 function show(now) {
   choice.value = String(now.minutes);
+  get("panel-button", HTMLElement).hidden = !now.button;
+  get("panel-alone", HTMLElement).hidden = now.button;
   state.textContent = now.works === false ? "The screen does not answer. It may be broken or not connected." : "";
   hint();
 }

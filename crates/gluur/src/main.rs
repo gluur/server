@@ -44,7 +44,8 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-video <seconds> --board <name> --state <folder> [options]
        gluur test-screen <seconds> --board <name> --state <folder> [options]
 
-  --board   the hardware: nanokvm-pcie, nanokvm-cube, raspberry-pi, or `sim`, a simulated device that runs on any Linux PC
+  --board   the hardware: nanokvm-pcie, nanokvm-cube, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, or `sim`, a
+            simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443.
             [::]:8443 is every address of the device, IPv6 and IPv4
@@ -57,7 +58,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --key-pace <ms>            time from one key report to the next; normally 5
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
-  --power-button <pin>       raspberry-pi: the GPIO number to which the power button of the computer is connected, for example 23, or 23:low if a
+  --power-button <pin>       raspberry-pi only: the GPIO number to which the power button of the computer is connected, for example 23, or 23:low if a
   --reset-button <pin>       low level presses it. The same for the reset button and for the power light. Each one can be left out. Never
   --power-light <pin>        connect a pin directly to a computer; notes/boards.md shows how
 
@@ -81,6 +82,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --screen-minute <ms>       a minute of the time until the tiny screen turns off; normally 60000
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
   --gpio-chip <label>    look for the pins of the buttons on this GPIO chip
+  --model-file <file>    read there which Raspberry Pi this is, instead of in /proc/device-tree/model
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --video           `off`: leave the video hardware alone, for a test of the other parts
   --video-input <device>  raspberry-pi: where the picture comes from, like /dev/video0. Normally the first HDMI input, or else the first
@@ -131,6 +133,8 @@ pub struct Options {
     /// Where the owner connected the buttons, on a board where that can be anywhere.
     pub pins: board_gpio::Pins,
     pub gpio_chip: Option<String>,
+    /// Where to read which Raspberry Pi this is.
+    pub model_file: Option<PathBuf>,
     /// The tiny screen on the device. `None`: there is none, or it stays off.
     pub screen: Option<screen::Wiring>,
     pub screen_minute: Duration,
@@ -183,6 +187,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 5, false, None);
     let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
+    let mut model_file = None;
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
@@ -221,6 +226,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--reset-button" => pins.reset = Some(pin(name, value)?),
             "--power-light" => pins.light = Some(pin(name, value)?),
             "--gpio-chip" => gpio_chip = Some(value.clone()),
+            "--model-file" => model_file = Some(PathBuf::from(value)),
             "--screen" => match value.as_str() {
                 "ssd1306" => display.controller = Some(tiny_screen::Controller::Ssd1306),
                 "sh1106" => display.controller = Some(tiny_screen::Controller::Sh1106),
@@ -288,8 +294,12 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut rate = Rate::new(fps.unwrap_or(normal.fps), kbps.unwrap_or(normal.kbps));
     rate.group = every.unwrap_or(rate.group);
     let hardware = boards::find(&board).ok_or_else(|| format!("unknown board {board}"))?;
-    if !pins.is_empty() && !hardware.has_free_pins() && !hardware.is_simulated() {
+    let free = hardware.has_free_pins() && hardware.pins().is_none();
+    if !pins.is_empty() && !free && !hardware.is_simulated() {
         return Err(format!("{board} does not need pins for the buttons"));
+    }
+    if let Some(known) = hardware.pins() {
+        pins = known;
     }
     let screen = hardware.screen(&board, &display)?;
     // The first bus of the header is on these pins.
@@ -322,6 +332,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         buttons_at,
         pins,
         gpio_chip,
+        model_file,
         video_input,
         software_encoder,
         versions,
@@ -524,6 +535,9 @@ mod tests {
             "--board raspberry-pi --state x --screen ssd1306 --screen-first-page 3",
             "--board raspberry-pi --state x --screen ssd1306 --reset-button 27 --screen-button 27:low",
             "--board nanokvm-pcie --state x --screen-bus /dev/i2c-4",
+            "--board pikvm-v3 --state x --power-button 23",
+            "--board pikvm-v4-plus --state x --screen-address 0x3d",
+            "--board pikvm-v4 --state x",
             "--x y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

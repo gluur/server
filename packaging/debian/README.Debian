@@ -1,7 +1,8 @@
 Gluur on a Raspberry Pi
 =======================
 
-Gluur shows and controls another computer in your browser. This package is for a Raspberry Pi 4 with a system of 64 bits.
+Gluur shows and controls another computer in your browser. This package is for a Raspberry Pi 4 with a system of
+64 bits, and for PiKVM V3 and V4.
 
 It is EXPERIMENTAL: the encoder and the page were tested on a Raspberry Pi 4, but no HDMI HAT and no capture stick yet.
 
@@ -67,6 +68,33 @@ For it, add this to GLUUR_OPTIONS in /etc/default/gluur, and restart the service
 This was tested with simulated pins only, not with real ones.
 
 
+On a PiKVM V3 or V4
+-------------------
+
+NOBODY HAS TRIED THIS ON A PIKVM YET. The connections are from the public documentation and configuration of PiKVM.
+
+Leave the card of PiKVM as it is, and use another one:
+
+1. Turn the device off, take its card out, and keep it. With that card back in, everything is as before.
+2. Write Raspberry Pi OS Lite (64-bit) to another card with Raspberry Pi Imager. Set the user, the network and SSH there. Start the device with it.
+3. Copy the package to the device and install it:  sudo apt install ./gluur_*_arm64.deb
+4. Add the lines for your model to config.txt. Each file is for one model only:
+
+       cat /usr/share/doc/gluur/config-pikvm-v4-plus.txt | sudo tee -a /boot/firmware/config.txt
+
+   The others are config-pikvm-v3.txt and config-pikvm-v4-mini.txt.
+5. Delete the line otg_mode=1 from /boot/firmware/config.txt, if it is there.
+6. In /etc/default/gluur, replace "--board raspberry-pi" with "--board pikvm-v3", "--board pikvm-v4-mini" or "--board pikvm-v4-plus".
+7. Restart the device, and go on with "First start".
+
+THE FAN of the V3 and the V4 Plus is not controlled by Gluur. Without the line gpio=12=op,dh (V3) or gpio=13=op,dh (V4 Plus) of step 4 it may stand
+still, and the device can become too hot: then it gets slow, and it may wear out sooner. After step 7, look whether the fan turns. If it does not,
+turn the device off.
+
+The pins for power, reset and the power light are known, so they need no options. The device has no button for its display. It turns on when the device
+starts, when its address changes, and when somebody takes control. In the page you can also choose to leave it on.
+
+
 Display with a button
 ---------------------
 
@@ -89,8 +117,10 @@ This was tested with a simulated display only, not with a real one.
 What does not work with this package
 ------------------------------------
 
-- Keyboard, mouse and drive, until you add "--usb-id VENDOR:PRODUCT" with numbers of your own, and turn on the USB-C connector as a device
-  (dtoverlay=dwc2). This was never tested on a Raspberry Pi, and the connector is also the power supply.
+- Keyboard, mouse and drive, until you do both:
+  - add "--usb-id VENDOR:PRODUCT" with numbers that you may use. Gluur has none of its own yet.
+  - make the USB port a device: add the line dtoverlay=dwc2,dr_mode=peripheral to /boot/firmware/config.txt, delete a line otg_mode=1, and restart.
+  This was never tested on a real port. On a Raspberry Pi 4 it is the USB-C connector, which is also the power supply. A PiKVM has another one for it.
 - Updates and network settings in the page. Install a newer package, and use the tools of your system.
 
 

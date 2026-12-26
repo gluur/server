@@ -204,7 +204,7 @@ async fn the_time_can_be_chosen_and_stays() {
         get(&mut c).await,
         (
             StatusCode::OK,
-            json!({ "possible": true, "minutes": 5, "works": true })
+            json!({ "possible": true, "button": true, "minutes": 5, "works": true })
         )
     );
     is(&server, false, 1);

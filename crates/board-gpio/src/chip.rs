@@ -100,6 +100,14 @@ pub fn user(chip: &File, number: u32) -> io::Result<Option<String>> {
     Ok((a.u64(72) & USED != 0).then(|| a.text(32)))
 }
 
+/// Whether something gives this line a level: somebody uses it, or it was made an output before, for example when the device started.
+pub fn is_driven(chip: &File, number: u32) -> io::Result<bool> {
+    let mut a = Argument::<256>::new();
+    a.put(64, &number.to_ne_bytes());
+    a.call(chip, LINE_INFO)?;
+    Ok(a.u64(72) & (USED | OUTPUT) != 0)
+}
+
 fn request(lines: &[Line]) -> Argument<592> {
     let mut a = Argument::<592>::new();
     a.put(256, US.as_bytes());

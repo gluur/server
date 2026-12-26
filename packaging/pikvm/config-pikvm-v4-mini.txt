@@ -1,0 +1,12 @@
+# ---- Gluur on a PiKVM V4 Mini ----
+# Add this to the end of /boot/firmware/config.txt, delete every line  otg_mode=1  above it, and restart.
+[all]
+# The HDMI input, on four lanes.
+camera_auto_detect=0
+dtoverlay=tc358743,4lane=1
+# The USB port to the computer is a device, for the keyboard, the mouse and the drive.
+dtoverlay=dwc2,dr_mode=peripheral
+# The display and the clock.
+dtparam=i2c_arm=on
+dtoverlay=i2c-rtc,pcf8563
+# This model has no fan.

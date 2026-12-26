@@ -64,6 +64,21 @@ pub trait Board: Sync {
         false
     }
 
+    /// The buttons and the light are always at these pins, so the owner does not say where.
+    fn pins(&self) -> Option<board_gpio::Pins> {
+        None
+    }
+
+    /// Called once by the starting process, before the roles run. What it returns is kept until the end.
+    fn start(&self, _options: &Options) -> Option<board_gpio::Held> {
+        None
+    }
+
+    /// What the owner must do so that the USB port can be a device, if that is not always so.
+    fn usb_help(&self) -> &'static str {
+        ""
+    }
+
     fn shared_buttons(&self, _lines: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
         None
     }
@@ -113,6 +128,9 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "sim" => Some(&Sim),
         "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002),
         "raspberry-pi" => Some(&RaspberryPi),
+        "pikvm-v3" => Some(&PIKVM_V3),
+        "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
+        "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
         _ => None,
     }
 }
@@ -314,6 +332,20 @@ impl Board for RaspberryPi {
         true
     }
 
+    /// Only a hint. No line is touched before the owner has chosen the board.
+    fn start(&self, options: &Options) -> Option<board_gpio::Held> {
+        if model(options).is_ok_and(|m| m.starts_with(COMPUTE_MODULE)) {
+            gluur_core::log!(
+                "start: this is a {COMPUTE_MODULE}. If it is in a PiKVM V4, use --board pikvm-v4-mini or pikvm-v4-plus"
+            );
+        }
+        None
+    }
+
+    fn usb_help(&self) -> &'static str {
+        USB_HELP
+    }
+
     /// Off, unless the owner says which display is connected.
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
         let Some(controller) = wanted.controller else {
@@ -353,6 +385,184 @@ impl Board for RaspberryPi {
         let chip = options.gpio_chip.as_deref();
         let buttons = board_gpio::Buttons::open(&options.pins, &HEADER, chip)?;
         Ok(Box::new(buttons))
+    }
+}
+
+const PI_4: &str = "Raspberry Pi 4";
+const COMPUTE_MODULE: &str = "Raspberry Pi Compute Module 4";
+const USB_HELP: &str = "the USB port is not ready to be a device. In /boot/firmware/config.txt there must be the line dtoverlay=dwc2,dr_mode=peripheral and no line otg_mode=1, and the module libcomposite must be loaded. Then restart the device";
+
+/// What the device tree says about this computer.
+fn model(options: &Options) -> io::Result<String> {
+    let file = options.model_file.as_deref();
+    let file = file.unwrap_or(std::path::Path::new("/proc/device-tree/model"));
+    let text = std::fs::read(file)?;
+    let text = String::from_utf8_lossy(&text);
+    Ok(text.trim_end_matches(['\0', '\n']).to_owned())
+}
+
+// ---- PiKVM V3 and V4: a Raspberry Pi with parts that are always the same ----
+
+/// The facts and where they are from: `notes/pikvm.md`.
+struct PiKvm {
+    /// How the model of the Raspberry Pi begins. On another one no line is touched.
+    model: &'static str,
+    light: u32,
+    fixed: &'static [board_gpio::Fixed],
+    height: u16,
+    upside_down: bool,
+    /// The line of a fan. The system controls it, and not this program.
+    fan: Option<u32>,
+}
+
+const fn breaker(number: u32) -> board_gpio::Fixed {
+    board_gpio::Fixed {
+        name: "the USB connection to the computer",
+        number,
+        high: true,
+    }
+}
+
+const V4_LINES: [board_gpio::Fixed; 2] = [
+    breaker(22),
+    board_gpio::Fixed {
+        // The configuration of PiKVM has it, and does not say what it is.
+        name: "the line that is always low",
+        number: 6,
+        high: false,
+    },
+];
+
+static PIKVM_V3: PiKvm = PiKvm {
+    model: PI_4,
+    light: 24,
+    fixed: &[breaker(5)],
+    height: 32,
+    upside_down: false,
+    fan: Some(12),
+};
+
+const V4: PiKvm = PiKvm {
+    model: COMPUTE_MODULE,
+    light: 4,
+    fixed: &V4_LINES,
+    height: 32,
+    upside_down: false,
+    fan: None,
+};
+
+static PIKVM_V4_MINI: PiKvm = V4;
+
+static PIKVM_V4_PLUS: PiKvm = PiKvm {
+    height: 64,
+    upside_down: true,
+    fan: Some(13),
+    ..V4
+};
+
+impl PiKvm {
+    /// Another model has other things on the same lines.
+    fn check(&self, options: &Options) -> io::Result<()> {
+        let is = model(options).map_err(|e| {
+            let text = format!("it is not known which Raspberry Pi this is: {e}");
+            io::Error::new(e.kind(), text)
+        })?;
+        if is.starts_with(self.model) {
+            return Ok(());
+        }
+        let text = format!(
+            "{} is for a {}, and this is \"{is}\"",
+            options.board, self.model
+        );
+        Err(io::Error::other(text))
+    }
+
+    fn fan(&self, chip: Option<&str>) {
+        let Some(fan) = self.fan else { return };
+        if matches!(board_gpio::is_driven(&HEADER, chip, fan), Ok(false)) {
+            gluur_core::log!(
+                "start: nothing controls the fan, and it may stand still. Put the line gpio={fan}=op,dh into /boot/firmware/config.txt for full speed, and restart the device"
+            );
+        }
+    }
+}
+
+impl Board for PiKvm {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        RaspberryPi.video(options)
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        RaspberryPi.video_requests()
+    }
+
+    fn button_requests(&self) -> &'static [u32] {
+        RaspberryPi.button_requests()
+    }
+
+    fn has_free_pins(&self) -> bool {
+        true
+    }
+
+    fn pins(&self) -> Option<board_gpio::Pins> {
+        let pin = |number| Some(board_gpio::Pin { number, low: false });
+        Some(board_gpio::Pins {
+            power: pin(23),
+            reset: pin(27),
+            light: pin(self.light),
+        })
+    }
+
+    fn start(&self, options: &Options) -> Option<board_gpio::Held> {
+        let chip = options.gpio_chip.as_deref();
+        let held = self.check(options).and_then(|()| {
+            self.fan(chip);
+            board_gpio::hold(&HEADER, chip, self.fixed)
+        });
+        held.map_err(|e| {
+            gluur_core::log!("start: the USB port may not be connected to the computer: {e}");
+        })
+        .ok()
+    }
+
+    fn usb_help(&self) -> &'static str {
+        USB_HELP
+    }
+
+    fn shared_buttons(&self, lines: OwnedFd, options: &Options) -> Option<Box<dyn PowerButtons>> {
+        RaspberryPi.shared_buttons(lines, options)
+    }
+
+    fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        self.check(options)?;
+        RaspberryPi.buttons(options)
+    }
+
+    fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        let changed = Wanted {
+            on: None,
+            first_page: None,
+            upside_down: None,
+            ..wanted.clone()
+        };
+        if changed != Wanted::default() {
+            let text = "the display of this board is known, so it needs only --screen on or off, --screen-first-page and --screen-upside-down";
+            return Err(text.into());
+        }
+        if wanted.on == Some(false) {
+            return Ok(None);
+        }
+        Ok(Some(Wiring {
+            panel: Panel {
+                first_page: wanted.first_page.unwrap_or(0),
+                upside_down: wanted.upside_down.unwrap_or(self.upside_down),
+                ..panel(Controller::Ssd1306, 128, self.height)?
+            },
+            bus: "/dev/i2c-1".into(),
+            address: 0x3c,
+            // None is described.
+            button: None,
+        }))
     }
 }
 
@@ -409,6 +619,40 @@ mod tests {
         let pi = find("raspberry-pi").unwrap();
         assert!(!pi.is_simulated() && !pi.video_requests().is_empty());
         assert!(pi.firmware().is_none() && pi.crypto().is_none());
+        for (name, light, held, height, fan) in [
+            ("pikvm-v3", 24, vec![(5, true)], 32, Some(12)),
+            ("pikvm-v4-mini", 4, vec![(22, true), (6, false)], 32, None),
+            (
+                "pikvm-v4-plus",
+                4,
+                vec![(22, true), (6, false)],
+                64,
+                Some(13),
+            ),
+        ] {
+            let b = find(name).unwrap();
+            let pins = b.pins().unwrap();
+            let at = |p: Option<board_gpio::Pin>| p.map(|p| (p.number, p.low));
+            assert_eq!(at(pins.power), Some((23, false)));
+            assert_eq!(at(pins.reset), Some((27, false)));
+            assert_eq!(at(pins.light), Some((light, false)));
+            let w = b.screen(name, &none).unwrap().unwrap();
+            assert_eq!(
+                (w.address, w.panel.width, w.panel.height),
+                (0x3c, 128, height)
+            );
+            assert_eq!(w.panel.upside_down, height == 64);
+            let own = match name {
+                "pikvm-v3" => &PIKVM_V3,
+                "pikvm-v4-mini" => &PIKVM_V4_MINI,
+                _ => &PIKVM_V4_PLUS,
+            };
+            let fixed: Vec<_> = own.fixed.iter().map(|f| (f.number, f.high)).collect();
+            assert_eq!((fixed, own.fan), (held, fan));
+            // No line has two uses.
+            assert!(own.fixed.iter().all(|f| !pins.uses(f.number)));
+            assert!(!fan.is_some_and(|f| pins.uses(f)));
+        }
         assert!(find("sim").unwrap().is_simulated());
         assert!(find("nanokvm").is_none() && find("").is_none());
     }
