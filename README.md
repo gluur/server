@@ -29,7 +29,7 @@ The picture passes only open code on its way from the drivers to the browser, wh
 |---|---|---|
 | Firmware of the HDMI chip | Closed, stored in the chip | Depends on the HAT or capture stick |
 | Capture and encoder drivers | Open, in [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) | Open, in Linux |
-| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg2002/tree/main/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead, which is slower |
+| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg2002/tree/main/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead |
 | Control of capture and encoding | Written by us, in `crates/board-sg2002` | Written by us, in `crates/board-v4l2` |
 | WebRTC, server, and page | Written by us, with open libraries | The same |
 

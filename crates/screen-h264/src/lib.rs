@@ -28,10 +28,25 @@ pub struct Config {
 
 /// The finest quantizer, for a screen that stands still.
 const SHARP: u8 = 16;
-/// The first step on the way there.
+/// The steps on the way there.
 const HALF_SHARP: u8 = 26;
+const READABLE: u8 = 36;
 const FINEST: f32 = 16.0;
 const COARSEST: f32 = 42.0;
+/// A complete picture may take this many seconds of the line, and so may a screen that changes completely.
+const LARGE: f32 = 0.35;
+/// How often a picture is encoded at most, to make it small enough.
+const TRIES: u32 = 4;
+
+/// The size of a quantizer's steps, up to a factor.
+fn step(quantizer: u8) -> f32 {
+    2f32.powf(quantizer as f32 / 6.0)
+}
+
+/// The quantizer that brings a picture to a number of bytes.
+fn quantizer_for(weight: f32, bytes: f32) -> f32 {
+    6.0 * (weight / 8.0 / bytes).log2()
+}
 
 pub struct Encoder {
     config: Config,
@@ -49,6 +64,8 @@ pub struct Encoder {
     idr: u32,
     /// Bits of one changed block, multiplied by the step size of its quantizer.
     weight: f32,
+    /// The same for the blocks of a complete picture.
+    complete_weight: f32,
     last_quantizer: f32,
     /// Bytes above the wanted rate that were already sent.
     debt: f32,
@@ -78,7 +95,8 @@ impl Encoder {
             frame_num: 0,
             idr: 0,
             weight: 2000.0,
-            last_quantizer: FINEST,
+            complete_weight: 2000.0,
+            last_quantizer: HALF_SHARP.into(),
             debt: 0.0,
         })
     }
@@ -109,55 +127,76 @@ impl Encoder {
         let complete = std::mem::take(&mut self.complete);
 
         let each = self.config.kbps as f32 * 125.0 / self.config.fps as f32;
+        let large = (self.config.kbps as f32 * 125.0 * LARGE).max(each * 2.0);
         let todo = if complete { self.changed.len() } else { changed };
+        let blocks = todo.max(1) as f32;
         let room = if complete {
-            each * 5.0
+            large
         } else {
             (each * 1.5 - self.debt * 0.25).max(each * 0.3)
         };
-        let wanted = 6.0 * (self.weight * todo.max(1) as f32 / 8.0 / room).log2();
-        // Finer only in small steps: how much that costs is a guess until it was tried.
-        let quantizer = wanted.max(self.last_quantizer - 2.0).clamp(FINEST, COARSEST) as u8;
-        if todo > 0 {
-            self.last_quantizer = quantizer.into();
-        }
+        let weight = if complete {
+            self.complete_weight
+        } else {
+            self.weight
+        };
+        let wanted = quantizer_for(weight * blocks, room);
+        let mut quantizer = if complete {
+            wanted.clamp(FINEST, 51.0) as u8
+        } else {
+            // Finer only in small steps: how much that costs is a guess until it was tried.
+            wanted.max(self.last_quantizer - 2.0).clamp(FINEST, COARSEST) as u8
+        };
         // Sharpening uses only what is left.
-        let expected = self.weight * changed as f32 / 8.0 / 2f32.powf(quantizer as f32 / 6.0);
+        let expected = self.weight * changed as f32 / 8.0 / step(quantizer);
         let spare = if complete || self.debt > each {
             0.0
         } else {
             (each - expected).max(0.0)
         };
+        let spare_bits = (spare * 8.0) as usize;
 
-        let mut out = Vec::new();
         if complete {
             self.frame_num = 0;
             self.idr = (self.idr + 1) % 16;
-            self.headers(&mut out);
         }
         std::mem::swap(&mut self.now, &mut self.before);
-        let spare_bits = (spare * 8.0) as usize / self.config.threads;
-        let results = self.slices(rows, complete, quantizer, moves, spare_bits);
+        let quality = self.quality.clone();
+        let mut tries = 1;
+        let (results, seen) = loop {
+            let results = self.slices(rows, complete, quantizer, moves, spare_bits);
+            let bits = results.iter().map(|r| r.changed_bits).sum::<usize>() as f32;
+            let seen = bits * step(quantizer);
+            // Much too large for a slow line: once more and coarser, before anyone sees it.
+            if bits / 8.0 <= large * 1.3 || quantizer >= 51 || tries == TRIES {
+                break (results, seen / blocks);
+            }
+            quantizer = quantizer_for(seen, large).max(quantizer as f32 + 2.0).min(51.0) as u8;
+            self.quality.copy_from_slice(&quality);
+            tries += 1;
+        };
+        let mut out = Vec::new();
+        if complete {
+            self.headers(&mut out);
+            self.complete_weight = seen.max(50.0);
+        } else if todo > 0 {
+            self.last_quantizer = quantizer.into();
+            let trust = if tries > 1 {
+                1.0
+            } else {
+                0.5 * (blocks / 200.0).min(1.0)
+            };
+            self.weight = (self.weight + (seen - self.weight) * trust).max(50.0);
+        }
         let kind = if complete {
             NalUnitType::IdrSlice
         } else {
             NalUnitType::NonIdrSlice
         };
-        let mut bits = 0;
         for r in results {
-            bits += r.changed_bits;
             NalUnit::new(3, kind, r.data).write_annex_b(&mut out);
         }
         self.frame_num = (self.frame_num + 1) % 16;
-        if todo > 0 {
-            let seen = bits as f32 / todo as f32 * 2f32.powf(quantizer as f32 / 6.0);
-            let trust = if complete {
-                0.3
-            } else {
-                0.5 * (todo as f32 / 200.0).min(1.0)
-            };
-            self.weight = (self.weight + (seen - self.weight) * trust).max(50.0);
-        }
         self.debt = (self.debt + out.len() as f32 - each).clamp(0.0, each * 15.0);
         Some(out)
     }
@@ -173,6 +212,11 @@ impl Encoder {
         let (wide, _) = self.size;
         let (source, before, changed) = (&self.source, &self.before, &self.changed);
         let (frame_num, idr) = (self.frame_num, self.idr);
+        // What is left goes to the slices with blocks that are not sharp yet.
+        let dull: Vec<usize> = (self.quality.chunks(wide * rows))
+            .map(|q| q.iter().filter(|q| **q > SHARP).count())
+            .collect();
+        let all_dull = dull.iter().sum::<usize>().max(1);
         let luma = self.now.y.chunks_mut(wide * 256 * rows);
         let blue = self.now.u.chunks_mut(wide * 64 * rows);
         let red = self.now.v.chunks_mut(wide * 64 * rows);
@@ -207,7 +251,7 @@ impl Encoder {
                     complete,
                     quantizer,
                     moves,
-                    spare,
+                    spare * dull[i] / all_dull,
                     w,
                 )
             })

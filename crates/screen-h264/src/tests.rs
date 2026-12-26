@@ -203,3 +203,41 @@ fn wrong_sizes_are_refused() {
         .encode(&plain(32, 64).as_planes())
         .is_none());
 }
+
+/// Small letters of strong contrast on a slow line. Also after a time in which little changed, and when everything changes.
+#[test]
+fn no_picture_blocks_a_slow_line() {
+    let (w, h) = (1280, 720);
+    for (kbps, fps) in [(500, 10), (1500, 30)] {
+        let mut dice = Dice(11);
+        let config = Config {
+            width: w,
+            height: h,
+            kbps,
+            fps,
+            threads: 3,
+        };
+        let (mut e, mut d, mut p) = (Encoder::new(config).unwrap(), Decoder::new(), plain(w, h));
+        let most = kbps as usize * 125; // One second.
+        for n in 0..80 {
+            if n % 25 == 0 {
+                e.request_complete();
+            }
+            if n == 40 || n == 0 {
+                for (i, v) in p.y.iter_mut().enumerate().skip(h / 2 * w) {
+                    let (x, y) = (i % w, i / w);
+                    let ink =
+                        y % 20 < 14 && x % 10 < 8 && (x / 2 * 7 + y / 2 * 13 + x / 10 * (y / 20 + n)) % 5 < 2;
+                    *v = if ink { 40 } else { 220 };
+                }
+            }
+            let at = dice.roll(h / 2) * w;
+            p.y[at..at + 100].fill(dice.roll(256) as u8);
+            let size = step(&mut e, &mut d, &p).0;
+            assert!(
+                size <= most,
+                "picture {n} at {kbps} kbit/s: {size} bytes, not {most}"
+            );
+        }
+    }
+}

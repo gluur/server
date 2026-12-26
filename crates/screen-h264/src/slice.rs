@@ -1,6 +1,6 @@
 //! One slice: rows of blocks that a decoder can read without the other rows of the same picture.
 use crate::picture::{Picture, STRIPS};
-use crate::{HALF_SHARP, SHARP};
+use crate::{HALF_SHARP, READABLE, SHARP};
 use rusty_h264_common::cavlc::{encode_residual_block, scan_4x4_ac, scan_4x4_dcac, write_cbp_inter};
 use rusty_h264_common::predict::{chroma8x8_dc, chroma_qp, luma16x16_dc, nc_from_neighbors};
 use rusty_h264_common::transform as t;
@@ -84,13 +84,20 @@ impl<'a> Slice<'a> {
         spare: usize,
         w: BitWriter,
     ) -> Self {
-        // First everything half sharp, but only while that takes most of what is left. A block takes about 400 bits.
+        // In steps, so that no part of the screen has to wait long for the first of them. A step is left out if
+        // it would take less than half of what is left now.
         let here = &changed[row * wide..][..quality.len()];
-        let rough = quality
-            .iter()
-            .zip(here)
-            .filter(|(q, changed)| !**changed && **q > HALF_SHARP + 3)
-            .count();
+        let long = |to: u8, bits: usize| {
+            let worse = |(q, changed): &(&u8, &bool)| !**changed && **q > to + 3;
+            quality.iter().zip(here).filter(worse).count() * bits > spare / 2
+        };
+        let sharpen_to = if long(READABLE, 200) {
+            READABLE
+        } else if long(HALF_SHARP, 400) {
+            HALF_SHARP
+        } else {
+            SHARP
+        };
         Slice {
             source,
             before,
@@ -104,11 +111,7 @@ impl<'a> Slice<'a> {
             last: quantizer,
             moves,
             spare,
-            sharpen_to: if rough * 400 > spare / 2 {
-                HALF_SHARP
-            } else {
-                SHARP
-            },
+            sharpen_to,
             w,
             skipped: 0,
             above: vec![Neighbor::default(); wide],
