@@ -20,9 +20,12 @@ use crate::rights::Rights;
 
 pub const PASSWORD_MIN: usize = 10;
 pub const PASSWORD_MAX: usize = 256;
-/// Letters and digits that are hard to confuse. Eight of them are about 40 bits.
+/// Letters and digits that are hard to confuse. Eight of them are about 40 bits. That is enough for one run of the server.
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
+/// About 59 bits, for a code that stays valid over restarts. Then the limit on guesses does not matter: it is for each address and in memory
+/// only, so many addresses and each restart give more guesses. A thousand per second for ten years find it with a chance of 1 to 2 million.
+const LONG_CODE_LEN: usize = 12;
 /// For each user, so that nobody can push out the sessions of somebody else.
 const SESSIONS_MAX: usize = 16;
 const USERS_MAX: usize = 32;
@@ -516,6 +519,27 @@ pub fn letters(count: usize) -> String {
     code
 }
 
+/// In groups of four, as a person reads it.
+fn grouped(code: &str) -> String {
+    let parts: Vec<&str> = (0..code.len())
+        .step_by(4)
+        .map(|i| &code[i..code.len().min(i + 4)])
+        .collect();
+    parts.join("-")
+}
+
+/// A new code for the first setup that may stay valid for long.
+pub fn setup_code() -> String {
+    grouped(&letters(LONG_CODE_LEN))
+}
+
+pub fn is_setup_code(text: &str) -> bool {
+    let code = tidy(text);
+    code.len() == LONG_CODE_LEN
+        && code.bytes().all(|b| CODE_LETTERS.contains(&b))
+        && grouped(&code) == text
+}
+
 /// What a person types: small letters, spaces and dashes are fine.
 fn tidy(code: &str) -> String {
     code.chars()
@@ -579,16 +603,21 @@ impl Auth {
         })
     }
 
+    /// Takes this code for the first setup, if that is still to be done.
+    pub fn with_code(self, code: &str) -> Self {
+        if let Some(c) = &mut self.inner().code {
+            *c = tidy(code);
+        }
+        self
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The code for the first setup, as shown to the person at the device. `None` once a password is set.
     pub fn code(&self) -> Option<String> {
-        self.inner()
-            .code
-            .as_ref()
-            .map(|c| format!("{}-{}", &c[..4], &c[4..]))
+        self.inner().code.as_ref().map(|c| grouped(c))
     }
 
     pub fn needs_setup(&self) -> bool {

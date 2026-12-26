@@ -79,9 +79,14 @@ echo "== the virtual drive"
 ./gluur run --board sim --state drive --images /tmp/test/images --setup-code-file /tmp/test/setup-code --listen "[::]:8445" >drive.txt 2>&1 & P=$!
 n=0; until [ -e setup-code ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 if [ "$(stat -c '%u:%g %a' setup-code)" = "0:0 600" ]; then echo "ok    only root can read the setup code"; else echo "FAIL  the setup code: $(stat -c '%u:%g %a' setup-code)"; fi
-code=$(cat setup-code); n=0; until grep -q 'web: listening' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+if [ "$(stat -c '%u:%g %a' drive/setup-code)" = "0:0 600" ]; then echo "ok    also where it survives a restart"; else echo "FAIL  the kept code: $(stat -c '%u:%g %a' drive/setup-code)"; fi
+code=$(cat setup-code); kill -9 $P; sleep 2; rm setup-code
+./gluur run --board sim --state drive --images /tmp/test/images --setup-code-file /tmp/test/setup-code --listen "[::]:8445" >drive.txt 2>&1 & P=$!
+n=0; until [ -e setup-code ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+if [ "$(cat setup-code)" = "$code" ]; then echo "ok    the setup code is the same after a restart"; else echo "FAIL  another setup code after a restart"; fi
+n=0; until grep -q 'web: listening' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 ./gluur-peep 127.0.0.1:8445 "$code" drive
-if [ -e setup-code ]; then echo "FAIL  the setup code is left"; else echo "ok    the setup code goes away after the setup"; fi
+if [ -e setup-code ] || [ -e drive/setup-code ]; then echo "FAIL  the setup code is left"; else echo "ok    the setup code goes away after the setup"; fi
 kill $P; sleep 1; cat drive.txt drive/sim/sim-drive.log; ls -ln drive/web
 if [ "$(stat -c '%u:%g %a' images)" = "8101:8104 2750" ]; then echo "ok    the folder for images has the right users"; else echo "FAIL  the folder for images: $(stat -c '%u:%g %a' images)"; fi
 if grep -q ' /tmp/test/drive' /proc/mounts; then echo "FAIL  others see our mounts"; else echo "ok    others do not see our mounts"; fi

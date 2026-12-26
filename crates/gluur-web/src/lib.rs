@@ -37,6 +37,7 @@ use auth::{Auth, Cost};
 use cert::Certificate;
 use hub::{Hub, ToHub};
 
+pub use auth::{is_setup_code, setup_code};
 pub use http::API;
 pub use rights::{Need, Rights};
 
@@ -55,6 +56,8 @@ pub struct Config {
     pub network: bool,
     /// Somebody can choose the quality of the video.
     pub quality: bool,
+    /// The code for the first setup. `None`: make one.
+    pub code: Option<String>,
     /// Protects video packets, if the board has something for that.
     pub crypto: Option<OpenPacketCrypto>,
     /// Hand several video packets to the kernel at once, if it can do that.
@@ -170,7 +173,10 @@ async fn web(
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
     let images = media::Images::load(config.images.as_deref());
-    let auth = Auth::load(&config.state, Cost::default())?;
+    let mut auth = Auth::load(&config.state, Cost::default())?;
+    if let Some(code) = &config.code {
+        auth = auth.with_code(code);
+    }
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
     let udp = UdpSocket::from_std(udp)?;
@@ -237,6 +243,8 @@ async fn links(
         let command = match message {
             None => return Ok(()),
             Some(ToRole::Video(fd)) => ToHub::VideoRole(stream(fd)?),
+            // Only the first message, and that was read before.
+            Some(ToRole::Code(_)) => continue,
             Some(ToRole::VideoStuck(is)) => ToHub::VideoStuck(is),
             Some(ToRole::Input(fd)) => ToHub::InputRole(stream(fd)?),
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),

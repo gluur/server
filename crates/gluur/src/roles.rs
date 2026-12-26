@@ -43,6 +43,14 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             if engine && let Err(e) = board_sg2002::prepare_packet_crypto(gluur_web::VIEWERS) {
                 gluur_core::log!("web: no crypto engine, so in software: {e}");
             }
+            let code = match options.setup_code_file {
+                None => None,
+                Some(_) => match handoff::receive_in_role(&control)? {
+                    Some(ToRole::Code(code)) if gluur_web::is_setup_code(&code) => Some(code),
+                    None => return Ok(()),
+                    Some(_) => return Err(io::Error::other("no setup code")),
+                },
+            };
             let web = gluur_web::Web::new(gluur_web::Config {
                 listen: options.listen,
                 state: place.inside.clone(),
@@ -53,6 +61,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                     _ => Some(place.inside.join("images")),
                 },
                 control,
+                code,
                 info: options.info,
                 network: options.network,
                 quality: options.choice,
@@ -360,7 +369,9 @@ fn wait<M: Message>(
     if ready[0] {
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
-            Some(ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_)) => {}
+            Some(
+                ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_) | ToRole::Code(_),
+            ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),

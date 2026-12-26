@@ -98,6 +98,23 @@ impl Server {
     /// With more options.
     pub fn with(options: &[&str]) -> Self {
         let dir = Dir::new();
+        let (child, output, address) = Self::begin(&dir, options);
+        Server {
+            child,
+            dir,
+            output,
+            address,
+        }
+    }
+
+    /// Kills the server, as in a power cut, and starts it again with the same state.
+    pub fn restart(&mut self, options: &[&str]) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        (self.child, self.output, self.address) = Self::begin(&self.dir, options);
+    }
+
+    fn begin(dir: &Dir, options: &[&str]) -> (Child, Output, SocketAddr) {
         let mut child = Command::new(PROGRAM)
             .args([
                 "run",
@@ -117,12 +134,7 @@ impl Server {
         output.follow(child.stdout.take().unwrap());
         output.follow(child.stderr.take().unwrap());
         let address = output.wait("web: listening on https://").parse().unwrap();
-        Server {
-            child,
-            dir,
-            output,
-            address,
-        }
+        (child, output, address)
     }
 
     pub fn code(&self) -> String {

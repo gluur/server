@@ -56,8 +56,8 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
-  --setup-code-file <file>   as long as there is no user, write the setup code to this file, which only root can read. It goes away after the
-            setup and at each start. Best in a folder like /run, which does not survive a restart
+  --setup-code-file <file>   as long as there is no user, write the setup code to this file, which only root can read. The code stays the same
+            until the setup; without this option each start has another one. Best in a folder like /run, which does not survive a restart
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:

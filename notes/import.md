@@ -30,10 +30,14 @@ The same file once more is a new wish when the first one was removed: the owner 
 Without `[admin]` the first user is made in the browser with the setup code, and that was only in the system log. With `--setup-code-file <file>` the starting process (root) also writes it to
 that file, mode 600, in one step. The image copies it into `result.txt` on the FAT partition, so only who holds the card, or is root on the device, can read it.
 
-- Each start of the server and of the web role makes a new code and replaces the file, so the image has to watch the file and not only copy it once.
-- After the setup the file goes away, and an old one goes at each start. The code in `result.txt` is worthless then, but the image should remove it so that nobody tries it.
-- A server that is killed leaves the file. So it belongs in `/run`.
-- The code is 8 characters, and wrong ones are slowed down like wrong passwords.
+- With this option the starting process makes the code and keeps it in `STATE/setup-code` (root, 600). The web role gets it over their link at each start, because it has to compare it, but cannot
+  read the file. So the code stays the same until there is a user: the owner takes the card out to read it, and that is a restart. Without the option each start of the web role has a new code.
+- The order: the web role says that it waits for this code; it is stored; then it appears in the file. When there is a user, also one from `import-config`, the web role says so and both files go. A
+  power cut in between is made good at the next start, because the web role says it at each start. A user that is stored makes the code worthless in any case.
+- It has 12 characters, about 59 bits, instead of 8 (40 bits). The limit on wrong tries is for each address and in memory only, so a restart or many addresses give more guesses. With 59 bits
+  that does not matter: a thousand guesses per second for ten years have a chance of 1 to 2 million.
+- The file goes at the end and at each start until the web role is ready. A server that is killed leaves it, with the right code. It still belongs in `/run`.
+- When the file is gone, the image should remove the code from `result.txt`, so that nobody tries it.
 
 ## Tests
 

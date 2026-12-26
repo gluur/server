@@ -15,8 +15,8 @@
 # ---- Who can log in ----
 # This user becomes an administrator. If the user is there already, the password is replaced, and the user's passkeys
 # and login codes are removed.
-# Without this part you make the first user in the browser, with the setup code. After the start it is in result.txt on this card. Each start
-# makes a new one, until there is a user.
+# Without this part you make the first user in the browser, with the setup code. After the start it is in result.txt on this card. It stays
+# valid until you have used it, also when the device is off in between.
 
 #[admin]
 #name = "admin"

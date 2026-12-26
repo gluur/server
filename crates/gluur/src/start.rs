@@ -507,7 +507,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         options.given.extend(["--network".into(), "off".into()]);
     }
     let options = &options;
-    let mut code = SetupCode::new(options.setup_code_file.clone());
+    let mut code = SetupCode::new(options.setup_code_file.clone(), &options.state);
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),
@@ -550,6 +550,11 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 }
                 role.start = Instant::now();
                 role.spawn(options)?;
+                if role.name == "web"
+                    && let Some(code) = code.give()
+                {
+                    role.give(ToRole::Code(code));
+                }
                 *new = true;
             }
         }

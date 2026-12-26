@@ -29,6 +29,8 @@ pub enum ToRole {
     Net(OwnedFd),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
+    /// For the web role, as its first message: the code for the first setup.
+    Code(String),
 }
 
 /// From the web role.
@@ -73,6 +75,11 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
             return Ok(());
         }
+        ToRole::Code(code) => {
+            let data = [&[7], code.as_bytes()].concat();
+            rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
+            return Ok(());
+        }
     };
     let fds = [fd.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -108,7 +115,12 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         _ => None,
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    if got.bytes != if data[0] == 5 { 2 } else { 1 }
+    let length = match data[0] {
+        5 => 2,
+        7 => got.bytes,
+        _ => 1,
+    };
+    if got.bytes != length
         || got
             .flags
             .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
@@ -117,6 +129,10 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     }
     match (data[0], fd) {
         (5, None) if data[1] < 2 => Ok(Some(ToRole::VideoStuck(data[1] == 1))),
+        (7, None) => match str::from_utf8(&data[1..got.bytes]) {
+            Ok(code) => Ok(Some(ToRole::Code(code.to_owned()))),
+            Err(_) => bad("bad code"),
+        },
         (1, Some(fd)) => Ok(Some(ToRole::Video(fd))),
         (2, Some(fd)) => Ok(Some(ToRole::Input(fd))),
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
@@ -210,6 +226,10 @@ mod tests {
         let mut got = String::new();
         UnixStream::from(b).read_to_string(&mut got).unwrap();
         assert_eq!(got, "hi");
+        send_to_role(&starter, ToRole::Code("ABCD-2345".into())).unwrap();
+        assert!(
+            matches!(receive_in_role(&role).unwrap(), Some(ToRole::Code(c)) if c == "ABCD-2345")
+        );
         drop(starter);
         assert!(receive_in_role(&role).unwrap().is_none());
     }

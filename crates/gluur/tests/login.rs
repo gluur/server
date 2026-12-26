@@ -340,36 +340,86 @@ async fn a_login_needs_the_code_of_the_app() {
 }
 
 #[tokio::test]
-async fn the_setup_code_is_in_a_file_until_the_setup() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+async fn the_setup_code_in_a_file_stays_valid_until_the_setup() {
+    use std::os::unix::fs::{MetadataExt, symlink};
     let dir = common::Dir::new();
     let (file, other) = (dir.0.join("setup-code"), dir.0.join("other"));
     // What is there already is replaced, and a link is not followed.
     std::fs::write(&other, "untouched").unwrap();
     symlink(&other, &file).unwrap();
-    let mut server = Server::with(&["--setup-code-file", file.to_str().unwrap()]);
+    let options = ["--setup-code-file", file.to_str().unwrap()];
+    let mut server = Server::with(&options);
+    let kept = server.dir.0.join("setup-code");
     let code = server.code();
-    let read = || std::fs::read_to_string(&file).ok();
-    let text = common::eventually("the file", read);
-    assert_eq!(text, format!("{code}\n"));
-    let m = std::fs::symlink_metadata(&file).unwrap();
-    assert!(m.is_file() && m.permissions().mode() & 0o777 == 0o600);
+    assert_eq!(code.len(), 14);
+    let is_there = || {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        (text == format!("{code}\n")).then_some(())
+    };
+    common::eventually("the file", is_there);
+    for f in [&file, &kept] {
+        let m = std::fs::symlink_metadata(f).unwrap();
+        assert!(m.is_file() && m.mode() & 0o777 == 0o600);
+    }
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "untouched");
 
-    // A web role that starts again has another code.
+    // The web role starts again.
     let role = server.role("web").unwrap();
-    let role = rustix::process::Pid::from_raw(role.cast_signed()).unwrap();
-    rustix::process::kill_process(role, rustix::process::Signal::KILL).unwrap();
-    let new = common::eventually("another code", || read().filter(|t| *t != text));
-    // On another port, because it may choose.
-    server.address = common::eventually("the server is there", || {
-        let at = server.output.wait("web: listening on https://");
-        let at = at.parse().unwrap();
-        std::net::TcpStream::connect(at).ok().map(|_| at)
+    let pid = rustix::process::Pid::from_raw(role.cast_signed()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    common::eventually("a new web role", || {
+        server.role("web").filter(|new| *new != role)
     });
+    common::eventually("the same code twice", || {
+        let text = server.output.text();
+        (text.matches(&format!("Setup code: {code}")).count() == 2).then_some(())
+    });
+    is_there().expect("the same code in the file");
+
+    // The device restarts, and /run is empty.
+    std::fs::remove_file(&file).unwrap();
+    server.restart(&options);
+    assert_eq!(server.code(), code);
+    common::eventually("the file is there again", is_there);
     let mut c = server.client();
-    assert_eq!(c.setup(new.trim(), PASSWORD).await.0, StatusCode::OK);
-    common::eventually("the file goes", || (!file.exists()).then_some(()));
-    let left = std::fs::read_dir(&dir.0).unwrap().count();
-    assert_eq!(left, 1, "only the other file");
+    assert_eq!(
+        c.setup("ABCD-EFGH-JKMN", PASSWORD).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // As a person may type it.
+    let typed = code.to_lowercase().replace('-', " ");
+    assert_eq!(c.setup(&typed, PASSWORD).await.0, StatusCode::OK);
+    common::eventually("the files go", || {
+        (!file.exists() && !kept.exists()).then_some(())
+    });
+    assert_eq!(
+        std::fs::read_dir(&dir.0).unwrap().count(),
+        1,
+        "only the other file"
+    );
+
+    // The power went after the user was stored and before the code was removed, or `import-config` made the user.
+    std::fs::write(&kept, format!("{code}\n")).unwrap();
+    server.restart(&options);
+    common::eventually("the old code goes", || (!kept.exists()).then_some(()));
+    assert!(!file.exists() && !server.output.text().contains("Setup code"));
+    assert_eq!(
+        server.client().setup(&code, PASSWORD).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(server.client().login(PASSWORD).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn without_a_file_each_start_has_another_setup_code() {
+    let mut server = Server::start();
+    let code = server.code();
+    assert_eq!(code.len(), 9);
+    assert!(!server.dir.0.join("setup-code").exists());
+    server.restart(&[]);
+    assert_ne!(server.code(), code);
+    assert_eq!(
+        server.client().setup(&code, PASSWORD).await.0,
+        StatusCode::FORBIDDEN
+    );
 }
