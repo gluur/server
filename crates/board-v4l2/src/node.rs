@@ -1,7 +1,8 @@
 //! A video device node of Linux. The only part of this crate with `unsafe` code.
 //!
-//! The numbers and the places of the fields are those of `linux/videodev2.h` and `linux/v4l2-controls.h`, printed by a small program on a
-//! system with 64 bits. They are the same on all of those.
+//! The numbers and the places of the fields are those of `linux/videodev2.h` and `linux/v4l2-controls.h`. They are the same on all systems
+//! with 64 bits. With 32 bits, addresses are shorter, so some structures are too: see [`layout`]. The tests compare them with structures
+//! that the compiler lays out.
 #![allow(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
@@ -13,25 +14,62 @@ use std::path::Path;
 
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("the arguments of the requests are only known for 64 bits");
+#[cfg(not(any(target_pointer_width = "64", target_arch = "arm")))]
+compile_error!(
+    "the arguments of the requests are only known for 64 bits, and for ARM with 32 bits"
+);
+
+/// What depends on the length of an address. The size of a structure is also in the number of its request.
+#[cfg(target_pointer_width = "64")]
+pub(crate) mod layout {
+    pub const FORMAT: usize = 208;
+    /// Where the picture starts in it.
+    pub const PICTURE: usize = 8;
+    pub const BUFFER: usize = 88;
+    pub const BUFFER_LENGTH: usize = 72;
+    pub const PLANE: usize = 64;
+    pub const EDID: usize = 40;
+    pub const CONTROLS: usize = 32;
+    /// Where the address of the list is in it.
+    pub const CONTROLS_LIST: usize = 24;
+}
+
+/// ARM with 32 bits, with times of 64 bits. Linux knows these since 5.6.
+#[cfg(target_arch = "arm")]
+pub(crate) mod layout {
+    pub const FORMAT: usize = 204;
+    pub const PICTURE: usize = 4;
+    pub const BUFFER: usize = 80;
+    pub const BUFFER_LENGTH: usize = 68;
+    pub const PLANE: usize = 60;
+    pub const EDID: usize = 36;
+    pub const CONTROLS: usize = 24;
+    pub const CONTROLS_LIST: usize = 20;
+}
+
+use layout::*;
+
+/// The number of a request that the driver reads and answers, with the size of its structure.
+const fn both_ways(size: usize, number: u32) -> u32 {
+    0xc000_5600 | (size as u32) << 16 | number
+}
 
 const QUERY_CAPABILITY: u32 = 0x8068_5600;
 const LIST_FORMATS: u32 = 0xc040_5602;
-const SET_FORMAT: u32 = 0xc0d0_5605;
+const SET_FORMAT: u32 = both_ways(FORMAT, 0x05);
 const REQUEST_BUFFERS: u32 = 0xc014_5608;
-const QUERY_BUFFER: u32 = 0xc058_5609;
-const QUEUE: u32 = 0xc058_560f;
+const QUERY_BUFFER: u32 = both_ways(BUFFER, 0x09);
+const QUEUE: u32 = both_ways(BUFFER, 0x0f);
 const EXPORT: u32 = 0xc040_5610;
-const DEQUEUE: u32 = 0xc058_5611;
+const DEQUEUE: u32 = both_ways(BUFFER, 0x11);
 const START: u32 = 0x4004_5612;
 const STOP: u32 = 0x4004_5613;
 const SET_INTERVAL: u32 = 0xc0cc_5616;
 const LIST_INPUTS: u32 = 0xc050_561a;
-const SET_CONTROL: u32 = 0xc020_5648;
+const SET_CONTROL: u32 = both_ways(CONTROLS, 0x48);
 const SET_INPUT: u32 = 0xc004_5627;
-const GET_EDID: u32 = 0xc028_5628;
-const SET_EDID: u32 = 0xc028_5629;
+const GET_EDID: u32 = both_ways(EDID, 0x28);
+const SET_EDID: u32 = both_ways(EDID, 0x29);
 const LIST_SIZES: u32 = 0xc02c_564a;
 const LIST_INTERVALS: u32 = 0xc034_564b;
 const SET_TIMINGS: u32 = 0xc084_5657;
@@ -263,7 +301,11 @@ pub struct Device {
     planes: bool,
 }
 
-const PLANE: usize = 64;
+/// Puts an address into a structure.
+fn put_address(b: &mut [u8], at: usize, address: *mut u8) {
+    let a = (address as usize).to_ne_bytes();
+    b[at..at + a.len()].copy_from_slice(&a);
+}
 
 impl Device {
     /// `None`: this is a device of another kind.
@@ -435,10 +477,10 @@ impl Device {
     }
 
     fn edid_request(&self, request: u32, input: u32, data: &mut [u8]) -> io::Result<usize> {
-        let mut b = [0; 40];
+        let mut b = [0; EDID];
         put(&mut b, 0, input);
         put(&mut b, 8, (data.len() / 128) as u32);
-        b[32..40].copy_from_slice(&(data.as_mut_ptr() as u64).to_le_bytes());
+        put_address(&mut b, 32, data.as_mut_ptr());
         // SAFETY: the driver reads or writes at most as many blocks of 128 bytes as we say, and that many are there, exclusively
         // borrowed until the call returns.
         unsafe { self.call(request, &mut b)? };
@@ -458,10 +500,10 @@ impl Device {
             .map(|_| ())
     }
 
-    fn write_format(&self, way: Way, f: &Format) -> [u8; 208] {
-        let mut b = [0; 208];
+    fn write_format(&self, way: Way, f: &Format) -> [u8; FORMAT] {
+        let mut b = [0; FORMAT];
         put(&mut b, 0, self.kind(way));
-        let p = &mut b[8..];
+        let p = &mut b[PICTURE..];
         put(p, 0, f.width);
         put(p, 4, f.height);
         p[8..12].copy_from_slice(&f.code.0);
@@ -485,8 +527,8 @@ impl Device {
         b
     }
 
-    fn read_format(&self, b: &[u8; 208]) -> io::Result<Format> {
-        let p = &b[8..];
+    fn read_format(&self, b: &[u8; FORMAT]) -> io::Result<Format> {
+        let p = &b[PICTURE..];
         let start = Format {
             code: Code([p[8], p[9], p[10], p[11]]),
             width: get(p, 0),
@@ -513,15 +555,20 @@ impl Device {
     }
 
     /// Makes a call about one buffer.
-    fn buffer(&self, request: u32, b: &mut [u8; 88], plane: &mut [u8; PLANE]) -> io::Result<()> {
+    fn buffer(
+        &self,
+        request: u32,
+        b: &mut [u8; BUFFER],
+        plane: &mut [u8; PLANE],
+    ) -> io::Result<()> {
         #[repr(align(8))]
         struct Aligned([u8; PLANE]);
         if !self.planes {
             return self.ask(request, b);
         }
         let mut aligned = Aligned(*plane);
-        b[64..72].copy_from_slice(&(aligned.0.as_mut_ptr() as u64).to_le_bytes());
-        put(b, 72, 1);
+        put_address(b, 64, aligned.0.as_mut_ptr());
+        put(b, BUFFER_LENGTH, 1);
         // SAFETY: the address is that of a list with one entry, as the length says, exclusively borrowed until the call returns. The
         // entry itself has no address in it.
         let r = unsafe { self.call(request, b) };
@@ -529,8 +576,8 @@ impl Device {
         r
     }
 
-    fn new_buffer(&self, way: Way, index: u32, foreign: bool) -> [u8; 88] {
-        let mut b = [0; 88];
+    fn new_buffer(&self, way: Way, index: u32, foreign: bool) -> [u8; BUFFER] {
+        let mut b = [0; BUFFER];
         put(&mut b, 0, index);
         put(&mut b, 4, self.kind(way));
         put(&mut b, 60, if foreign { DMABUF } else { MMAP });
@@ -594,9 +641,9 @@ impl Node for Device {
         let mut control = [0; 20];
         put(&mut control, 0, id);
         put(&mut control, 12, value as u32);
-        let mut b = [0; 32];
+        let mut b = [0; CONTROLS];
         put(&mut b, 4, 1);
-        b[24..32].copy_from_slice(&(control.as_mut_ptr() as u64).to_le_bytes());
+        put_address(&mut b, CONTROLS_LIST, control.as_mut_ptr());
         // SAFETY: the address is that of a list with one entry, as the count says, exclusively borrowed until the call returns. Its size
         // is 0, so the value is no address.
         unsafe { self.call(SET_CONTROL, &mut b) }
@@ -618,7 +665,7 @@ impl Node for Device {
         let (length, offset) = if self.planes {
             (get(&plane, 4), get(&plane, 8))
         } else {
-            (get(&b, 72), get(&b, 64))
+            (get(&b, BUFFER_LENGTH), get(&b, 64))
         };
         Map::new(&self.file, offset.into(), length as usize)
     }
@@ -648,7 +695,7 @@ impl Node for Device {
                     put(&mut plane, 8, fd);
                 } else {
                     put(&mut b, 64, fd);
-                    put(&mut b, 72, length as u32);
+                    put(&mut b, BUFFER_LENGTH, length as u32);
                 }
             }
             Fill::Full(used, time) => {
