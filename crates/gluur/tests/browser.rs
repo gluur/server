@@ -977,7 +977,7 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     t.sees("Asks the computer to shut down.").await;
     t.click("#power-short").await;
     t.click("#power-yes").await;
-    t.sees("No signal. The computer is off").await;
+    t.sees("Turn it on or wake it").await;
     t.sees("The computer is off.").await;
     t.until("!document.querySelector('#power-short').disabled")
         .await;
@@ -1140,13 +1140,111 @@ async fn the_page_follows_the_size_of_the_screen() {
             }
         }
         server.size("1366x768 1366x768");
-        t.sees("The computer uses the screen size 1366 \u{d7} 768 that this device cannot show")
-            .await;
+        t.sees("This screen size does not work yet").await;
+        t.sees("1366 \u{d7} 768").await;
         t.picture(&format!("size-wrong-{element}")).await;
         server.size("1280x720 1280x720");
         t.sees("1280 \u{d7} 720").await;
         t.no_errors(&[]);
     }
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn the_eyes_say_why_there_is_no_picture() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.sees("1280 \u{d7} 720").await;
+    // What the card said since then, also when it was there only for a moment.
+    t.js("window.cards = []; new MutationObserver(() => { const e = document.querySelector('#peek'); cards.push(e.hidden ? '' : e.innerText); }).observe(document.querySelector('#peek'), { attributes: true, childList: true, subtree: true, characterData: true })").await;
+
+    // A computer that changes its screen has no signal for a moment.
+    server.computer("off");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    server.computer("on ");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        t.js("cards.filter(Boolean).length").await,
+        0,
+        "a short gap must not show"
+    );
+
+    server.computer("off");
+    let asleep = "document.querySelector('#peek').checkVisibility() && document.querySelector('#peek').matches('.peek--asleep') && document.querySelector('#notice').hidden";
+    t.until(asleep).await;
+    for text in [
+        "No signal",
+        "The computer sends no picture",
+        "check the HDMI cable",
+    ] {
+        t.sees(text).await;
+    }
+    t.picture("eyes-asleep").await;
+
+    // Mouse and keyboard still work, and the eyes look at the mouse. There is no picture, so the whole place is the screen.
+    let at = "(() => { const r = document.querySelector('#stage').getBoundingClientRect(); return [r.left + r.width / 4, r.top + r.height / 4]; })()";
+    let at = t.js(at).await;
+    t.click("#stage").await;
+    t.mouse("mouseMoved", &at, 0).await;
+    eventually("the mouse arrives", || {
+        let record = server.record();
+        let last = record.lines().rfind(|l| l.starts_with("mouse"))?;
+        let v: Vec<i32> = (last.split(' ').skip(2).take(2))
+            .map(|n| n.parse().unwrap())
+            .collect();
+        v.iter().all(|v| (v - 8192).abs() < 60).then_some(())
+    });
+    t.key("rawKeyDown", "KeyA", "a", 0).await;
+    recorded(&server, "keyboard 00 04");
+    t.key("keyUp", "KeyA", "a", 0).await;
+    let pupil = "document.querySelector('.peek__pupils circle').style.transform";
+    t.until(&format!("document.querySelector('#peek').matches('.peek--follow') && {pupil}.startsWith('translate(-')")).await;
+    t.picture("eyes-awake").await;
+
+    // From one card to the other without anything in between.
+    t.js("cards.length = 0").await;
+    server.size("1366x768 1366x768");
+    server.computer("on ");
+    t.sees("This screen size does not work yet").await;
+    t.sees("1366 \u{d7} 768").await;
+    t.sees("Set the computer to 1920 \u{d7} 1080.").await;
+    assert_eq!(
+        t.js("cards.includes('')").await,
+        false,
+        "the card must not flicker"
+    );
+    assert_eq!(
+        t.js("document.querySelector('#peek').matches('.peek--asleep')")
+            .await,
+        false
+    );
+    t.picture("eyes-size").await;
+    assert_eq!(
+        t.js("document.elementFromPoint(640, 400).closest('#peek')")
+            .await,
+        Value::Null,
+        "the card takes no clicks"
+    );
+
+    server.size("1920x1080 1920x1080 120");
+    t.sees("This refresh rate does not work yet").await;
+    t.sees("1920 \u{d7} 1080, 120 Hz").await;
+    t.picture("eyes-rate").await;
+
+    // Nobody knows the size.
+    server.size("1366x768");
+    t.sees("This video signal does not work yet").await;
+    assert_eq!(
+        t.js("document.querySelector('.peek__size').hidden").await,
+        true
+    );
+    t.picture("eyes-unknown").await;
+
+    server.size("1280x720 1280x720");
+    t.sees("1280 \u{d7} 720").await;
+    t.until("document.querySelector('#peek').hidden && !document.querySelector('#peek').matches('.peek--follow')").await;
+    t.no_errors(&[]);
 }
 
 #[tokio::test]

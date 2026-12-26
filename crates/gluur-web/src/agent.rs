@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gluur_core::input::{MOUSE_MAX, ToInput};
 use gluur_core::media::Image;
 use gluur_core::power::{Busy, Press, Usb};
-use gluur_core::video::{Quality, Signal};
+use gluur_core::video::{Mode, Quality, Signal, Why};
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
@@ -311,7 +311,7 @@ impl Agent {
             Signal::None => {
                 Err("There is no picture: the computer is off, sleeps or is not connected.".into())
             }
-            Signal::Unusable(size) => Err(unusable(size)),
+            Signal::Unusable(mode) => Err(unusable(mode)),
             _ => Err("The size of the screen is not known yet. Take a screenshot first.".into()),
         }
     }
@@ -555,8 +555,8 @@ impl Agent {
             return Ok(video);
         }
         let screen = *self.app.screen.borrow();
-        if let (Signal::Unusable(size), false) = (screen.signal, screen.stuck) {
-            return Err(unusable(size));
+        if let (Signal::Unusable(mode), false) = (screen.signal, screen.stuck) {
+            return Err(unusable(mode));
         }
         Err(if screen.stuck {
             "The video hardware of the device does not answer. The device must be restarted. Keyboard, mouse and power still work."
@@ -570,10 +570,19 @@ impl Agent {
 }
 
 /// Why there is no picture, and what helps.
-pub fn unusable(size: Option<gluur_core::sizes::Size>) -> String {
-    let what = size.map_or("a screen size or picture rate".into(), |s| {
-        format!("the screen size {s}")
-    });
+pub fn unusable(m: Mode) -> String {
+    let size = m.size.map_or(String::new(), |s| s.to_string());
+    let fps = if m.fps == 0 {
+        String::new()
+    } else {
+        format!(" with {} pictures per second", m.fps)
+    };
+    let what = match (m.why, m.size) {
+        (_, None) => "a screen size or picture rate".into(),
+        (Why::Size, _) => format!("the screen size {size}{fps}"),
+        (Why::Rate, _) => format!("a picture rate{fps} at {size}"),
+        (Why::Signal, _) => format!("a kind of signal at {size}{fps}"),
+    };
     format!(
         "There is no picture: the computer uses {what} that this device cannot show. Set the computer to 1920x1080 with 60 pictures per second. Keyboard, mouse and power still work."
     )

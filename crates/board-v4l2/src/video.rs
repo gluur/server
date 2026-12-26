@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
 use gluur_core::sizes::Size;
-use gluur_core::video::{Picture, Rate, Signal};
+use gluur_core::video::{Mode, Picture, Rate, Signal, Why};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::edid::edid;
@@ -640,7 +640,11 @@ impl VideoSource for Video {
         self.source.map_or(Signal::None, |(size, fps)| {
             let short = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
             if halves || !fits(size) {
-                return Signal::Unusable(Some(Size::new(short(size.0), short(size.1))));
+                return Signal::Unusable(Mode {
+                    why: if fits(size) { Why::Signal } else { Why::Size },
+                    size: Some(Size::new(short(size.0), short(size.1))),
+                    fps: short(fps),
+                });
             }
             Signal::Active {
                 width: short(size.0),

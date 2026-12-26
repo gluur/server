@@ -162,6 +162,11 @@ impl Server {
             .unwrap();
     }
 
+    /// Turns the simulated computer `on ` or `off`.
+    pub fn computer(&self, state: &str) {
+        std::fs::write(self.dir.0.join("sim/sim-computer"), state).unwrap();
+    }
+
     /// What the simulated screen does, see `board_sim::screen_file`.
     pub fn screen(&self, kind: &str) {
         std::fs::write(self.dir.0.join("sim/sim-screen"), kind).unwrap();

@@ -447,7 +447,7 @@ mod tests {
             (active(1024, 768), "1024X768"),
             (active(1920, 1200), "1920X1200"),
             (Signal::None, "NONE"),
-            (Signal::Unusable(None), "BAD SIZE"),
+            (Signal::Unusable(None.into()), "BAD SIZE"),
         ] {
             let seen = Seen {
                 signal,

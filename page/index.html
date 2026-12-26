@@ -85,6 +85,25 @@
   <div id="stage" class="stage" tabindex="0" role="application" aria-label="Screen of the computer. Keys go to the computer. Press Ctrl, Alt, Shift and K to return to this page.">
     <video id="video" muted playsinline autoplay disablepictureinpicture hidden></video>
     <canvas id="canvas" hidden></canvas>
+    <div id="peek" class="peek" hidden>
+      <div class="peek__sky"></div>
+      <svg class="peek__eyes" viewBox="0 0 268 158" aria-hidden="true">
+        <defs><clipPath id="peek-eye"><path d="M22 14v82a50 50 0 0 0 100 0V14zM146 14v82a50 50 0 0 0 100 0V14z"/></clipPath></defs>
+        <g clip-path="url(#peek-eye)"><path fill="#fff" d="M22 14h224v140H22z"/>
+          <g class="peek__pupils" fill="#16181d"><circle cx="72" cy="88" r="20"/><circle cx="196" cy="88" r="20"/></g>
+          <path class="peek__blink" fill="#ffcf33" d="M22 14h224v140H22z"/>
+          <g class="peek__sleep"><path class="peek__doze" fill="#ffcf33" d="M22 14h224v140H22z"/></g></g>
+        <path d="M22 14v82a50 50 0 0 0 100 0V14M146 14v82a50 50 0 0 0 100 0V14" fill="none" stroke="#16181d" stroke-width="20" stroke-linecap="round"/>
+      </svg>
+      <div class="peek__edge"></div>
+      <svg class="peek__hand peek__hand--left" viewBox="0 0 318 170" aria-hidden="true"><g fill="#fff" stroke="#16181d" stroke-width="13"><rect x="7" y="22" width="76" height="136" rx="38"/><rect x="83" y="7" width="76" height="156" rx="38"/><rect x="159" y="7" width="76" height="156" rx="38"/><rect x="235" y="22" width="76" height="136" rx="38"/></g></svg>
+      <svg class="peek__hand peek__hand--right" viewBox="0 0 318 170" aria-hidden="true"><g fill="#fff" stroke="#16181d" stroke-width="13"><rect x="7" y="22" width="76" height="136" rx="38"/><rect x="83" y="7" width="76" height="156" rx="38"/><rect x="159" y="7" width="76" height="156" rx="38"/><rect x="235" y="22" width="76" height="136" rx="38"/></g></svg>
+      <div class="peek__text" role="status">
+        <p class="peek__size"></p>
+        <p class="peek__what"></p>
+        <p class="peek__do"></p>
+      </div>
+    </div>
     <div id="notice" class="notice"><p id="notice-text"></p><button id="notice-button" type="button" class="main" hidden>Try again</button></div>
     <p id="usb" class="usb" role="status" hidden></p>
     <div id="watching" class="watching" role="status" hidden><p id="watching-text"></p><button id="take-control" type="button" class="main">Take control</button></div>

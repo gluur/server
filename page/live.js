@@ -5,8 +5,9 @@
 /** Give WebRTC this long to show a picture. */
 const PATIENCE = 6000;
 
-/** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "no-picture" | "lost" | "full" | "login" | "rights" | "unsupported"} State */
+/** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "wrong-size" | "no-picture" | "lost" | "full" | "login" | "rights" | "unsupported"} State */
 
+/** @typedef {{ what: "signal" | "size" | "rate", width: number, height: number, fps: number, instead: [number, number] }} Wrong what the device cannot show; 0: nobody knows it */
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean, button: boolean, reset: boolean }} Power */
@@ -32,7 +33,7 @@ export class Live {
     this.resume = false;
     /** @type {State} */
     this.state = "connecting";
-    /** @type {{ known: boolean, stuck: boolean, width: number, height: number, fps: number, wrong: [number, number] | null, missing: boolean }} */
+    /** @type {{ known: boolean, stuck: boolean, width: number, height: number, fps: number, wrong: Wrong | null, missing: boolean }} */
     this.signal = { known: false, stuck: false, width: 0, height: 0, fps: 0, wrong: null, missing: false };
     /** @type {"" | "webrtc" | "direct"} */
     this.way = "";
@@ -45,6 +46,8 @@ export class Live {
     this.decoder = undefined;
     this.timer = 0;
     this.shown = false;
+    /** The device lost the signal, or cannot show it. */
+    this.gone = false;
     this.stopped = true;
     canvas.width = canvas.height = 1;
   }
@@ -105,8 +108,9 @@ export class Live {
     if (this.control.mine && this.socket?.readyState === WebSocket.OPEN) this.socket.send(data);
   }
 
-  /** The size of the picture that is shown. */
+  /** The size of the picture that is shown, or 0. */
   size() {
+    if (!this.shown || this.state === "no-signal" || this.state === "wrong-size") return { width: 0, height: 0 };
     return this.way === "direct"
       ? { width: this.canvas.width, height: this.canvas.height }
       : { width: this.video.videoWidth, height: this.video.videoHeight };
@@ -164,8 +168,10 @@ export class Live {
 
   show() {
     const { known, stuck, width, wrong, missing } = this.signal;
+    // Until the device knows the signal again, the last picture is an old one.
+    if (known) this.gone = Boolean(wrong) || !width;
     if (stuck) this.set("stuck");
-    else if (!known) this.set(this.shown ? "live" : "looking");
+    else if (!known) this.set(this.shown && !this.gone ? "live" : "looking");
     else if (wrong) this.set("wrong-size");
     else if (!width) this.set("no-signal");
     else if (missing) this.set("no-picture");

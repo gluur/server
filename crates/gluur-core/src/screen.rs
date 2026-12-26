@@ -94,8 +94,8 @@ impl Message for Seen {
         let size = match self.signal {
             Signal::Unknown => [0, 0, 0],
             Signal::None => [0, 0, 1],
-            Signal::Unusable(None) => [0, 0, 2],
-            Signal::Unusable(Some(s)) => [s.width, s.height, 0],
+            // The display does not say more than that.
+            Signal::Unusable(m) => m.size.map_or([0, 0, 2], |s| [s.width, s.height, 0]),
             Signal::Active { width, height, fps } => [width, height, fps],
         };
         out.extend([
@@ -123,9 +123,9 @@ impl Message for Seen {
         let signal = match (f.u16()?, f.u16()?, f.u16()?) {
             (0, 0, 0) => Signal::Unknown,
             (0, 0, 1) => Signal::None,
-            (0, 0, 2) => Signal::Unusable(None),
+            (0, 0, 2) => Signal::Unusable(None.into()),
             (0, ..) | (_, 0, _) => return Err(Bad::Value("size")),
-            (width, height, 0) => Signal::Unusable(Some(Size { width, height })),
+            (width, height, 0) => Signal::Unusable(Some(Size { width, height }).into()),
             (width, height, fps) => Signal::Active { width, height, fps },
         };
         let there = f.flag()?;
@@ -170,7 +170,7 @@ mod tests {
             height: 1080,
             fps: 60,
         };
-        let odd = [None, Some(Size::new(1366, 768))].map(Signal::Unusable);
+        let odd = [None, Some(Size::new(1366, 768))].map(|s| Signal::Unusable(s.into()));
         let all = [Signal::Unknown, Signal::None, active, odd[0], odd[1]];
         for (i, signal) in all.into_iter().enumerate() {
             for setup in [Setup::Done, Setup::Open, Setup::Closed] {

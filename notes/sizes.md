@@ -17,7 +17,11 @@ This table says what the server **accepts**. The NanoKVM columns come from tests
 
 On the NanoKVM boards, a width that does not suit the capture driver gives a slanted picture, and nothing in the device notices that. So the server never uses such a size. It knows the capture driver of Gluur by the text `nanokvm-vi-yuv-stride-v2` in `/sys/module/soph_vi/version`.
 
-If a size does not work, the page says so and recommends 1920 × 1080 with 60 pictures per second.
+If a size does not work, the page shows a card with two eyes that look over a wall. It says what the computer sends, as far as the board knows that, and recommends 1920 × 1080. The same card, asleep, is there when the computer sends no signal. The page draws it, not the encoder.
+
+- The card waits until the state has stayed the same for 2 seconds, because a computer that changes its size has no signal for a moment.
+- Keyboard, mouse and power still work. Without a picture, the whole place of the picture counts as the screen for the mouse.
+- An AI agent gets the same facts as text, and never an old picture.
 
 ## Following a change on the NanoKVM boards
 
@@ -45,7 +49,7 @@ One start takes about 8 seconds on a NanoKVM board. This is an estimate from the
 | The search, with every change between two of the 18 sizes, quick changes, gaps in the signal, and unknown sizes | Unit tests with a simulated clock: `sizes.rs` in `gluur-core` |
 | Every request to the drivers of the SG2002 with every size, and the memory for it | Unit tests with simulated drivers: `every_size_is_set_everywhere` |
 | The whole server, with a simulated board that gets no pictures with a wrong size | `cargo test -p gluur --test sizes` |
-| The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` |
+| The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` and `the_eyes_say_why_there_is_no_picture` |
 | The rights of a video role that was started again | In a virtual machine, as root: `tools/test-root.sh` |
 | A real device | **Not yet.** The test is `sh card-live.sh sizes` on the device and `gluur-peep <address>:8443 sizes 1920x1080,1280x720` on a PC |
 

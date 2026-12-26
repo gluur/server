@@ -860,7 +860,7 @@ fn status(agent: &Agent) -> Value {
             json!({ "state": "unknown until somebody watches or you take a screenshot" })
         }
         Signal::None => json!({ "state": "no signal" }),
-        Signal::Unusable(size) => json!({ "state": crate::agent::unusable(size) }),
+        Signal::Unusable(mode) => json!({ "state": crate::agent::unusable(mode) }),
         Signal::Active { width, height, fps } => {
             let (w, h) = crate::still::shown(width.into(), height.into());
             json!({ "state": "on", "width": width, "height": height, "fps": fps, "screenshot": { "width": w, "height": h } })

@@ -440,6 +440,10 @@ impl Device {
             let mut b = [0; 72];
             self.ask(GET_GRAPH, &mut b)?;
             let version = b[..8].to_vec();
+            // No real device has nearly as many, and with 32 bits the length must not run over.
+            if LISTS.iter().any(|(at, _)| get(&b, *at) > 1 << 16) {
+                return Err(bad("the input has too many parts"));
+            }
             let mut lists = LISTS.map(|(at, length)| vec![0; get(&b, at) as usize * length]);
             // No list of the entities.
             put(&mut b, 8, 0);

@@ -124,8 +124,39 @@ pub enum Signal {
         height: u16,
         fps: u16,
     },
-    /// The computer sends something that the board cannot capture, and its size if that is known.
-    Unusable(Option<Size>),
+    /// The computer sends something that the board cannot capture.
+    Unusable(Mode),
+}
+
+/// What is wrong with a signal that the board cannot capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Nobody knows, or something else than the other two, such as half pictures.
+    Signal,
+    Size,
+    /// The size would work, but not with so many pictures per second.
+    Rate,
+}
+
+/// What the computer sends, as far as the board knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mode {
+    pub why: Why,
+    pub size: Option<Size>,
+    /// Pictures per second, or 0.
+    pub fps: u16,
+}
+
+impl From<Option<Size>> for Mode {
+    /// A size that does not work, or nobody knows what it is.
+    fn from(size: Option<Size>) -> Self {
+        let why = if size.is_some() {
+            Why::Size
+        } else {
+            Why::Signal
+        };
+        Mode { why, size, fps: 0 }
+    }
 }
 
 /// One picture: an H.264 access unit with start codes. A complete picture carries its parameter sets.
@@ -167,9 +198,10 @@ impl Message for FromVideo {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            FromVideo::Signal(Signal::Unusable(size)) => {
-                let s = size.unwrap_or(Size::new(0, 0));
-                out.push(4);
+            FromVideo::Signal(Signal::Unusable(mode)) => {
+                let s = mode.size.unwrap_or(Size::new(0, 0));
+                out.extend([4, mode.why as u8]);
+                out.extend_from_slice(&mode.fps.to_le_bytes());
                 out.extend_from_slice(&s.width.to_le_bytes());
                 out.extend_from_slice(&s.height.to_le_bytes());
             }
@@ -207,13 +239,20 @@ impl Message for FromVideo {
                 })
             }
             4 => {
+                let why = match f.u8()? {
+                    0 => Why::Signal,
+                    1 => Why::Size,
+                    2 => Why::Rate,
+                    _ => return Err(Bad::Value("kind of signal")),
+                };
+                let fps = f.u16()?;
                 // It can be larger than anything that we show.
                 let size = match (f.u16()?, f.u16()?) {
                     (0, 0) => None,
                     (0, _) | (_, 0) => return Err(Bad::Value("picture size")),
                     (width, height) => Some(Size { width, height }),
                 };
-                FromVideo::Signal(Signal::Unusable(size))
+                FromVideo::Signal(Signal::Unusable(Mode { why, size, fps }))
             }
             5 => FromVideo::Signal(Signal::Unknown),
             k => return Err(Bad::Kind(k)),
@@ -248,10 +287,13 @@ mod tests {
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
         round(FromVideo::Signal(Signal::Unknown));
-        round(FromVideo::Signal(Signal::Unusable(None)));
-        round(FromVideo::Signal(Signal::Unusable(Some(Size::new(
-            3840, 2160,
-        )))));
+        for (why, size, fps) in [
+            (Why::Signal, None, 0),
+            (Why::Size, Some(Size::new(3840, 2160)), 30),
+            (Why::Rate, Some(Size::new(1920, 1080)), 120),
+        ] {
+            round(FromVideo::Signal(Signal::Unusable(Mode { why, size, fps })));
+        }
         round(FromVideo::Signal(Signal::Active {
             width: 1920,
             height: 1080,

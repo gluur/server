@@ -609,7 +609,7 @@ impl VideoSource for Video {
             // The first measurement takes some seconds.
             0 if !self.counters.measured() => Signal::Unknown,
             0 => match self.search.unusable() {
-                Some(size) => Signal::Unusable(size),
+                Some(size) => Signal::Unusable(size.into()),
                 // We are looking for its size.
                 None if self.counters.starts() => Signal::Unknown,
                 None => Signal::None,

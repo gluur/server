@@ -79,6 +79,41 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .stage:focus::after { content: ""; position: absolute; inset: 0; border-top: 2px solid var(--yellow); pointer-events: none; }
 .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: crosshair; }
 .notice { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 1rem; text-align: center; background: rgb(0 0 0 / .72); }
+
+/* The eyes over the wall: no signal, or one that does not work */
+/* The card fills the box of the video. All sizes follow that box, not the window. */
+.peek { container-type: size; position: absolute; inset: 0; pointer-events: none; overflow: hidden; background: #16181d; color: #fff; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; }
+.peek__sky { position: absolute; inset: 0 0 48%; background: linear-gradient(90deg, #ffcf33 0 16.667%, #ff8a3d 0 33.333%, #f0506e 0 50%, #7a5cff 0 66.667%, #2f7df6 0 83.333%, #19b8a6 0); }
+.peek__edge { position: absolute; left: 0; right: 0; top: 52%; height: 3.5%; background: linear-gradient(90deg, #444954 0 20%, #767c89 0 40%, #a9afbb 0 60%, #d9dce2 0 80%, #fff 0); }
+.peek__eyes { position: absolute; left: 50%; bottom: 47.5%; width: min(56cqw, 72cqh); transform: translateX(-50%); }
+.peek__hand { position: absolute; top: 52%; width: min(17cqw, 30cqh); transform: translateY(-40%); }
+.peek__hand--left { left: 5%; } .peek__hand--right { right: 5%; }
+.peek svg { display: block; height: auto; overflow: visible; }
+.peek__text { position: absolute; inset: 58% 4% 2%; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: min(1.6cqh, .75rem); }
+.peek__text p { margin: 0; max-width: none; line-height: 1.15; text-wrap: balance; }
+.peek__size { font: 700 clamp(1.25rem, min(11cqw, 11cqh), 7rem)/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: -.02em; word-spacing: -.35em; }
+.peek__what { font-size: clamp(.875rem, min(5cqw, 5.5cqh), 3.5rem); font-weight: 650; }
+.peek__do { font-size: clamp(.8125rem, min(4.3cqw, 4.6cqh), 2.75rem); color: #ffcf33; }
+.peek__pupils { animation: look 9s ease-in-out infinite; }
+.peek--follow .peek__pupils { animation: none; }
+.peek--follow .peek__pupils circle { transition: transform .12s ease-out; }
+/* Two lids, one above the other. The first blinks. The second is for sleep: its group opens and closes with a transition, so it never jumps, wherever the dozing inside it is. */
+.peek__blink, .peek__sleep, .peek__doze { transform-origin: 0 14px; }
+.peek__blink { transform: scaleY(0); animation: blink 9s ease-in-out infinite; }
+.peek__sleep { transform: scaleY(0); transition: transform .35s cubic-bezier(.2, .8, .3, 1); }
+.peek__doze { transform: scaleY(.54); animation: doze 8s ease-in-out infinite; }
+/* No signal: the same colours at night, and sleepy eyes. They wake up when the pointer moves. */
+.peek--asleep .peek__sky { background: linear-gradient(90deg, #5c4c1c 0 16.667%, #5c3520 0 33.333%, #57222e 0 50%, #322a5e 0 66.667%, #1c365f 0 83.333%, #14463f 0); }
+.peek--asleep .peek__edge { filter: brightness(.6); }
+.peek--asleep .peek__pupils { animation: none; transform: translate(0, 9px); }
+.peek--asleep.peek--follow .peek__pupils { transform: none; }
+.peek--asleep:not(.peek--follow) .peek__sleep { transform: scaleY(1); transition: transform 1.2s ease-in-out; }
+.peek--asleep .peek__size { font-family: inherit; letter-spacing: -.01em; word-spacing: 0; }
+@keyframes doze { 0%, 35%, 100% { transform: scaleY(.54); } 55%, 80% { transform: scaleY(1); } }
+@keyframes look { 0%, 34%, 100% { transform: translate(0, 9px); } 38%, 50% { transform: translate(-17px, 0); } 55%, 67% { transform: translate(17px, 0); } 72% { transform: translate(0, 9px); } }
+@keyframes blink { 0%, 29%, 34%, 84%, 89%, 100% { transform: scaleY(0); } 30.8%, 31.2%, 85.8%, 86.2% { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .peek__pupils { animation: none; transform: translate(0, 9px); } .peek__blink, .peek__doze { animation: none; } .peek .peek__sleep { transition: none; } }
+
 .watching { position: absolute; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); display: flex; align-items: center; gap: 1rem; padding: .625rem .75rem .625rem 1rem; border: 1px solid #6d7482; border-radius: 10px; background: #22252c; }
 .watching button { flex: none; }
 .typing { position: fixed; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }

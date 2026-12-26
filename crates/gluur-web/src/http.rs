@@ -353,6 +353,7 @@ const ASSETS: &[Asset] = assets! {
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
+    "/peek.js" "peek.js" "text/javascript; charset=utf-8",
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",

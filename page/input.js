@@ -157,7 +157,9 @@ export class InputSender {
   /** From a place in the window to a place on the screen. @param {{ clientX: number, clientY: number }} e */
   aim(e) {
     const box = this.stage.getBoundingClientRect();
-    const { width, height } = this.size();
+    // Without a picture the whole place is the screen: a mouse can wake a computer.
+    const size = this.size();
+    const { width, height } = size.width && size.height ? size : box;
     if (!width || !height) return false;
     const scale = Math.min(box.width / width, box.height / height);
     const place = (/** @type {number} */ at, /** @type {number} */ start, /** @type {number} */ room, /** @type {number} */ size) => {

@@ -10,7 +10,7 @@ use gluur_core::board::VideoSource;
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
 use gluur_core::sizes::{COMMON, Next, Pace, Search, Seen, Size};
-use gluur_core::video::{Picture, Rate, Signal};
+use gluur_core::video::{Mode, Picture, Rate, Signal, Why};
 use gluur_core::wire::Fields;
 
 use crate::drive;
@@ -125,6 +125,15 @@ impl SimVideo {
         (next().unwrap_or(USUAL), next())
     }
 
+    /// The pictures per second, if the file has a third word for them and they are too many.
+    fn too_fast(&self) -> Option<u16> {
+        let mut text = [0; 32];
+        let n = self.size.read_at(&mut text, 0).unwrap_or(0);
+        let text = String::from_utf8_lossy(&text[..n]).into_owned();
+        let fps = text.split_whitespace().nth(2)?.parse().ok()?;
+        (fps > 60).then_some(fps)
+    }
+
     fn fits(&mut self) -> bool {
         self.broken |= self.sizes().0 != self.search.size();
         !self.broken
@@ -156,10 +165,16 @@ impl VideoSource for SimVideo {
             return Signal::None;
         }
         if !self.fits() {
-            return self
-                .search
-                .unusable()
-                .map_or(Signal::Unknown, Signal::Unusable);
+            let unusable = self.search.unusable();
+            return unusable.map_or(Signal::Unknown, |s| Signal::Unusable(s.into()));
+        }
+        // More pictures per second than any board takes.
+        if let Some(fps) = self.too_fast() {
+            return Signal::Unusable(Mode {
+                why: Why::Rate,
+                size: Some(self.search.size()),
+                fps,
+            });
         }
         let Size { width, height } = self.search.size();
         Signal::Active {
@@ -204,7 +219,7 @@ impl VideoSource for SimVideo {
         let mut kind = [0; 5];
         let length = self.kind.read_at(&mut kind, 0)?;
         let kind = &kind[..length];
-        if kind == b"stuck" || !self.on || !self.fits() {
+        if kind == b"stuck" || !self.on || !self.fits() || self.too_fast().is_some() {
             return Ok(None);
         }
         let mut buf = [0; 128];

@@ -49,7 +49,8 @@ pub fn screen_file(state: &Path) -> PathBuf {
 }
 
 /// A test can write the size that the simulated computer uses, like `1024x768`. Then the simulated board works like one that must set up
-/// its capture for a size and does not see which one it is. With a second size, the board has a receiver that says that one.
+/// its capture for a size and does not see which one it is. With a second size, the board has a receiver that says that one. A
+/// third word is the number of pictures per second; more than 60 are too many.
 pub fn size_file(state: &Path) -> PathBuf {
     state.join("sim-size")
 }

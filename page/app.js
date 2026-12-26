@@ -11,6 +11,7 @@ import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
 import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
+import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
 import { goBack, install, restarted, showVersion } from "./update.js";
 import { closeUser, listUsers, sendUser, setMe } from "./users.js";
@@ -27,6 +28,7 @@ const statusLine = get("status", HTMLElement);
 const notice = get("notice", HTMLElement);
 const noticeText = get("notice-text", HTMLElement);
 const noticeButton = get("notice-button", HTMLButtonElement);
+const peek = new Peek(get("peek", HTMLElement));
 const typing = get("typing", HTMLTextAreaElement);
 const keysPanel = get("keys", HTMLElement);
 const settings = get("settings", HTMLDialogElement);
@@ -153,6 +155,8 @@ function openLive() {
     live.start();
   } else {
     live.stop();
+    clearTimeout(settling);
+    peek.hide();
     notice.hidden = false;
     noticeText.textContent = "You may not see the screen of the computer.";
     noticeButton.hidden = true;
@@ -175,19 +179,62 @@ for (const panel of [keysPanel, powerPanel, drivePanel]) {
   });
 }
 
+/** A computer that changes its screen has no signal for a moment. Only what stays longer than this is shown. */
+const SETTLE = 2000;
+/** So long the device can take for one more try to find the size. */
+const TRY = 10_000;
+/** What is shown, and what comes when it stays. */
+let [shown, coming] = ["", ""];
+let settling = 0;
+
 /** @param {import("./live.js").State} state */
 function showState(state) {
-  const { width, height, fps, wrong } = live.signal;
-  const size = wrong?.[0] ? `the screen size ${wrong[0]} \u00d7 ${wrong[1]}` : "a screen size or picture rate";
+  const now = JSON.stringify([state, state === "wrong-size" && live.signal.wrong]);
+  const waits = state === "no-signal" || state === "wrong-size" || (state === "looking" && !peek.card.hidden);
+  if (waits && now !== shown) {
+    showControl(live.control);
+    if (now === coming) return;
+    clearTimeout(settling);
+    coming = now;
+    settling = setTimeout(() => drawState(live.state), state === "looking" && shown.includes("wrong-size") ? TRY : SETTLE);
+    return;
+  }
+  drawState(state);
+}
+
+/** What the eyes say. @returns {import("./peek.js").Texts} */
+function wrongTexts() {
+  const { what = "signal", width = 0, height = 0, fps = 0, instead = [1920, 1080] } = live.signal.wrong ?? {};
+  const size = width ? `${width} \u00d7 ${height}` : "";
+  const kind = { size: "This screen size", rate: "This refresh rate", signal: "This video signal" }[what];
+  return {
+    asleep: false,
+    size: size && what === "rate" && fps ? `${size}, ${fps} Hz` : size,
+    what: `${kind} does not work yet`,
+    advice: `Set the computer to ${instead[0]} \u00d7 ${instead[1]}${what === "size" ? "" : " with 60 Hz"}.`,
+  };
+}
+
+/** @param {import("./live.js").State} state */
+function drawState(state) {
+  clearTimeout(settling);
+  coming = "";
+  shown = JSON.stringify([state, state === "wrong-size" && live.signal.wrong]);
+  const { width, height, fps } = live.signal;
+  const eyes = state === "no-signal"
+    ? { asleep: true, size: "No signal", what: "The computer sends no picture", advice: "Turn it on or wake it, and check the HDMI cable." }
+    : state === "wrong-size" ? wrongTexts() : null;
+  if (eyes) peek.show(eyes);
+  else peek.hide();
   /** @type {Record<typeof state, string>} */
   const texts = {
     connecting: "Connecting\u2026",
     live: "",
     looking: "Looking for a signal\u2026",
     stuck: "The video hardware of the device does not answer. Restart the device. Keyboard, mouse and power still work.",
-    "no-signal": `No signal. The computer is off or not connected.`,
+    "no-signal": "",
     "no-picture": `The computer sends a signal, but no picture arrives.`,
-    "wrong-size": `The computer uses ${size} that this device cannot show. Set it to 1920 \u00d7 1080 with 60 pictures per second.`,
+    "wrong-size": "",
     lost: "Connection lost. Trying again\u2026",
     full: "Too many pages are open. Close one and try again.",
     login: "",
@@ -203,7 +250,7 @@ function showState(state) {
     start();
     return;
   }
-  notice.hidden = state === "live";
+  notice.hidden = state === "live" || eyes !== null;
   showControl(live.control);
   noticeText.textContent = texts[state];
   noticeButton.hidden = state !== "full" && state !== "unsupported";

@@ -11,7 +11,8 @@ use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
 use gluur_core::media::{Image, Problem};
 use gluur_core::power::{Busy, Computer, Press, Usb};
-use gluur_core::video::{Quality, Signal};
+use gluur_core::sizes::COMMON;
+use gluur_core::video::{Quality, Signal, Why};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval, timeout};
@@ -152,6 +153,17 @@ struct Power {
     reset: bool,
 }
 
+/// 0: nobody knows it.
+#[derive(Serialize)]
+struct Wrong {
+    what: &'static str,
+    width: u16,
+    height: u16,
+    fps: u16,
+    /// A size that every board can show.
+    instead: (u16, u16),
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum ToPage {
@@ -166,8 +178,8 @@ enum ToPage {
         width: u16,
         height: u16,
         fps: u16,
-        /// The computer uses a size that the board cannot show. 0 and 0: nobody knows which one.
-        wrong: Option<(u16, u16)>,
+        /// The computer sends something that the board cannot show.
+        wrong: Option<Wrong>,
         /// There is a signal, but no picture comes.
         missing: bool,
         /// The video hardware does not answer.
@@ -206,7 +218,17 @@ fn screen(s: Screen) -> Message {
         height,
         fps,
         wrong: match s.signal {
-            Signal::Unusable(size) => Some(size.map_or((0, 0), |s| (s.width, s.height))),
+            Signal::Unusable(m) => Some(Wrong {
+                what: match m.why {
+                    Why::Signal => "signal",
+                    Why::Size => "size",
+                    Why::Rate => "rate",
+                },
+                width: m.size.map_or(0, |s| s.width),
+                height: m.size.map_or(0, |s| s.height),
+                fps: m.fps,
+                instead: (COMMON[0].width, COMMON[0].height),
+            }),
             _ => None,
         },
         missing: s.missing,
