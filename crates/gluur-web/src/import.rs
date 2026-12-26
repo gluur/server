@@ -11,6 +11,36 @@ use crate::rights::Rights;
 /// Names in the folder of this role.
 pub const AUTH: &str = "auth.toml";
 pub const CERTIFICATE: &str = cert::GIVEN;
+/// Here because the settings on the card did not work. Without a user, nobody may do the setup then: the owner probably wanted `[admin]`.
+pub const CLOSED: &str = "setup-closed";
+
+/// Why the setup is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// The file has a mistake, or could not be stored.
+    Mistake,
+    /// The partition with the file cannot be read.
+    Unreadable,
+}
+
+impl Closed {
+    pub fn word(self) -> &'static str {
+        match self {
+            Closed::Mistake => "mistake",
+            Closed::Unreadable => "unreadable",
+        }
+    }
+
+    /// What is in this folder. Whatever is wrong with the mark itself, it counts.
+    pub fn load(state: &std::path::Path) -> Option<Self> {
+        let path = state.join(CLOSED);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ if std::fs::read(&path).is_ok_and(|d| d == b"unreadable") => Some(Closed::Unreadable),
+            _ => Some(Closed::Mistake),
+        }
+    }
+}
 
 /// How a password hash begins that we take. Others would take another time to check, and that would tell who exists.
 fn start() -> String {

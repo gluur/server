@@ -3,6 +3,9 @@
 //! Everything is checked first. Then each file is stored under another name, and only when all of them are safe they get their real names. After
 //! that a note says what was imported, and the files of the owner are removed. So after a power cut the next start either does the same again or
 //! finds that it is done.
+//!
+//! When the settings do not work and there is no user, a mark for the web role closes the setup. Otherwise the first visitor would become the
+//! administrator, although the owner wanted to prevent just that.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -15,7 +18,7 @@ use std::path::{Path, PathBuf};
 use gluur_core::net::{
     Address, Secret, Settings, Wireless, is_country, is_network_name, is_passphrase,
 };
-use gluur_web::import as web;
+use gluur_web::import::{self as web, Closed};
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
 use toml::de::{DeTable, DeValue};
@@ -212,6 +215,17 @@ struct Wanted {
     wired: Option<Address>,
     wireless: Option<Wireless>,
     country: Option<String>,
+}
+
+impl Wanted {
+    fn is_nothing(&self) -> bool {
+        self.admin.is_none()
+            && self.ssh.is_none()
+            && self.hostname.is_none()
+            && self.wired.is_none()
+            && self.wireless.is_none()
+            && self.country.is_none()
+    }
 }
 
 fn read_config(text: &str) -> Result<Wanted, Wrong> {
@@ -482,6 +496,20 @@ fn digest(name: &str, data: &[u8]) -> String {
     format!("{name} {d}\n")
 }
 
+/// Whether the owner may have wanted another administrator than the first visitor, when the import fails for this reason. `None`: it could not be stored.
+fn must_close(given: &Given, w: Option<&Wrong>) -> bool {
+    if !given.contains_key(CONFIG) {
+        return false;
+    }
+    let read = text(given, CONFIG).and_then(|t| read_config(&t.unwrap_or_default()));
+    match read {
+        Err(_) => true,
+        Ok(wanted) if wanted.admin.is_some() => true,
+        // The settings are right, and only another file is wrong. Or they are all still commented out.
+        Ok(wanted) => w.is_some_and(|w| w.file == CONFIG && !wanted.is_nothing()),
+    }
+}
+
 // ---- The import ----
 
 /// Something to store.
@@ -524,20 +552,49 @@ impl Import<'_> {
             Ok(g) => g,
             Err(e) => {
                 gluur_core::log!("import: the folder with the settings cannot be read: {e}");
+                // Without the folder nobody knows what is on the card, so all stays as it is.
+                if e.kind() != io::ErrorKind::NotFound {
+                    self.close(Closed::Unreadable)?;
+                }
                 return Ok(Outcome::Nothing);
             }
         };
-        self.finish(&mut given)?;
+        match self.import(&mut given) {
+            // It was closed already, if that was needed.
+            Ok(Outcome::Refused) => Ok(Outcome::Refused),
+            Ok(o) => self.open().map(|()| o),
+            Err(e) => {
+                if must_close(&given, None)
+                    && let Err(e) = self.close(Closed::Mistake)
+                {
+                    gluur_core::log!("import: the setup cannot be closed: {e}");
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn import(&mut self, given: &mut Given) -> io::Result<Outcome> {
+        self.finish(given)?;
         if given.is_empty() {
             return Ok(Outcome::Nothing);
         }
-        let (items, report) = match self.plan(&given) {
+        let (items, report) = match self.plan(given) {
             Ok(p) => p,
             Err(w) => {
                 gluur_core::log!("import: nothing was changed. {w}");
-                self.say(&format!(
+                let mut text = format!(
                     "Nothing was changed, because something is wrong:\n\n{w}\n\nChange the file and start the device again.\n"
-                ));
+                );
+                // Before the owner is told, and before the server runs.
+                if must_close(given, Some(&w)) {
+                    if self.close(Closed::Mistake)? {
+                        text += "Until then nobody can set up the device in a browser. Without gluur.toml here, everybody can.\n";
+                    }
+                } else {
+                    self.open()?;
+                }
+                self.say(&text);
                 return Ok(Outcome::Refused);
             }
         };
@@ -560,8 +617,37 @@ impl Import<'_> {
             owner: None,
         };
         self.store(&[note])?;
-        self.finish(&mut given)?;
+        self.finish(given)?;
         Ok(Outcome::Done)
+    }
+
+    /// Nobody may do the setup, unless there is a user already. Returns whether that is so now.
+    fn close(&mut self, why: Closed) -> io::Result<bool> {
+        let web = self.state.join("web");
+        if fs::symlink_metadata(web.join(web::AUTH)).is_ok() {
+            return Ok(false);
+        }
+        // The same mistake at each start should not wear out the storage.
+        if Closed::load(&web) != Some(why) {
+            let mark = Item {
+                path: web.join(web::CLOSED),
+                data: why.word().into(),
+                mode: 0o600,
+                owner: sandbox::is_root().then(|| Role::Web.id()),
+            };
+            self.store(&[mark])?;
+            gluur_core::log!("import: nobody can do the setup until the card is right");
+        }
+        Ok(true)
+    }
+
+    fn open(&mut self) -> io::Result<()> {
+        let web = self.state.join("web");
+        if Closed::load(&web).is_none() {
+            return Ok(());
+        }
+        self.disk.remove(&web.join(web::CLOSED))?;
+        Disk::sync(&web)
     }
 
     /// The files of the owner, in capitals or not.
@@ -827,9 +913,26 @@ fn shown(a: &Address) -> String {
     }
 }
 
-/// For [`crate::main`]: `gluur import-config --from <folder> --state <folder> --system-out <folder>`.
+/// The partition is there, but the system cannot mount it.
+fn unreadable_card(state: &Path) -> io::Result<Outcome> {
+    let mut i = Import {
+        from: Path::new(""),
+        state,
+        system: Path::new(""),
+        disk: Disk::default(),
+    };
+    i.close(Closed::Unreadable)?;
+    Ok(Outcome::Nothing)
+}
+
+/// For [`crate::main`]: `gluur import-config --from <folder> --state <folder> --system-out <folder>`, or with `--unreadable --state <folder>`.
 pub fn command(args: &[String]) -> Result<io::Result<Outcome>, String> {
     let (mut from, mut state, mut system) = (None, None, None);
+    if let [unreadable, name, state] = args
+        && (unreadable.as_str(), name.as_str()) == ("--unreadable", "--state")
+    {
+        return Ok(unreadable_card(Path::new(state)));
+    }
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let place = match name.as_str() {

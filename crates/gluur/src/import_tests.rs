@@ -466,3 +466,188 @@ fn what_cannot_be_removed_is_not_imported_again() {
     assert_eq!(f.run(), Outcome::Nothing);
     assert!(f.all("from").is_empty() && !f.0.join("state/imported").exists());
 }
+
+const ADMIN: &str = "[admin]\nname = \"Ben\"\npassword = \"hunter2 hunter2\"\n";
+const NO_ADMIN: &str = "[device]\nhostname = \"kvm-1\"\n";
+const MISTAKE: &str = "[admin]\nname = \"Ben\"\npasword = \"hunter2 hunter2\"\n";
+
+impl Folders {
+    fn closed(&self) -> Option<Closed> {
+        Closed::load(&self.0.join("state/web"))
+    }
+
+    /// Only this is on the card.
+    fn only(&self, files: &[(&str, &str)]) {
+        fs::remove_dir_all(self.0.join("from")).unwrap();
+        fs::create_dir(self.0.join("from")).unwrap();
+        for (name, data) in files {
+            self.give(name, data);
+        }
+    }
+}
+
+/// Whoever wanted an administrator from the card must not get the first visitor instead.
+#[test]
+fn without_a_user_a_mistake_closes_the_setup() {
+    let example = include_str!("../../../gluur.toml.example");
+    let bad_admin = format!("{ADMIN}[ssh]\nenabled = 1\n");
+    let bad_other = "[ssh]\nenabled = 1\n";
+    let bad_part = MISTAKE
+        .replace("pasword", "password")
+        .replace("admin", "admn");
+    let no_keys = "[ssh]\nenabled = true\n";
+    let chain = ("tls.crt", "x");
+    let mistake = Some(Closed::Mistake);
+    let config = |c| vec![("gluur.toml", c)];
+    for (files, outcome, closed) in [
+        (config(MISTAKE), Outcome::Refused, mistake),
+        (config(&bad_admin), Outcome::Refused, mistake),
+        (config(&bad_part), Outcome::Refused, mistake),
+        (config(bad_other), Outcome::Refused, mistake),
+        (config(no_keys), Outcome::Refused, mistake),
+        (config("admin"), Outcome::Refused, mistake),
+        (config("a\0"), Outcome::Refused, mistake),
+        // The settings are right, but nothing was imported, so there is no administrator.
+        (
+            vec![("gluur.toml", ADMIN), chain],
+            Outcome::Refused,
+            mistake,
+        ),
+        // These owners get what they expect: the first visitor.
+        (vec![], Outcome::Nothing, None),
+        (vec![chain], Outcome::Refused, None),
+        (
+            vec![("gluur.toml", NO_ADMIN), chain],
+            Outcome::Refused,
+            None,
+        ),
+        (config(example), Outcome::Refused, None),
+        (config(""), Outcome::Refused, None),
+        (config(NO_ADMIN), Outcome::Done, None),
+        (vec![("authorized_keys", KEY_LINE)], Outcome::Done, None),
+        (vec![("gluur.toml.example", "x")], Outcome::Nothing, None),
+    ] {
+        // On a new device, and also after an earlier mistake.
+        for before in [false, true] {
+            let f = Folders::new();
+            if before {
+                f.only(&[("gluur.toml", MISTAKE)]);
+                f.run();
+                assert_eq!(f.closed(), mistake);
+            }
+            f.only(&files);
+            assert_eq!(f.run(), outcome, "{files:?}");
+            assert_eq!(f.closed(), closed, "{files:?} {before}");
+            let said = f.result().contains("nobody can set up");
+            assert_eq!(said, closed.is_some(), "{files:?}");
+            assert!(!f.result().contains("hunter2"));
+            // The next start with the same file changes nothing, and nothing half done is left.
+            let all = f.all("state");
+            f.run();
+            assert_eq!((f.closed(), f.all("state")), (closed, all), "{files:?}");
+        }
+    }
+
+    // Corrected: the administrator is there and no mark is left.
+    let f = Folders::new();
+    f.give("gluur.toml", MISTAKE);
+    f.run();
+    f.give("gluur.toml", ADMIN);
+    assert_eq!((f.run(), f.closed()), (Outcome::Done, None));
+    // From now on there is a user, so a mistake closes nothing.
+    f.give("gluur.toml", MISTAKE);
+    assert_eq!((f.run(), f.closed()), (Outcome::Refused, None));
+    assert!(!f.result().contains("nobody can set up"));
+}
+
+#[test]
+fn a_card_that_cannot_be_read_closes_the_setup() {
+    let f = Folders::new();
+    let state = f.0.join("state");
+    // No folder: nothing is known, so nothing changes.
+    let missing = f.0.join("missing");
+    run(&missing, &state, &state).unwrap();
+    assert_eq!(f.closed(), None);
+    f.give("gluur.toml", MISTAKE);
+    f.run();
+    run(&missing, &state, &state).unwrap();
+    assert_eq!(f.closed(), Some(Closed::Mistake));
+    // Something else than a folder.
+    run(&f.0.join("from/gluur.toml"), &state, &state).unwrap();
+    assert_eq!(f.closed(), Some(Closed::Unreadable));
+    f.only(&[]);
+    assert_eq!((f.run(), f.closed()), (Outcome::Nothing, None));
+    fs::create_dir(f.0.join("from/gluur.toml")).unwrap();
+    assert_eq!(
+        (f.run(), f.closed()),
+        (Outcome::Refused, Some(Closed::Mistake))
+    );
+    f.only(&[]);
+    f.run();
+
+    let state = state.to_str().unwrap().to_owned();
+    let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let unreadable = words(&["--unreadable", "--state", &state]);
+    assert_eq!(command(&unreadable).unwrap().unwrap(), Outcome::Nothing);
+    assert_eq!(f.closed(), Some(Closed::Unreadable));
+    assert!(command(&words(&["--unreadable"])).is_err());
+    f.give("gluur.toml", ADMIN);
+    assert_eq!((f.run(), f.closed()), (Outcome::Done, None));
+    // There is a user now.
+    command(&unreadable).unwrap().unwrap();
+    assert_eq!(f.closed(), None);
+}
+
+/// Nothing is wrong with the file, but the device cannot store what it asks for.
+#[test]
+fn what_cannot_be_stored_closes_the_setup_too() {
+    let f = Folders::new();
+    fs::write(f.0.join("state/system"), "").unwrap();
+    f.give("gluur.toml", format!("{ADMIN}{NO_ADMIN}"));
+    assert!(f.run_until(None).is_err());
+    assert_eq!(f.closed(), Some(Closed::Mistake));
+    // The next one has no [admin], but it was not imported either.
+    f.give("gluur.toml", NO_ADMIN);
+    assert!(f.run_until(None).is_err());
+    assert_eq!(f.closed(), Some(Closed::Mistake));
+    fs::remove_file(f.0.join("state/system")).unwrap();
+    assert_eq!((f.run(), f.closed()), (Outcome::Done, None));
+}
+
+/// Power cuts at each step: closed stays closed until the card is right, and a complete start always decides the same.
+#[test]
+fn a_power_cut_does_not_open_the_setup() {
+    let user = |f: &Folders| f.read("state/web/auth.toml").is_some();
+    for (before, card, open) in [
+        (None, Some(MISTAKE), false),
+        (Some(MISTAKE), Some(MISTAKE), false),
+        (Some(MISTAKE), Some(ADMIN), false),
+        (Some(MISTAKE), Some(NO_ADMIN), true),
+        (Some(MISTAKE), None, true),
+    ] {
+        for left in 0.. {
+            let f = Folders::new();
+            if let Some(b) = before {
+                f.give("gluur.toml", b);
+                f.run();
+            }
+            f.only(&[]);
+            if let Some(c) = card {
+                f.give("gluur.toml", c);
+            }
+            // The server does not run before an import that came to its end.
+            let end = f.run_until(Some(left)).is_ok();
+            if before.is_some() && !open {
+                assert!(user(&f) || f.closed().is_some(), "{card:?} {left}");
+            }
+            f.run();
+            f.run();
+            let is_open = !user(&f) && f.closed().is_none();
+            assert_eq!(is_open, open, "{card:?} {left}");
+            if end && left > 40 {
+                break;
+            }
+            assert!(left < 200);
+        }
+    }
+}

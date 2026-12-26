@@ -16,7 +16,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let mut c = server.client();
     assert_eq!(
         c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": true, "signedIn": false, "user": null, "passkeys": false })
+        json!({ "setup": true, "card": null, "signedIn": false, "user": null, "passkeys": false })
     );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
     assert_eq!(c.setup("short").await.0, StatusCode::UNPROCESSABLE_ENTITY);
@@ -25,7 +25,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let user = state["user"].take();
     assert_eq!(
         state,
-        json!({ "setup": false, "signedIn": true, "user": null, "passkeys": false })
+        json!({ "setup": false, "card": null, "signedIn": true, "user": null, "passkeys": false })
     );
     assert_eq!(user["name"], "admin");
     assert_eq!(user["rights"].as_array().unwrap().len(), 8);
@@ -374,4 +374,56 @@ async fn the_setup_waits_for_the_first_visitor_and_never_comes_back() {
         late = server.client();
     }
     assert!(!server.output.text().contains("no user yet"));
+}
+
+/// The owner wanted an administrator from the card, so a mistake there must not give the device to the first visitor.
+#[tokio::test]
+async fn a_mistake_on_the_card_closes_the_setup() {
+    let mut server = Server::start();
+    let state = async |s: &Server| {
+        let v = s.client().call("GET", "/api/state", None).await.1;
+        (v["setup"] == true, v["card"].as_str().map(str::to_owned))
+    };
+    assert_eq!(state(&server).await, (true, None));
+
+    let config = "[admin]\nname = \"Ben\"\npasword = \"hunter2 hunter2\"\n";
+    assert_eq!(server.import(Some(config)), Some(1));
+    // Also after another restart.
+    for _ in 0..2 {
+        server.restart(&[]);
+        server
+            .output
+            .wait("web: there is no user, and nobody can do the setup");
+        assert_eq!(state(&server).await, (true, Some("mistake".into())));
+        let mut c = server.client();
+        let (status, v) = c.setup(PASSWORD).await;
+        assert_eq!(
+            (status, &v["error"]),
+            (StatusCode::FORBIDDEN, &json!("card"))
+        );
+        assert!(!v.to_string().contains("hunter2"));
+        assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
+        assert!(!server.dir.0.join("auth.toml").exists());
+        assert!(!server.dir.0.join("web/auth.toml").exists());
+        assert!(!server.output.text().contains("hunter2"));
+    }
+    // The file is gone, and the first visitor may come.
+    assert_eq!(server.import(None), Some(0));
+    server.restart(&[]);
+    assert_eq!(state(&server).await, (true, None));
+    server.import(Some(config));
+    // Corrected.
+    let good = config.replace("pasword", "password");
+    assert_eq!(server.import(Some(&good)), Some(0));
+    server.restart(&[]);
+    assert_eq!(state(&server).await, (false, None));
+    let c = server.client().login_as("Ben", "hunter2 hunter2").await;
+    assert_eq!(c.0, StatusCode::OK);
+    // With a user a mistake changes nothing, even if a mark is there.
+    assert_eq!(server.import(Some(config)), Some(1));
+    std::fs::write(server.dir.0.join("web/setup-closed"), "mistake").unwrap();
+    server.restart(&[]);
+    assert_eq!(state(&server).await, (false, None));
+    let c = server.client().login_as("Ben", "hunter2 hunter2").await;
+    assert_eq!(c.0, StatusCode::OK);
 }

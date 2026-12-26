@@ -180,7 +180,12 @@ async fn web(
     let control = Arc::new(stream(config.control)?);
     log(&format!("listening on https://{address}"));
     log(&format!("certificate SHA-256 {}", certificate.info().0));
-    if auth.needs_setup() {
+    if let Some(why) = auth.closed() {
+        let why = why.word();
+        log(&format!(
+            "there is no user, and nobody can do the setup: the settings on the card did not work ({why})"
+        ));
+    } else if auth.needs_setup() {
         log("there is no user yet: the first visitor of the page makes the administrator");
     }
 

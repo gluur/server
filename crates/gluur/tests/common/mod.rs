@@ -114,6 +114,22 @@ impl Server {
         (self.child, self.output, self.address) = Self::begin(&self.dir, options);
     }
 
+    /// What the image does before the server starts, with this gluur.toml on the card or none. The exit code.
+    pub fn import(&self, config: Option<&str>) -> Option<i32> {
+        let card = self.dir.0.join("card");
+        std::fs::create_dir_all(&card).unwrap();
+        let file = card.join("gluur.toml");
+        match config {
+            Some(c) => std::fs::write(&file, c).unwrap(),
+            None => drop(std::fs::remove_file(&file)),
+        }
+        let mut c = Command::new(PROGRAM);
+        c.args(["import-config", "--from"]).arg(&card);
+        c.arg("--state").arg(&self.dir.0);
+        c.arg("--system-out").arg(self.dir.0.join("system"));
+        c.output().unwrap().status.code()
+    }
+
     fn begin(dir: &Dir, options: &[&str]) -> (Child, Output, SocketAddr) {
         let mut child = Command::new(PROGRAM)
             .args([

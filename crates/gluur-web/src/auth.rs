@@ -15,6 +15,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::codes::{self, Checked, Codes, Secret};
 use crate::files::{self, hex, random, unhex};
+use crate::import::Closed;
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 use crate::rights::Rights;
 
@@ -58,6 +59,8 @@ pub enum Denied {
     Unfit,
     /// Setup after the setup was done, or a login before it.
     State,
+    /// No setup, because the settings on the card did not work.
+    Card,
     /// Could not store it.
     Storage,
     /// Passkeys do not work under this address.
@@ -544,6 +547,8 @@ const LOGIN: &str = "login";
 
 pub struct Auth {
     file: PathBuf,
+    /// Only matters while there is no user.
+    closed: Option<Closed>,
     cost: Cost,
     inner: Mutex<Inner>,
     waiting: Semaphore,
@@ -605,6 +610,7 @@ impl Auth {
         }
         Ok(Auth {
             file,
+            closed: Closed::load(state),
             cost,
             inner: Mutex::new(Inner {
                 saved,
@@ -633,6 +639,11 @@ impl Auth {
         self.inner().saved.is_none()
     }
 
+    /// Why nobody may do the setup, although there is no user.
+    pub fn closed(&self) -> Option<Closed> {
+        self.closed.filter(|_| self.needs_setup())
+    }
+
     /// Runs one password check or hash at a time, away from the network.
     async fn slowly<T: Send + 'static>(
         &self,
@@ -659,6 +670,9 @@ impl Auth {
         let name = AuthFile::default().name(name, None)?;
         if !self.needs_setup() {
             return Err(Denied::State);
+        }
+        if self.closed.is_some() {
+            return Err(Denied::Card);
         }
         fit(&password)?;
         let cost = self.cost;

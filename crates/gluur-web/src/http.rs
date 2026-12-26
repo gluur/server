@@ -133,6 +133,7 @@ impl From<Denied> for Refusal {
             Denied::Busy => Refusal(StatusCode::SERVICE_UNAVAILABLE, "busy", None),
             Denied::Unfit => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "unfit", None),
             Denied::State => Refusal(StatusCode::CONFLICT, "state", None),
+            Denied::Card => Refusal(StatusCode::FORBIDDEN, "card", None),
             Denied::Storage => Refusal(StatusCode::INTERNAL_SERVER_ERROR, "storage", None),
             Denied::Name => Refusal(StatusCode::CONFLICT, "address", None),
             Denied::Many => Refusal(StatusCode::CONFLICT, "passkeys", None),
@@ -475,6 +476,7 @@ async fn state(
 ) -> Response {
     let state = json!({
         "setup": app.auth.needs_setup(),
+        "card": app.auth.closed().map(crate::import::Closed::word),
         "signedIn": who.is_ok(),
         "user": who.ok().map(|w| json!({ "id": w.user, "name": w.name, "rights": w.rights })),
         "passkeys": site.is_ok_and(|s| app.auth.has_passkeys(&s)),

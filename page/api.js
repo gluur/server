@@ -66,6 +66,7 @@ export function problem(reply, wrong) {
     case "taken": return "There already is a user with this name.";
     case "users": return "There are too many users. Delete one first.";
     case "login": return "You are no longer logged in. Reload the page.";
+    case "card": return "The settings on the card do not work, so nobody can set up this device now. Reload the page.";
     case "storage": return "The device could not save this. Check its storage.";
     case "name": return "This name cannot be used. Use letters without accents, digits, spaces and . _ - + ( ), and .iso or .img at the end.";
     case "size": return "This file is empty or too large.";

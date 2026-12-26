@@ -27,13 +27,37 @@ The same file once more is a new wish when the first one was removed: the owner 
 
 ## Without `[admin]`
 
-The first visitor of the page makes the administrator. There is no code for that. So until then everybody who can reach the device can take it over. A
+The first visitor of the page makes the administrator, unless the settings on the card had a mistake; see below. There is no code for that. So until then everybody who can reach the device can take it over. A
 person who did not want that uses `[admin]`. Who comes too late sees that somebody else was faster, the log has the address of the first one, and `[admin]` is also the way back.
+
+## When the settings do not work and there is no user
+
+Whoever fills in `[admin]` wants that nobody else becomes the administrator. So a mistake must not open the page to the first visitor. The import then writes
+`STATE/web/setup-closed`, and without a user the web role refuses the setup and says that the file on the card must be corrected or removed. It never says what is in the file. The mark counts
+only while there is no user, and it is not written when there is one.
+
+| On the card | The setup without a user |
+|---|---|
+| gluur.toml with any mistake, or it cannot be read | closed |
+| gluur.toml with a good `[admin]`, but another file is wrong or the device cannot store it | closed |
+| no gluur.toml, only another file is wrong | open |
+| gluur.toml without `[admin]` and without mistakes, or all is commented out | open |
+| a folder that cannot be read, or `import-config --unreadable --state STATE` | closed |
+| no folder with this name | as it was |
+
+A mistake in any part closes it, because the mistake can be in the word `[admin]` itself. The next start with a good file or without one opens it again.
+
+An empty folder means that the file is gone. So the image must never run the import on the empty mount point when the partition could not be mounted: that would open the setup. It uses
+`--unreadable` instead, or leaves the import out, and then all stays as it was.
+
+The mark is written before `result.txt`, and removed only after everything was stored. It must be on the disk before the server starts, so the image waits for the import.
+
+A file with a wrong name, such as `gluur.toml.txt`, is no file for the import, so the page is open.
 
 ## Tests
 
 `crates/gluur/src/import_tests.rs`: a power cut before each single step and a second one at the start after it, 29 mistakes in the settings with the right line and without secrets, wrong
-pairs of certificate and key, files as Windows makes them, damaged folders, a partition that can only be read, and that every setting in the example works.
+pairs of certificate and key, files as Windows makes them, damaged folders, a partition that can only be read, and that every setting in the example works. The table above, and that no power cut opens a closed setup.
 
 `tools/test-import.sh`: as root in a virtual machine with the program for the card and a real FAT partition. Owners and modes of the files, the server with the imported settings, a forgotten
 password, a partition that can only be read, a full partition, a full disk in the device and a damaged partition.

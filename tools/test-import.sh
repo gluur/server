@@ -40,6 +40,19 @@ admin() { printf '[admin]\r\nname = "admin"\r\npassword = "%s"\r\n' "$1"; }
 dd if=/dev/zero of=fat bs=1M count=8 2>/dev/null; mkdosfs -n GLUUR-CONF fat >/dev/null
 card() { mount -t vfat -o loop,nosuid,nodev,noexec,umask=077$1 fat /card || echo "FAIL  no FAT partition"; }
 
+echo "== a mistake before anybody is a user"
+setup() { ./gluur-peep 127.0.0.1:8443 api GET /api/state 2>&1 | grep -c 'no login: 403'; }
+card; { admin "hunter2 hunter2"; echo "colour = 1"; } >/card/gluur.toml
+import; is "refused" $code 1; cat /card/result.txt
+is "the mark" "$(owner web/setup-closed)" "8101:8101 600"
+begin; is "the setup is closed" "$(grep -c 'nobody can do the setup' server.txt)" 1
+is "the setup is refused" "$(setup)" 1; stop
+umount /card; rmdir /card; import; is "without the folder it stays closed" "$code $(ls state/web/setup-closed)" "0 state/web/setup-closed"; mkdir /card
+card; rm /card/gluur.toml /card/result.txt; import; is "without the file it is open" "$code $(ls state/web/setup-closed 2>/dev/null)" "0 "
+./gluur import-config --unreadable --state state; is "a partition that cannot be mounted" "$? $(cat state/web/setup-closed)" "0 unreadable"
+import; is "it can be read again" "$code $(ls state/web/setup-closed 2>/dev/null)" "0 "
+umount /card; rm -r state gluur-peep.password
+
 echo "== a new device"
 card; import; is "nothing to do" "$code $(ls state 2>/dev/null)" "0 "
 cp tls.crt /card/TLS.CRT; cp tls.key /card/tls.key

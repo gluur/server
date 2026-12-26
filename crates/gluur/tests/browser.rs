@@ -1287,3 +1287,26 @@ fn certificate(name: &str) -> (String, String) {
     let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
     (made.cert.pem(), made.signing_key.serialize_pem())
 }
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_mistake_on_the_card_is_explained() {
+    let mut server = Server::start();
+    server.import(Some("[admin]\nname = \"hunter2\"\n"));
+    server.restart(&[]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.sees("The settings on the card do not work").await;
+    t.sees("gluur.toml, has a mistake").await;
+    let shown = "[...document.querySelectorAll('#setup, #login, #card-unreadable')].some(e => e.checkVisibility())";
+    assert_eq!(t.js(shown).await, false);
+    let text = t.js("document.body.innerText").await;
+    assert!(!text.as_str().unwrap().contains("hunter2"));
+    t.dark(false).await;
+    t.picture("card-light").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-card").await;
+    t.click("#card-retry").await;
+    t.sees("The settings on the card do not work").await;
+    t.no_errors(&[]);
+}

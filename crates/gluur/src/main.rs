@@ -33,6 +33,7 @@ Gluur: see and control a computer from a browser.
 
 Usage: gluur run --board <name> --state <folder> [options]
        gluur import-config --from <folder> --state <folder> --system-out <folder>
+       gluur import-config --unreadable --state <folder>
        gluur hash-password
        gluur test-roles --board <name> --state <folder>
        gluur test-crypto new|reuse|together|confined --board <name> --state <folder>
@@ -74,7 +75,9 @@ As root, each role gets its own user: web 8101, video 8102, input 8103, drive 81
 without the special rights of root, and sees only the folder of the versions.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
-system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. `hash-password` reads a password
+system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. When gluur.toml has a mistake and
+there is no user, nobody can do the setup until it is right or gone. `--unreadable` says that the partition is there but cannot be mounted;
+that closes the setup too. `hash-password` reads a password
 and prints what can stand in gluur.toml instead of it.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.

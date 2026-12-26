@@ -18,6 +18,7 @@ const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
 const login = get("login", HTMLFormElement);
 const offline = get("offline", HTMLElement);
+const card = get("card", HTMLElement);
 const restart = get("restart", HTMLElement);
 const livePage = get("live", HTMLElement);
 const stage = get("stage", HTMLElement);
@@ -38,7 +39,7 @@ const value = (id) => get(id, HTMLInputElement).value;
 
 /** @param {HTMLElement} screen */
 function show(screen) {
-  for (const e of [setup, login, offline, restart]) e.hidden = e !== screen;
+  for (const e of [setup, card, login, offline, restart]) e.hidden = e !== screen;
   door.hidden = screen === livePage;
   livePage.hidden = screen !== livePage;
   if (screen !== livePage) {
@@ -54,6 +55,11 @@ function show(screen) {
 async function start() {
   const r = await call("GET", "/api/state");
   if (!r.ok) return show(offline);
+  if (r.data.card) {
+    get("card-mistake", HTMLElement).hidden = r.data.card === "unreadable";
+    get("card-unreadable", HTMLElement).hidden = r.data.card !== "unreadable";
+    return show(card);
+  }
   if (r.data.setup) return show(setup);
   get("passkey-login", HTMLElement).hidden = !r.data.passkeys || Boolean(obstacle());
   if (!r.data.signedIn) return show(login);
@@ -134,6 +140,7 @@ get("passkey-login", HTMLButtonElement).addEventListener("click", async () => {
 });
 
 get("retry", HTMLButtonElement).addEventListener("click", start);
+get("card-retry", HTMLButtonElement).addEventListener("click", start);
 
 // ---- The screen of the computer ----
 

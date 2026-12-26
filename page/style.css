@@ -50,7 +50,7 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .door button { width: 100%; }
 #passkey-login { margin-top: .75rem; }
 .print { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
-#offline .main, #restart .main { margin-top: 1.5rem; }
+#offline .main, #card .main, #restart .main { margin-top: 1.5rem; }
 #restart progress { width: 100%; margin-top: 1.5rem; }
 details { margin-top: .75rem; }
 summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: pointer; }

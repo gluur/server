@@ -5,7 +5,8 @@
 # 3. Put the card back and start the device.
 #
 # Afterwards result.txt says what happened. If all was right, gluur.toml, tls.crt, tls.key and authorized_keys are gone from this card, and the
-# settings are in the device. If something was wrong, nothing was changed.
+# settings are in the device. If something was wrong, nothing was changed, and a new device cannot be set up in a browser until this is corrected
+# or gluur.toml is removed.
 #
 # What you leave out stays as it is. You can do this again at any time, for example when you forgot the password.
 #
