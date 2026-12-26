@@ -113,7 +113,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Part | Tested on a device | Tested with the simulator or in a virtual machine |
 |---|---|---|
 | Video, 1920 × 1080 | Yes, on both NanoKVM boards | Yes |
-| Video in other screen sizes | No | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
+| Video in other screen sizes | Yes, nine more sizes on the Cube | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins |

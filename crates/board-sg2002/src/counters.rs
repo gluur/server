@@ -31,6 +31,8 @@ struct Shared {
     captured: AtomicBool,
     /// The computer sends something, also if no picture comes out of it.
     starts: AtomicBool,
+    /// Pictures came at the last reading. That is known sooner than how many.
+    arrive: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -96,6 +98,7 @@ impl Counters {
                 if std::mem::take(&mut first) {
                     steps::note(format!("read, {now} pictures/s"));
                 }
+                shared.arrive.store(now > 0, Ordering::Relaxed);
                 // One odd second does not count.
                 reads += 1;
                 if settled(now, last, reads) {
@@ -111,6 +114,11 @@ impl Counters {
     /// 0 without a signal.
     pub fn fps(&self) -> u32 {
         self.shared.fps.load(Ordering::Relaxed)
+    }
+
+    /// Whether pictures came lately.
+    pub fn arrive(&self) -> bool {
+        self.shared.arrive.load(Ordering::Relaxed)
     }
 
     /// Whether the computer sends something.

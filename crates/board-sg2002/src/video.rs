@@ -155,6 +155,8 @@ pub struct Video {
     up: bool,
     /// Capture was started and not stopped.
     capturing: bool,
+    /// When that was.
+    since: Option<Instant>,
     pool: Option<u32>,
     encoder: Option<Encoder>,
     began: Instant,
@@ -182,6 +184,7 @@ impl Video {
             ending: false,
             up: false,
             capturing: false,
+            since: None,
             pool: None,
             encoder: None,
             began: Instant::now(),
@@ -211,6 +214,7 @@ impl Video {
             ending: false,
             up: false,
             capturing: false,
+            since: None,
             pool: Some(pool),
             encoder: None,
             began: Instant::now(),
@@ -306,7 +310,11 @@ impl Video {
         steps::note("wait for a complete picture before capture stops");
         // If the role failed early, nothing reads them yet.
         self.counters.start();
-        let end = Instant::now() + FIRST;
+        // When capture runs for longer than any first picture took, this wait has been done already.
+        let long = self
+            .since
+            .map_or(FIRST, |b| (2 * FIRST).saturating_sub(b.elapsed()));
+        let end = Instant::now() + FIRST.min(long);
         while !self.captured() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -384,6 +392,7 @@ impl Video {
         // This also makes the driver use the source settings from above.
         k.one(VI_GET, &mut input_control(VI_BUFFER_SIZE))?;
         self.capturing = true;
+        self.since = Some(Instant::now());
         k.input(VI_ENABLE_CHANNEL, None)?;
 
         let mut p = pool(block_bytes(size), BLOCKS, "gluur_h264");
@@ -631,7 +640,7 @@ impl VideoSource for Video {
         }
         let seen = Seen {
             starts: self.counters.starts(),
-            pictures: self.counters.fps() > 0,
+            pictures: self.counters.fps() > 0 || self.counters.arrive(),
             // No spec says yet how to read it from the bridge for this. When one does, it goes here and is tried first.
             told: None,
         };

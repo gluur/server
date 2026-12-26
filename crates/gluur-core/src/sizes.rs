@@ -70,12 +70,16 @@ pub const COMMON: [Size; 18] = [
 pub struct Next {
     pub size: Size,
     /// One bit for each size in the list of the board that gave no pictures since something last worked. The two highest bits: all
-    /// were tried, once or twice, and none worked.
+    /// were tried, once or twice, and none worked. The next one: the first in the list had its second chance.
     pub tried: u32,
 }
 
 const ONCE: u32 = 1 << 31;
 const TWICE: u32 = 1 << 30;
+const AGAIN: u32 = 1 << 29;
+/// After so many sizes the first one comes again. A computer that starts can change to it while it is being tried, and a board that saw
+/// another size before gets no pictures then.
+const FEW: u32 = 4;
 
 impl From<Size> for Next {
     fn from(size: Size) -> Self {
@@ -130,7 +134,7 @@ pub struct Pace {
 
 impl Pace {
     pub const BOARD: Pace = Pace {
-        patience: Duration::from_secs(2),
+        patience: Duration::from_millis(1500),
         steady: Duration::from_secs(3),
         quiet: Duration::from_secs(5),
         rest: Duration::from_secs(60),
@@ -146,21 +150,24 @@ pub struct Search {
     unclear: bool,
     /// Since when something is sent without pictures, and since when nothing is sent.
     without: Option<Instant>,
+    /// Nothing was sent for a while. A computer that wakes up most often has the same size as before.
+    woke: bool,
     silent: Option<Instant>,
     told: Option<(Size, Instant)>,
     unusable: Option<Option<Size>>,
 }
 
 impl Search {
-    /// `list`: at most 30 sizes, the most likely first.
+    /// `list`: at most 29 sizes, the most likely first.
     pub fn new(list: Vec<Size>, now: Next, pace: Pace) -> Self {
-        assert!(!list.is_empty() && list.len() <= 30);
+        assert!(!list.is_empty() && list.len() <= 29);
         Search {
             list,
             pace,
             now,
             unclear: false,
             without: None,
+            woke: false,
             silent: None,
             told: None,
             unusable: None,
@@ -184,7 +191,7 @@ impl Search {
         };
         if seen.pictures {
             (self.without, self.silent, self.unusable) = (None, None, None);
-            (self.now.tried, self.unclear) = (0, true);
+            (self.now.tried, self.unclear, self.woke) = (0, true, false);
             return None;
         }
         if !seen.starts {
@@ -194,7 +201,7 @@ impl Search {
                 self.now.tried = 0;
             }
             if now.duration_since(*self.silent.get_or_insert(now)) >= self.pace.quiet {
-                (self.now.tried, self.unclear) = (0, true);
+                (self.now.tried, self.unclear, self.woke) = (0, true, true);
             }
             return None;
         }
@@ -226,7 +233,19 @@ impl Search {
         if self.now.tried & TWICE != 0 && self.size() != self.list[0] {
             return Some(self.go(self.list[0]));
         }
+        if self.woke {
+            return Some(self.go(self.size()));
+        }
         let failed = self.failed();
+        let first = self.bit(self.list[0]);
+        let few = (failed & (AGAIN - 1)).count_ones() >= FEW;
+        if failed & (ONCE | AGAIN) == 0 && failed & first != 0 && few && self.size() != self.list[0]
+        {
+            return Some(Next {
+                size: self.list[0],
+                tried: failed | AGAIN,
+            });
+        }
         let other = |s: &&Size| **s != self.size();
         let left = self.list.iter().filter(|s| failed & self.bit(**s) == 0);
         if let Some(s) = left.copied().find(|s| other(&s)) {
@@ -369,7 +388,34 @@ mod tests {
         b.run(None, None, MINUTE);
         assert!(b.starts.is_empty(), "nothing is tried without a signal");
         b.run(Some(hd), None, MINUTE);
-        assert_eq!(b.starts, [COMMON[1], hd]);
+        assert_eq!(b.starts, [hd]);
+    }
+
+    #[test]
+    fn a_computer_that_wakes_up_gets_its_size_first() {
+        for size in COMMON {
+            let mut b = Board::new(&COMMON, size);
+            b.run(Some(size), None, MINUTE);
+            b.run(None, None, MINUTE);
+            b.run(Some(size), None, MINUTE);
+            assert!(b.works(size) && b.starts == [size], "{:?}", b.starts);
+        }
+    }
+
+    /// Seen in card test 15: the right size was used up, and came back only in the second round.
+    #[test]
+    fn a_change_to_the_first_size_while_it_is_tried_does_not_cost_a_round() {
+        let hd = COMMON[0];
+        let mut b = Board::new(&COMMON, hd);
+        b.run(Some(COMMON[1]), None, STEP);
+        b.run(Some(hd), None, MINUTE);
+        assert!(b.works(hd));
+        assert_eq!(b.starts, [COMMON[1], COMMON[2], COMMON[3], hd]);
+        // Only once in a round.
+        let mut b = Board::new(&COMMON, hd);
+        b.run(Some(COMMON[17]), None, MINUTE);
+        assert!(b.works(COMMON[17]));
+        assert_eq!(b.starts.iter().filter(|s| **s == hd).count(), 1);
     }
 
     #[test]

@@ -596,6 +596,13 @@ fn capture_does_not_stop_before_the_first_picture() {
     assert!(time(Trial::NONE, false) >= FIRST);
     assert!(time(Trial::NONE, true) < FIRST);
     assert!(time(early, false) < FIRST);
+    // It ran for long without a picture, as with a wrong size. Then there is nothing to wait for.
+    let fake = Fake::default();
+    let mut v = start(&fake).0.unwrap();
+    v.since = v.since.map(|b| b - 2 * FIRST);
+    let end = Instant::now();
+    drop(v);
+    assert!(end.elapsed() < FIRST && is_clean(&fake));
 }
 
 #[test]
