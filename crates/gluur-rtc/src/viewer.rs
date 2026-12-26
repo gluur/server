@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::crypto::{self, Open};
 use crate::flow::Flow;
@@ -81,12 +81,6 @@ fn is_dtls(data: &[u8]) -> bool {
     matches!(data.first(), Some(20..=63))
 }
 
-/// `str0m` counts from an hour before its first use, and stops the whole program if that is before 1970. A device without a battery for
-/// its clock starts in 1970, and has the right time only when the network gives it.
-fn clock_is_too_early(now: SystemTime) -> bool {
-    now < UNIX_EPOCH + Duration::from_secs(2 * 60 * 60)
-}
-
 /// One WebRTC connection that sends the screen.
 pub struct Viewer {
     rtc: Rtc,
@@ -124,9 +118,6 @@ impl Viewer {
         chip: Option<OpenPacketCrypto>,
         now: Instant,
     ) -> Result<(Viewer, String), Error> {
-        if clock_is_too_early(SystemTime::now()) {
-            return Err(Error("the clock of the device is not set".into()));
-        }
         let offer = SdpOffer::from_sdp_string(offer).map_err(error)?;
         // "Lite" means that we only answer connection checks. The browser starts them, and we never send packets to
         // addresses that an offer happens to name.
@@ -584,14 +575,6 @@ mod tests {
             }
             packets.len()
         }
-    }
-
-    #[test]
-    fn a_clock_that_is_not_set_is_noticed() {
-        let at = |s| UNIX_EPOCH + Duration::from_secs(s);
-        assert!(clock_is_too_early(at(0)) && clock_is_too_early(at(3_600)));
-        assert!(clock_is_too_early(UNIX_EPOCH - Duration::from_secs(1)));
-        assert!(!clock_is_too_early(at(7_200)) && !clock_is_too_early(SystemTime::now()));
     }
 
     #[test]
