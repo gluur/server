@@ -125,7 +125,10 @@ async fn a_size_that_does_not_work_is_named() {
     for (size, wide, high) in [("1366x768", 1366, 768), ("3840x2160", 3840, 2160)] {
         server.size(&format!("{size} {size}"));
         says(&mut page, size, |v| {
-            v["wrong"] == json!([wide, high]) && v["width"] == 0
+            v["wrong"]["what"] == "size"
+                && v["wrong"]["width"] == wide
+                && v["wrong"]["height"] == high
+                && v["width"] == 0
         })
         .await;
         assert_eq!(starts(&server), 0, "no other size can work");
@@ -133,7 +136,7 @@ async fn a_size_that_does_not_work_is_named() {
     // Nobody knows which one it is: all are tried, and then only seldom.
     server.size("1366x768");
     says(&mut page, "that it does not work", |v| {
-        v["wrong"] == json!([0, 0])
+        v["wrong"]["what"] == "signal" && v["wrong"]["width"] == 0
     })
     .await;
     assert!(starts(&server) >= COMMON.len() - 1);
