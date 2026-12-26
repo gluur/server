@@ -153,6 +153,15 @@ impl Server {
         (child, output, address)
     }
 
+    /// The size that the simulated computer uses, see `board_sim::size_file`. In one step, so that nobody reads half of it.
+    pub fn size(&self, text: &str) {
+        use std::os::unix::fs::FileExt;
+        let file = self.dir.0.join("sim/sim-size");
+        let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        file.write_all_at(format!("{text:<31}\n").as_bytes(), 0)
+            .unwrap();
+    }
+
     /// What the simulated screen does, see `board_sim::screen_file`.
     pub fn screen(&self, kind: &str) {
         std::fs::write(self.dir.0.join("sim/sim-screen"), kind).unwrap();

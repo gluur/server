@@ -480,6 +480,27 @@ async fn an_agent_sees_types_and_clicks() {
 }
 
 #[tokio::test]
+async fn an_agent_hears_of_another_screen_size() {
+    let (server, _c, p) = begin().await;
+    p.sees(json!({})).await;
+    server.size("1024x768 1024x768");
+    // Nobody else watches, so the size is only looked for now.
+    let (w, h, _) = p.sees(json!({})).await;
+    assert_eq!((w, h), (1024, 768));
+    p.does("click", json!({ "x": 512, "y": 384 })).await;
+    let click = "mouse 01 16399 16404 0";
+    eventually("the click", || {
+        server.typed().iter().any(|l| l == click).then_some(())
+    });
+    server.size("1366x768 1366x768");
+    let text = p.fails("screenshot", json!({})).await;
+    assert!(
+        text.contains("the screen size 1366x768 that this device cannot show"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_person_and_an_agent_take_turns() {
     let (server, c, p) = begin().await;
     let mut page = c.page().await;

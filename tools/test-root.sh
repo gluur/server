@@ -126,6 +126,19 @@ for test in ${fast:+"load short/30 3 load 3" "starts 2/30 3 load 2 1"}; do
     wait $v
     if grep -q '^FAIL' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    ${test%/*}: the script ends by itself"; fi
 done
+echo "== the computer changes its screen size"
+rm live.txt; touch live.txt
+BOARD=sim sh card-live.sh sizes >live.txt 2>&1 & v=$!
+n=0; until grep -q 'server runs' live.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+f=$(find live-state -name sim-size)
+size() { printf '%-31s\n' "$1" | dd of="$f" conv=notrunc 2>/dev/null; }
+for s in "1920x1080 1920x1080" "720x400 720x400" "1024x768"; do size "$s"; ./gluur-peep 127.0.0.1:8443 sizes "${s%% *}" /tmp; done
+# Every new start is another process, and it must have given up its rights too. They have to match those of the first one.
+video=$(for p in /proc/[0-9]*; do case "$({ tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null)" in "/tmp/test/gluur role video "*) echo "$p";; esac; done)
+is=$(awk '$1 == "Uid:" || $1 == "CapEff:" || $1 == "Seccomp:" { printf "%s ", $2 }' "$video/status")
+if [ "$is" = "8102 0000000000000000 2 " ]; then echo "ok    the new video role has no rights"; else echo "FAIL  the new video role: $is"; fi
+kill $v; wait $v; rm -f gluur-peep.password
+if grep -q '^FAIL' live.txt || ! grep -q 'starts again for 1024x768' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    sizes: $(grep -c 'starts again for' live.txt) new starts"; fi
 echo "== updates"
 A=127.0.0.1:8446
 if ./gluur run --board sim --state up --update-key "$(cat update.pub)" --listen $A 2>&1 | grep 'unknown option --update-key' >/dev/null; then echo "ok    the released program takes no key for tests"; else echo "FAIL  the released program takes a key for tests"; fi

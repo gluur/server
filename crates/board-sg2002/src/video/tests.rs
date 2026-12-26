@@ -29,13 +29,61 @@ struct State {
     confined: bool,
     /// Pictures that wait: kind of the unit and its size.
     pictures: Vec<(u32, usize)>,
+    /// The size of a block for the encoder, and where in a block it was filled.
+    block: u32,
+    filled: Vec<u32>,
     /// Memory cannot be filled.
     no_fill: bool,
     /// Pictures that the scaler gets and passes on, and what the encoder was created with: group, pictures from and to, kbit/s.
     rates: Vec<[u32; 6]>,
+    /// The sizes in each request that has one.
+    sizes: Vec<(&'static str, u32, u32)>,
     passed: [u32; 2],
     /// Fail this request.
     broken: Option<&'static str>,
+}
+
+impl State {
+    /// Where the size is in each request. video-interface.md, 5.3 to 5.5 and 4.3.
+    fn note_sizes(&mut self, r: Request, parts: &[Part<'_>]) {
+        if parts.is_empty() {
+            return;
+        }
+        let first = &*parts[0].bytes;
+        let mut note = |b: &[u8], places: &[(usize, usize)]| {
+            for (w, h) in places {
+                self.sizes.push((r.name, get32(b, *w), get32(b, *h)));
+            }
+        };
+        match r {
+            GROUP_CREATE => note(first, &[(4, 8)]),
+            OUT_SET => note(first, &[(8, 12)]),
+            ENC_CREATE => note(first, &[(4, 8), (24, 28)]),
+            VI_SET if parts.len() == 2 => {
+                let b = &*parts[1].bytes;
+                if get32(first, 0) == VI_SOURCE {
+                    let v: Vec<u32> = b[12..28]
+                        .chunks(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]).into())
+                        .collect();
+                    assert_eq!(v[2..4], [0, 0]);
+                    for i in [0, 4, 6] {
+                        self.sizes.push(("source", v[i], v[i + 1]));
+                    }
+                    return;
+                }
+                let step = get32(first, 4);
+                if step == VI_DEVICE.0 {
+                    note(b, &[(60, 72), (96, 100)]);
+                } else if step == VI_CREATE_PIPE.0 {
+                    note(b, &[(8, 12)]);
+                } else if step == VI_CHANNEL.0 {
+                    note(b, &[(0, 4)]);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -81,6 +129,7 @@ impl Kernel for Fake {
         if s.broken == Some(r.name) {
             return fail(9);
         }
+        s.note_sizes(r, parts);
         match r {
             POOLS => match get32(parts[0].bytes, 0) {
                 POOL_CONFIG if s.pools == 0 => s.config = parts[1].bytes.to_vec(),
@@ -96,6 +145,7 @@ impl Kernel for Fake {
                 }
                 POOL_CREATE => {
                     assert!(s.pools > 0);
+                    s.block = get32(parts[1].bytes, 0);
                     put32(parts[1].bytes, 44, 3);
                     put64(parts[1].bytes, 48, MEMORY);
                 }
@@ -180,10 +230,12 @@ impl Kernel for Fake {
         if self.0.borrow().no_fill {
             return Err(Fail::Io("memory", io::ErrorKind::PermissionDenied.into()));
         }
-        let at = address - MEMORY;
-        assert!(
-            [3_110_400, 3_133_440 + 3_110_400].contains(&at) && length == 23_040 && byte == 0x80
-        );
+        let at = (address - MEMORY) as u32;
+        let mut s = self.0.borrow_mut();
+        let block = s.block;
+        // From the end of the picture to the end of one of the two blocks.
+        assert!(byte == 0x80 && [block, 2 * block].contains(&(at + length as u32)));
+        s.filled.push(at % block);
         Ok(())
     }
     fn set_pins(&mut self) -> Done {
@@ -208,8 +260,13 @@ fn start(fake: &Fake) -> (Result<Video, Fail>, Counters) {
 }
 
 fn start_with(fake: &Fake, trial: Trial) -> (Result<Video, Fail>, Counters) {
+    start_for(fake, trial, None)
+}
+
+fn start_for(fake: &Fake, trial: Trial, start: Option<Next>) -> (Result<Video, Fail>, Counters) {
     let counters = Counters::default();
     let settings = Settings {
+        start,
         trial,
         receiver: board("nanokvm-pcie").unwrap(),
         fps: 30,
@@ -220,6 +277,7 @@ fn start_with(fake: &Fake, trial: Trial) -> (Result<Video, Fail>, Counters) {
         Video::new(
             Box::new(Logged::new(fake.clone())),
             settings,
+            sizes::COMMON.into(),
             counters.copy(),
         ),
         counters,
@@ -555,4 +613,78 @@ fn it_also_waits_when_the_start_fails_after_capture_began() {
     assert!(start(&fake).0.is_err());
     assert!(began.elapsed() < FIRST);
     assert!(is_clean(&fake));
+}
+
+/// Every request has the size of the computer, and the memory fits. video-interface.md, 3.2, 5.4 and 5.5.
+#[test]
+fn every_size_is_set_everywhere() {
+    for size in sizes::COMMON {
+        let fake = Fake::default();
+        let (v, counters) = start_for(&fake, Trial::NONE, Some(size.into()));
+        let mut v = v.unwrap();
+        counters.set(60);
+        fake.0.borrow_mut().pictures = vec![(5, 5)];
+        assert!(v.next_picture(true, WAIT).unwrap().is_some());
+        let (width, height) = (size.width, size.height);
+        assert!(
+            matches!(v.signal(), Signal::Active { width: w, height: h, .. } if (w, h) == (width, height))
+        );
+        {
+            let s = fake.0.borrow();
+            let (w, h) = (u32::from(width), u32::from(height));
+            assert_eq!(s.sizes.len(), 11, "{:?}", s.sizes);
+            assert!(
+                s.sizes.iter().all(|t| (t.1, t.2) == (w, h)),
+                "{size}: {:?}",
+                s.sizes
+            );
+            let row = w.div_ceil(64) * 64;
+            assert_eq!(s.block, row * (h.div_ceil(16) * 16) * 3 / 2);
+            assert_eq!(s.filled, [row * h * 3 / 2 % s.block; 2]);
+            assert_eq!(get32(&s.config, 8), row * (h.div_ceil(32) * 32) * 2);
+        }
+        drop(v);
+        assert!(is_clean(&fake));
+    }
+}
+
+#[test]
+fn another_size_of_the_computer_asks_for_a_new_start() {
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    v.search = Search::new(
+        sizes::COMMON.into(),
+        sizes::COMMON[0].into(),
+        Pace {
+            patience: Duration::ZERO,
+            ..Pace::BOARD
+        },
+    );
+    // Not before it was measured, not without a signal, and not while pictures come.
+    counters.set_starts(true);
+    assert_eq!(v.start_again(), None);
+    counters.set_starts(false);
+    counters.set(0);
+    assert_eq!((v.start_again(), v.signal()), (None, Signal::None));
+    counters.set_starts(true);
+    counters.set(60);
+    assert_eq!(v.start_again(), None);
+    counters.set(0);
+    assert_eq!(v.signal(), Signal::Unknown);
+    let next = v.start_again().unwrap();
+    assert_eq!(next.size, sizes::COMMON[1]);
+    drop(v);
+    let mut v = start_for(&fake, Trial::NONE, Some(next)).0.unwrap();
+    assert_eq!(v.size, next.size.into());
+    fake.0.borrow_mut().pictures = vec![(5, 5)];
+    assert!(v.next_picture(true, WAIT).unwrap().is_some());
+}
+
+#[test]
+fn a_size_that_would_be_slanted_is_refused_before_anything_starts() {
+    let fake = Fake::default();
+    let odd = sizes::Size::new(1366, 768);
+    assert!(start_for(&fake, Trial::NONE, Some(odd.into())).0.is_err());
+    assert!(fake.0.borrow().calls.is_empty());
 }

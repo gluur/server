@@ -148,6 +148,7 @@ impl Board for Sim {
         Ok(Box::new(board_sim::video(
             &sim_folder(options),
             options.rate,
+            options.size,
         )?))
     }
 
@@ -225,6 +226,7 @@ impl Board for Sg2002 {
         let receiver = board_sg2002::board(&options.board)
             .ok_or_else(|| io::Error::other("its wiring is not known"))?;
         Ok(Box::new(board_sg2002::video(board_sg2002::Settings {
+            start: options.size,
             trial: options.trial.map_or(board_sg2002::Trial::NONE, |t| t.board),
             receiver,
             fps: options.rate.fps,

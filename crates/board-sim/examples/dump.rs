@@ -16,7 +16,7 @@ fn main() -> std::io::Result<()> {
         group: u32::MAX,
         ..Rate::new(30, 3000)
     };
-    let mut video = board_sim::video(&dir, rate)?;
+    let mut video = board_sim::video(&dir, rate, None)?;
     let mut input = board_sim::input(&dir)?;
     let mut file = std::fs::File::create(out)?;
     let mut sizes = (0, 0, 0);

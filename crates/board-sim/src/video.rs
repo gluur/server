@@ -9,16 +9,26 @@ use std::time::{Duration, Instant};
 use gluur_core::board::VideoSource;
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
+use gluur_core::sizes::{COMMON, Next, Pace, Search, Seen, Size};
 use gluur_core::video::{Picture, Rate, Signal};
 use gluur_core::wire::Fields;
 
 use crate::drive;
 use crate::input::open_computer;
 use crate::mit::h264::H264Encoder;
-use crate::screen::{HEIGHT, Screen, WIDTH};
+use crate::screen::Screen;
 
 /// Pictures per second that the simulated computer sends.
 const SENT: u32 = 60;
+/// What the simulated computer uses if nobody says anything else.
+const USUAL: Size = Size::new(1280, 720);
+/// Nothing breaks when this starts again often.
+const PACE: Pace = Pace {
+    patience: Duration::from_millis(200),
+    steady: Duration::from_millis(300),
+    quiet: Duration::from_millis(1000),
+    rest: Duration::from_secs(5),
+};
 
 /// Puts data that means nothing in front of the picture itself. H.264, 7.3.2.3 and D.1.6: "user data unregistered".
 fn pad(data: &mut Vec<u8>, bytes: usize) {
@@ -48,10 +58,22 @@ pub struct SimVideo {
     /// Whether the simulated computer is on.
     computer: File,
     on: bool,
+    /// Its size, see `size_file`.
+    size: File,
+    search: Search,
+    /// The computer had another size for a while. The real capture does not go on by itself then.
+    broken: bool,
 }
 
 impl SimVideo {
-    pub(crate) fn new(socket: &Path, kind: &Path, computer: &Path, rate: Rate) -> io::Result<Self> {
+    pub(crate) fn new(
+        socket: &Path,
+        kind: &Path,
+        computer: &Path,
+        size: &Path,
+        rate: Rate,
+        start: Option<Next>,
+    ) -> io::Result<Self> {
         match std::fs::remove_file(socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -60,22 +82,30 @@ impl SimVideo {
         input.set_nonblocking(true)?;
         // The input role may be another user.
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
-        let kind = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .open(kind)?;
+        let open = |f| {
+            OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(f)
+        };
+        let (kind, size) = (open(kind)?, open(size)?);
+        let start = start.unwrap_or(USUAL.into());
+        let Size { width, height } = start.size;
         Ok(SimVideo {
             start: Instant::now(),
             tick: 0,
-            screen: Screen::new(),
-            encoder: H264Encoder::new(WIDTH, HEIGHT, rate.fps),
+            screen: Screen::new(start.size),
+            encoder: H264Encoder::new(width.into(), height.into(), rate.fps),
             input,
             rate,
             since: 0,
             kind,
             computer: open_computer(computer)?,
             on: true,
+            size,
+            search: Search::new(COMMON.into(), start, PACE),
+            broken: false,
         })
     }
 }
@@ -84,6 +114,21 @@ impl SimVideo {
     fn period(&self) -> Duration {
         Duration::from_secs(1) / self.rate.fps.min(SENT)
     }
+
+    /// What the computer uses, and what the receiver says about that.
+    fn sizes(&self) -> (Size, Option<Size>) {
+        let mut text = [0; 32];
+        let n = self.size.read_at(&mut text, 0).unwrap_or(0);
+        let text = String::from_utf8_lossy(&text[..n]).into_owned();
+        let mut sizes = text.split_whitespace().map(str::parse);
+        let mut next = || sizes.next().and_then(Result::ok);
+        (next().unwrap_or(USUAL), next())
+    }
+
+    fn fits(&mut self) -> bool {
+        self.broken |= self.sizes().0 != self.search.size();
+        !self.broken
+    }
 }
 
 impl VideoSource for SimVideo {
@@ -91,7 +136,8 @@ impl VideoSource for SimVideo {
         if rate != self.rate {
             self.rate = rate;
             // A new encoder begins with a complete picture.
-            self.encoder = H264Encoder::new(WIDTH, HEIGHT, rate.fps);
+            let Size { width, height } = self.search.size();
+            self.encoder = H264Encoder::new(width.into(), height.into(), rate.fps);
             self.tick = (self.start.elapsed().as_nanos() / self.period().as_nanos()) as u64;
         }
     }
@@ -102,18 +148,35 @@ impl VideoSource for SimVideo {
         let on = !(read.is_ok() && state == *b"off");
         if on && !self.on {
             let disk = std::mem::take(&mut self.screen.disk);
-            self.screen = Screen::new();
+            self.screen = Screen::new(self.search.size());
             self.screen.disk = disk;
         }
         self.on = on;
         if !on {
             return Signal::None;
         }
+        if !self.fits() {
+            return self
+                .search
+                .unusable()
+                .map_or(Signal::Unknown, Signal::Unusable);
+        }
+        let Size { width, height } = self.search.size();
         Signal::Active {
-            width: WIDTH as u16,
-            height: HEIGHT as u16,
+            width,
+            height,
             fps: self.rate.fps.min(SENT) as u16,
         }
+    }
+
+    fn start_again(&mut self) -> Option<Next> {
+        let starts = self.signal() != Signal::None;
+        let seen = Seen {
+            starts,
+            pictures: starts && self.fits(),
+            told: self.sizes().1,
+        };
+        self.search.look(seen, true, Instant::now())
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
@@ -141,7 +204,7 @@ impl VideoSource for SimVideo {
         let mut kind = [0; 5];
         let length = self.kind.read_at(&mut kind, 0)?;
         let kind = &kind[..length];
-        if kind == b"stuck" || !self.on {
+        if kind == b"stuck" || !self.on || !self.fits() {
             return Ok(None);
         }
         let mut buf = [0; 128];

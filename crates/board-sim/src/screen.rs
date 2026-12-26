@@ -4,12 +4,11 @@ use std::time::Duration;
 
 use font8x8::UnicodeFonts;
 use gluur_core::input::{MOUSE_MAX, ToInput};
+use gluur_core::sizes::Size;
 
 use crate::mit::yuv::{Yuv420, rgb_to_yuv};
 
-pub const WIDTH: usize = 1280;
-pub const HEIGHT: usize = 720;
-/// Text is drawn at double size, so that one letter is one block of the encoder.
+/// Text is drawn at double size, so that one letter is one block of the encoder. On a small screen it has its normal size.
 const CELL: usize = 16;
 const COLUMNS: usize = 60;
 const LINES: usize = 12;
@@ -17,6 +16,7 @@ const LINES: usize = 12;
 type Colour = (u8, u8, u8);
 
 pub struct Screen {
+    cell: usize,
     picture: Yuv420,
     /// What was typed, the last line at the end.
     text: Vec<String>,
@@ -57,21 +57,25 @@ fn letter(key: u8, shift: bool, caps: bool) -> Option<char> {
 }
 
 impl Screen {
-    pub fn new() -> Self {
+    pub fn new(size: Size) -> Self {
+        let (width, height) = (size.width.into(), size.height.into());
+        let large = width >= 80 * CELL && height >= 45 * CELL;
         Screen {
-            picture: Yuv420::new(WIDTH, HEIGHT),
+            cell: if large { CELL } else { CELL / 2 },
+            picture: Yuv420::new(width, height),
             text: vec![String::new()],
             keys: [0; 6],
             modifiers: 0,
             caps: false,
             buttons: 0,
-            pointer: (WIDTH / 2, HEIGHT / 2),
+            pointer: (width / 2, height / 2),
             wheel: 0,
             disk: String::new(),
         }
     }
 
     pub fn input(&mut self, event: &ToInput) {
+        let (width, height) = (self.picture.width, self.picture.height);
         match event {
             ToInput::Keyboard { modifiers, keys } => {
                 let old = std::mem::replace(&mut self.keys, *keys);
@@ -90,7 +94,7 @@ impl Screen {
                 self.wheel += i32::from(*wheel);
                 let scale =
                     |v: u16, size: usize| usize::from(v) * (size - 1) / usize::from(MOUSE_MAX);
-                self.pointer = (scale(*x, WIDTH), scale(*y, HEIGHT));
+                self.pointer = (scale(*x, width), scale(*y, height));
             }
             ToInput::Move {
                 buttons,
@@ -104,7 +108,7 @@ impl Screen {
                     at.saturating_add_signed(isize::from(d)).min(size - 1)
                 };
                 let (x, y) = self.pointer;
-                self.pointer = (go(x, *dx, WIDTH), go(y, *dy, HEIGHT));
+                self.pointer = (go(x, *dx, width), go(y, *dy, height));
             }
             ToInput::Release => {
                 self.keys = [0; 6];
@@ -152,22 +156,28 @@ impl Screen {
             };
             for (dy, bits) in glyph.iter().enumerate() {
                 for dx in (0..8).filter(|dx| bits & (1 << dx) != 0) {
-                    let (x, y) = ((column + i) * CELL + dx * 2, row * CELL + dy * 2);
-                    self.picture.fill_rect(x, y, x + 2, y + 2, front);
+                    let dot = self.cell / 8;
+                    let (x, y) = (
+                        (column + i) * self.cell + dx * dot,
+                        row * self.cell + dy * dot,
+                    );
+                    self.picture.fill_rect(x, y, x + dot, y + dot, front);
                 }
             }
         }
     }
 
     fn cells(&mut self, x: usize, y: usize, w: usize, h: usize, c: Colour) {
+        let cell = self.cell;
         self.picture
-            .fill_rect(x * CELL, y * CELL, (x + w) * CELL, (y + h) * CELL, c);
+            .fill_rect(x * cell, y * cell, (x + w) * cell, (y + h) * cell, c);
     }
 
     pub fn draw(&mut self, time: Duration) -> &Yuv420 {
         let (desk, window, bar) = (colour(0x2b_4a5e), colour(0xf4_f4f1), colour(0x16_181d));
         let (dark, light, yellow) = (colour(0x16_181d), colour(0xf4_f4f1), colour(0xff_cf33));
-        self.cells(0, 0, 80, 45, desk);
+        let (width, height) = (self.picture.width, self.picture.height);
+        self.picture.fill_rect(0, 0, width, height, desk);
         self.cells(8, 6, 64, 32, window);
         self.cells(8, 6, 64, 3, bar);
         self.write(9, 7, "Simulated computer", light);
@@ -225,13 +235,7 @@ impl Screen {
         // Something that always moves, to see at a glance whether the picture is live.
         let step = (time.as_millis() / 33 % 120) as usize;
         let at = if step < 60 { step } else { 120 - step };
-        self.picture.fill_rect(
-            at * CELL + 160,
-            40 * CELL,
-            at * CELL + 192,
-            42 * CELL,
-            yellow,
-        );
+        self.cells(at + 10, 40, 2, 2, yellow);
 
         let (x, y) = (x & !1, y & !1);
         let fill = if self.buttons == 0 { light } else { yellow };
@@ -264,7 +268,7 @@ mod tests {
 
     #[test]
     fn typing_shows_text() {
-        let mut s = Screen::new();
+        let mut s = Screen::new(Size::new(1280, 720));
         for (m, k) in [
             (2, 0x0b),
             (0, 0x0c),
@@ -282,19 +286,21 @@ mod tests {
 
     #[test]
     fn a_lot_of_text_and_every_pointer_position_fit() {
-        let mut s = Screen::new();
-        for i in 0..5000 {
-            key(&mut s, 0, 0x04 + (i % 26) as u8);
-        }
-        assert!(s.text.len() <= LINES);
-        for v in [0, MOUSE_MAX] {
-            s.input(&ToInput::Mouse {
-                buttons: 1,
-                x: v,
-                y: v,
-                wheel: 127,
-            });
-            s.draw(Duration::from_secs(1 << 40));
+        for size in gluur_core::sizes::COMMON {
+            let mut s = Screen::new(size);
+            for i in 0..5000 {
+                key(&mut s, 0, 0x04 + (i % 26) as u8);
+            }
+            assert!(s.text.len() <= LINES);
+            for v in [0, MOUSE_MAX] {
+                s.input(&ToInput::Mouse {
+                    buttons: 1,
+                    x: v,
+                    y: v,
+                    wheel: 127,
+                });
+                s.draw(Duration::from_secs(1 << 40));
+            }
         }
     }
 }

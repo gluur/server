@@ -9,6 +9,7 @@ mod glass;
 mod hands;
 mod moving;
 mod poor;
+mod sizes;
 mod update;
 mod writes;
 
@@ -35,6 +36,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> choices [seconds for each [changes in a row]]
        gluur-peep <address:port> moving <name> [seconds for each]
        gluur-peep <address:port> poor [seconds for each]
+       gluur-peep <address:port> sizes <size,size,...> [folder]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep look <vendor:product>
@@ -51,7 +53,7 @@ With `drive` it uploads an image of 32 MB, or of another size, while somebody wa
 With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
 others are steps of tools/card-hands.sh and tools/test-gpio.sh.
 
-With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api` and `screenshots` these keep the random
+With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api`, `screenshots` and `sizes` these keep the random
 password of the setup in the file gluur-peep.password, and log in with it when the server has a user.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
@@ -64,6 +66,9 @@ With `moving` it watches a moving picture for 30 s with each choice, and writes 
 
 With `poor` it measures what the pictures need. Then it watches as if through a network that takes two thirds of it, and through one that takes
 a third more but loses packets, with much and with little room for packets that wait. It makes these networks itself, without rights on this computer.
+
+With `sizes` it waits until the computer uses each of these sizes, like 1920x1080,1280x720, in this order. It checks that pictures of that size
+arrive, stores one as size-1280x720.pgm for a look at whether it is straight, and stops at the first size that does not work.
 
 With `attached` it runs as root on the computer that the server controls, and checks what arrives there. It uses only what belongs to the
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
@@ -545,6 +550,16 @@ fn main() -> ExitCode {
         let failed = runtime().block_on(hands::attached(address, id, parts));
         attached::leave();
         return end(failed);
+    }
+    if matches!(args.len(), 3 | 4) && args[1] == "sizes" {
+        let sizes: Result<Vec<gluur_core::sizes::Size>, _> =
+            args[2].split(',').map(str::parse).collect();
+        let (Ok(address), Ok(sizes)) = (args[0].parse(), sizes) else {
+            eprint!("{HELP}");
+            return ExitCode::from(2);
+        };
+        let folder = std::path::Path::new(args.get(3).map_or(".", String::as_str));
+        return end(runtime().block_on(sizes::run(address, &sizes, folder)));
     }
     if matches!(args.len(), 2..=4) && args[1] == "choices" {
         let number = |i, normal| {

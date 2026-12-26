@@ -40,7 +40,7 @@ The USB keyboard, mouse, and drive need no code for a board. They use the USB ga
 
 `--board raspberry-pi` takes the picture from one of these:
 
-- **An HDMI HAT** on the camera connector, with a chip that Linux offers as a video device with digital timings, such as the TC358743. The server tells the computer which sizes work: 1920 × 1080 with 30 pictures per second, and 1280 × 720 with 60.
+- **An HDMI HAT** on the camera connector, with a chip that Linux offers as a video device with digital timings, such as the TC358743. The server tells the computer which sizes work. It recommends 1920 × 1080 with 30 pictures per second, and 1280 × 720 with 60. See [screen sizes](sizes.md) for the others.
 - **A USB capture stick** that follows the USB video class. The server chooses the largest size up to 1920 × 1080 that has at least 20 pictures per second.
 
 The server looks for an HDMI input first. To choose a device, use `--video-input /dev/video0`. To try the encoder and the page without any input, use `--video-input pattern`.

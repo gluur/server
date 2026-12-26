@@ -14,6 +14,8 @@ mod video;
 
 use std::io;
 
+use gluur_core::sizes::{self, COMMON, Next};
+
 pub use buttons::{Buttons, Places};
 pub use layout::REQUESTS as VIDEO_REQUESTS;
 pub use layout::Receiver;
@@ -29,8 +31,37 @@ pub struct Size {
     pub height: u32,
 }
 
+impl From<sizes::Size> for Size {
+    fn from(s: sizes::Size) -> Self {
+        Size {
+            width: s.width.into(),
+            height: s.height.into(),
+        }
+    }
+}
+
+/// The capture driver has this file only with our change for other widths. video-interface.md, 5.7.
+const DRIVER: &str = "/sys/module/soph_vi/version";
+const CHANGED: &str = "nanokvm-vi-yuv-stride-v2";
+
+/// The sizes that this capture driver shows straight. With others the picture is slanted, and nothing tells us that.
+fn usable(driver: Option<&str>) -> Vec<sizes::Size> {
+    let step = if driver.map(str::trim) == Some(CHANGED) {
+        8
+    } else {
+        32
+    };
+    COMMON.into_iter().filter(|s| s.width % step == 0).collect()
+}
+
+pub fn usable_sizes() -> Vec<sizes::Size> {
+    usable(std::fs::read_to_string(DRIVER).ok().as_deref())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
+    /// The size to begin with. `None`: the most likely one.
+    pub start: Option<Next>,
     pub trial: Trial,
     pub receiver: Receiver,
     /// Pictures per second to encode, if the computer sends that many.
@@ -111,6 +142,7 @@ pub fn video(settings: Settings) -> io::Result<Video> {
     Ok(Video::new(
         Box::new(kernel::Logged::new(kernel)),
         settings,
+        usable_sizes(),
         counters::Counters::open(settings.trial.hold_counters)?,
     )?)
 }
@@ -146,4 +178,36 @@ pub fn bridge_signal() -> io::Result<Option<Size>> {
         )));
     }
     bridge::signal(&mut kernel::BridgeBus::open()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slanted_sizes_are_never_offered() {
+        let text = |driver| {
+            usable(driver)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let stock = "1920x1080 1280x720 1024x768 800x600 640x480 1280x1024 1600x900 1440x900 1280x800 1280x960 1152x864 1440x1080";
+        for driver in [None, Some(""), Some("nanokvm-vi-yuv-stride-v1\n")] {
+            assert_eq!(text(driver), stock);
+        }
+        let changed = text(Some("nanokvm-vi-yuv-stride-v2\n"));
+        assert_eq!(usable(Some(CHANGED)).len(), COMMON.len());
+        for more in [
+            "720x400",
+            "720x480",
+            "720x576",
+            "1360x768",
+            "1400x1050",
+            "1680x1050",
+        ] {
+            assert!(changed.contains(more) && !stock.contains(more));
+        }
+    }
 }

@@ -113,6 +113,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Part | Tested on a device | Tested with the simulator or in a virtual machine |
 |---|---|---|
 | Video, 1920 × 1080 | Yes, on both NanoKVM boards | Yes |
+| Video in other screen sizes | No | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins |
@@ -123,7 +124,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 
 These limits are known:
 
-- On the NanoKVM boards, only 1920 × 1080 video works.
+- The largest screen size is 1920 × 1080. With a size that does not work, such as 1366 × 768 on the NanoKVM boards, the page says what to change. See [screen sizes](notes/sizes.md).
 - The project has no USB vendor and product number yet. Without `--usb-id`, the computer sees no keyboard, mouse, or drive.
 
 ## Project structure
@@ -138,6 +139,7 @@ These limits are known:
 | `crates/gluur-update` | Signed updates and the way back to the version before |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
+| `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |
 | `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
 | `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, and the simulated board |
 | `page` | The web page, which is built into the program |
@@ -170,6 +172,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 - [First settings from the card](notes/import.md)
 - [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
 - [Programs and AI agents](notes/mcp.md)
+- [Screen sizes](notes/sizes.md)
 - [Adding a board, and the Raspberry Pi](notes/boards.md)
 - [Gluur on a PiKVM V3 or V4](notes/pikvm.md)
 - [Keyboard, mouse, drive, and power](notes/host-control.md)

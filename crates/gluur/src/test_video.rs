@@ -8,10 +8,11 @@ use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use gluur_core::handoff::{self, ToRole};
+use gluur_core::handoff::{self, FromVideoRole, ToRole};
 use gluur_core::link::{self, Inbox};
 use gluur_core::steps;
 use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::{Options, start};
 
@@ -30,7 +31,7 @@ struct Role {
 
 impl Role {
     fn start(options: &Options) -> io::Result<Self> {
-        let (child, control) = start::spawn("video", options)?;
+        let (child, control) = start::spawn("video", options, None)?;
         let (ours, theirs) = handoff::stream_pair()?;
         handoff::send_to_role(&control, ToRole::Video(theirs))?;
         let socket = UnixStream::from(ours);
@@ -58,9 +59,6 @@ impl Role {
                 .map_err(|e| io::Error::other(e.to_string()))?
             {
                 Some(FromVideo::Picture(p)) => return Ok(Some(p)),
-                Some(FromVideo::Only { width, height }) => {
-                    say!("info  only for a screen of {width}x{height}");
-                }
                 Some(FromVideo::Signal(s)) => {
                     say!("info  signal: {s:?}");
                     self.signal = s;
@@ -198,6 +196,16 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     let text = format!("first picture after {} ms", began.elapsed().as_millis());
     let Some(first) = first else {
         r.check(false, "no picture within 15 s");
+        let control = role.control.as_ref().unwrap();
+        let mut fds = [PollFd::new(control, PollFlags::IN)];
+        if poll(&mut fds, Some(&Timespec::default()))? > 0
+            && let Some(FromVideoRole::Again(next)) = handoff::receive_from_video(control)?
+        {
+            say!(
+                "info  the computer may use another screen size: the server would try {} now",
+                next.size
+            );
+        }
         return end(&mut role, r);
     };
     r.check(first.complete, &text);
@@ -251,7 +259,7 @@ fn test(options: &Options, seconds: u64, r: &mut Report) -> io::Result<()> {
     );
     let wanted = match role.signal {
         Signal::Active { fps, .. } => f64::from(fps),
-        Signal::None | Signal::Unknown => 0.0,
+        Signal::None | Signal::Unknown | Signal::Unusable(_) => 0.0,
     };
     r.check(wanted > 0.0, "the board reports a signal");
     r.check(
@@ -333,7 +341,7 @@ fn choose(role: &mut Role, r: &mut Report, q: Quality, time: Duration) -> io::Re
     let rate = f64::from(count) / seconds;
     let wanted = match role.signal {
         Signal::Active { fps, .. } => f64::from(fps),
-        Signal::None | Signal::Unknown => 0.0,
+        Signal::None | Signal::Unknown | Signal::Unusable(_) => 0.0,
     };
     r.check(
         wanted > 0.0 && (rate - wanted).abs() < wanted * 0.1 + 1.0,

@@ -218,7 +218,6 @@ fn table<const N: usize>(values: &[(usize, u32)]) -> [u8; N] {
 }
 
 pub fn input_device(s: Size) -> [u8; 140] {
-    // The timing is 1920x1080 for every working size.
     table(&[
         (0, 8),
         (8, 1),
@@ -230,8 +229,8 @@ pub fn input_device(s: Size) -> [u8; 140] {
         (32, 1),
         (36, 1),
         (48, 1),
-        (60, 1920),
-        (72, 1080),
+        (60, s.width),
+        (72, s.height),
         (96, s.width),
         (100, s.height),
         (108, s.height),
@@ -262,15 +261,13 @@ pub fn input_channel(s: Size) -> [u8; 44] {
         (40, NONE),
     ])
 }
-/// Always 1920x1080. Without this the input delivers no pictures.
-pub fn input_source() -> [u8; 44] {
+/// Without this, or with another size than that of the computer, the input delivers no pictures. video-interface.md, 5.5.
+pub fn input_source(s: Size) -> [u8; 44] {
     let mut b = [0; 44];
     put32(&mut b, 8, 1);
-    for (i, v) in [1920u16, 1080, 0, 0, 1920, 1080, 1920, 1080]
-        .into_iter()
-        .enumerate()
-    {
-        b[12 + 2 * i..14 + 2 * i].copy_from_slice(&v.to_le_bytes());
+    let (w, h) = (s.width, s.height);
+    for (i, v) in [w, h, 0, 0, w, h, w, h].into_iter().enumerate() {
+        b[12 + 2 * i..14 + 2 * i].copy_from_slice(&(v as u16).to_le_bytes());
     }
     b
 }
@@ -410,7 +407,7 @@ mod tests {
             ("device", input_device(hd).into()),
             ("pipe", input_pipe(hd).into()),
             ("channel", input_channel(hd).into()),
-            ("source", input_source().into()),
+            ("source", input_source(hd).into()),
             ("receiver8", receiver(&settings(8)).into()),
             ("receiver20", receiver(&settings(20)).into()),
             ("scaler", scaler(hd).into()),

@@ -1,6 +1,7 @@
 //! Video between the video role and the web role.
 
 use crate::link::Message;
+use crate::sizes::Size;
 use crate::wire::{Bad, Fields};
 
 /// The largest encoded picture we accept.
@@ -123,6 +124,8 @@ pub enum Signal {
         height: u16,
         fps: u16,
     },
+    /// The computer sends something that the board cannot capture, and its size if that is known.
+    Unusable(Option<Size>),
 }
 
 /// One picture: an H.264 access unit with start codes. A complete picture carries its parameter sets.
@@ -147,11 +150,6 @@ impl std::fmt::Debug for Picture {
 /// From the video role to the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromVideo {
-    /// The board can only show a computer that uses this screen size.
-    Only {
-        width: u16,
-        height: u16,
-    },
     Signal(Signal),
     Picture(Picture),
 }
@@ -169,10 +167,11 @@ impl Message for FromVideo {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            FromVideo::Only { width, height } => {
+            FromVideo::Signal(Signal::Unusable(size)) => {
+                let s = size.unwrap_or(Size::new(0, 0));
                 out.push(4);
-                out.extend_from_slice(&width.to_le_bytes());
-                out.extend_from_slice(&height.to_le_bytes());
+                out.extend_from_slice(&s.width.to_le_bytes());
+                out.extend_from_slice(&s.height.to_le_bytes());
             }
             FromVideo::Picture(p) => {
                 out.reserve(p.data.len() + 10);
@@ -208,8 +207,13 @@ impl Message for FromVideo {
                 })
             }
             4 => {
-                let (width, height) = size(f)?;
-                FromVideo::Only { width, height }
+                // It can be larger than anything that we show.
+                let size = match (f.u16()?, f.u16()?) {
+                    (0, 0) => None,
+                    (0, _) | (_, 0) => return Err(Bad::Value("picture size")),
+                    (width, height) => Some(Size { width, height }),
+                };
+                FromVideo::Signal(Signal::Unusable(size))
             }
             5 => FromVideo::Signal(Signal::Unknown),
             k => return Err(Bad::Kind(k)),
@@ -244,10 +248,10 @@ mod tests {
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
         round(FromVideo::Signal(Signal::Unknown));
-        round(FromVideo::Only {
-            width: 1920,
-            height: 1080,
-        });
+        round(FromVideo::Signal(Signal::Unusable(None)));
+        round(FromVideo::Signal(Signal::Unusable(Some(Size::new(
+            3840, 2160,
+        )))));
         round(FromVideo::Signal(Signal::Active {
             width: 1920,
             height: 1080,

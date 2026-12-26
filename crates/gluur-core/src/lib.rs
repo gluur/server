@@ -14,6 +14,7 @@ pub mod power;
 #[doc(hidden)]
 pub mod random;
 pub mod screen;
+pub mod sizes;
 pub mod steps;
 pub mod video;
 pub mod wire;

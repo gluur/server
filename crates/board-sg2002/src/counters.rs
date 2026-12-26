@@ -29,6 +29,8 @@ struct Shared {
     /// The first measurement is complete.
     measured: AtomicBool,
     captured: AtomicBool,
+    /// The computer sends something, also if no picture comes out of it.
+    starts: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -74,6 +76,7 @@ impl Counters {
             let mut last = 0;
             let mut first = true;
             let mut reads = 0;
+            let mut started = None;
             while !shared.stop.load(Ordering::Relaxed) {
                 if first {
                     steps::note("first read of the video input counters");
@@ -84,6 +87,11 @@ impl Counters {
                     shared.captured.store(true, Ordering::Relaxed);
                 }
                 count = new.or(count);
+                let begun = value(&text, STARTS);
+                if let Some((old, new)) = started.zip(begun) {
+                    shared.starts.store(new != old, Ordering::Relaxed);
+                }
+                started = begun;
                 let now = rate(value(&text, DELIVERED).unwrap_or(0));
                 if std::mem::take(&mut first) {
                     steps::note(format!("read, {now} pictures/s"));
@@ -103,6 +111,11 @@ impl Counters {
     /// 0 without a signal.
     pub fn fps(&self) -> u32 {
         self.shared.fps.load(Ordering::Relaxed)
+    }
+
+    /// Whether the computer sends something.
+    pub fn starts(&self) -> bool {
+        self.shared.starts.load(Ordering::Relaxed)
     }
 
     /// Whether [`Counters::fps`] means something yet.
@@ -134,6 +147,11 @@ impl Counters {
     }
 
     #[cfg(test)]
+    pub fn set_starts(&self, starts: bool) {
+        self.shared.starts.store(starts, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
     pub fn set(&self, fps: u32) {
         self.shared.fps.store(fps, Ordering::Relaxed);
         self.shared.measured.store(true, Ordering::Relaxed);
@@ -155,9 +173,11 @@ fn again(file: &File) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-/// Pictures per second that the video input passes on, and all that it captured. video-interface.md, 5.6.
+/// Pictures per second that the video input passes on, all that it captured, and all whose start arrived. If only the last one rises, the
+/// computer uses another size. video-interface.md, 5.6 and 5.8.
 const DELIVERED: &str = "VIFPS";
 const CAPTURED: &str = "VIPreFECh0Cnt";
+const STARTS: &str = "VISofCh0Cnt";
 
 /// The number behind this name.
 fn value(text: &str, name: &str) -> Option<u32> {
@@ -251,9 +271,15 @@ mod tests {
         c.start();
         std::thread::sleep(Duration::from_millis(400));
         assert!(!c.captured(), "nothing was captured since");
-        write(101);
+        assert!(!c.starts());
+        let starts =
+            |n| std::fs::write(&path, format!("VISofCh0Cnt : {n}\nVIPreFECh0Cnt : 101\n")).unwrap();
+        starts(8);
         std::thread::sleep(Duration::from_millis(400));
         assert!(c.captured());
+        starts(9);
+        std::thread::sleep(Duration::from_millis(310));
+        assert!(c.starts());
         c.stop();
         std::fs::remove_file(&path).unwrap();
     }

@@ -32,8 +32,8 @@ export class Live {
     this.resume = false;
     /** @type {State} */
     this.state = "connecting";
-    /** @type {{ known: boolean, stuck: boolean, width: number, height: number, fps: number, only: [number, number] | null, missing: boolean }} */
-    this.signal = { known: false, stuck: false, width: 0, height: 0, fps: 0, only: null, missing: false };
+    /** @type {{ known: boolean, stuck: boolean, width: number, height: number, fps: number, wrong: [number, number] | null, missing: boolean }} */
+    this.signal = { known: false, stuck: false, width: 0, height: 0, fps: 0, wrong: null, missing: false };
     /** @type {"" | "webrtc" | "direct"} */
     this.way = "";
     this.tries = 0;
@@ -163,9 +163,10 @@ export class Live {
   }
 
   show() {
-    const { known, stuck, width, missing } = this.signal;
+    const { known, stuck, width, wrong, missing } = this.signal;
     if (stuck) this.set("stuck");
     else if (!known) this.set(this.shown ? "live" : "looking");
+    else if (wrong) this.set("wrong-size");
     else if (!width) this.set("no-signal");
     else if (missing) this.set("no-picture");
     else if (this.shown) this.set("live");

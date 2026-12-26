@@ -76,6 +76,8 @@ fn words(k: &Keeper, m: &Mono) -> Words {
         signal: match k.seen.map(|s| s.signal) {
             None | Some(Signal::Unknown) => String::new(),
             Some(Signal::None) => "NONE".into(),
+            // Which size that is, stands in the page.
+            Some(Signal::Unusable(_)) => "BAD SIZE".into(),
             Some(Signal::Active { width, height, fps }) => {
                 // The usual names are only for the usual shape.
                 if u32::from(width) * 9 == u32::from(height) * 16 {
@@ -445,6 +447,7 @@ mod tests {
             (active(1024, 768), "1024X768"),
             (active(1920, 1200), "1920X1200"),
             (Signal::None, "NONE"),
+            (Signal::Unusable(None), "BAD SIZE"),
         ] {
             let seen = Seen {
                 signal,

@@ -1,8 +1,8 @@
 //! What the attached computer learns about "its screen": VESA E-EDID 1.4 with one CTA-861 block, for HDMI.
 //!
-//! No size here needs a faster clock than 74.25 MHz. With 16 bits for each pixel that is 1.2 Gbit/s, which two lanes to the processor
-//! carry easily; most HATs have only two. More pictures per second at 1920x1080 would not, or barely, and the encoder of the Raspberry
-//! Pi 4 is meant for 30.
+//! No size here needs a faster clock than 108 MHz. With 16 bits for each pixel that is 1.7 Gbit/s, and two lanes to the processor carry
+//! 1.9 Gbit/s; most HATs have only two. More pictures per second at 1920x1080 would not fit, or barely, and the encoder of the Raspberry
+//! Pi 4 is meant for 30. The two sizes that we recommend need only 74.25 MHz.
 
 /// A size with its pauses: active, front, sync, back, across and down.
 struct Mode {
@@ -56,6 +56,31 @@ fn detailed(m: &Mode) -> [u8; 18] {
     ]
 }
 
+/// A size of the DMT standard in two bytes: width, height and pictures per second.
+fn standard(width: u16, height: u16, rate: u8) -> [u8; 2] {
+    let shape = match (
+        height * 16 / width,
+        height * 4 % (width * 3),
+        height * 5 % (width * 4),
+    ) {
+        (_, 0, _) => 1,
+        (_, _, 0) => 2,
+        (9, ..) => 3,
+        _ => 0,
+    };
+    [(width / 8 - 31) as u8, shape << 6 | (rate - 60)]
+}
+
+/// Up to 108 MHz.
+const MORE: [(u16, u16, u8); 6] = [
+    (1280, 1024, 60),
+    (1600, 900, 60),
+    (1440, 900, 60),
+    (1280, 800, 60),
+    (1280, 960, 60),
+    (1152, 864, 75),
+];
+
 fn block(content: &[u8]) -> [u8; 128] {
     let mut b = [0; 128];
     b[..content.len()].copy_from_slice(content);
@@ -77,22 +102,25 @@ pub fn edid() -> Vec<u8> {
     a.extend([0b1010_0010, 51, 29, 120, 0b0000_0110]);
     // The colours of sRGB.
     a.extend([0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54]);
-    // 640x480, 800x600 and 1024x768 with 60 pictures per second, for the first screens of a computer that starts.
-    a.extend([0b0010_0001, 0b0000_1000, 0]);
+    // 720x400 with 70, and 640x480, 800x600 and 1024x768 with 60 pictures per second, for the first screens of a computer that starts.
+    a.extend([0b1010_0001, 0b0000_1000, 0]);
+    for (width, height, rate) in MORE {
+        a.extend(standard(width, height, rate));
+    }
     // No others.
-    a.extend([1; 16]);
+    a.extend([1; 4]);
     a.extend(detailed(&FULL));
     a.extend(detailed(&FAST));
     a.extend([0, 0, 0, 0xfc, 0]);
     a.extend(b"Gluur\n       ");
-    // From 24 to 75 pictures and 15 to 70 thousand lines per second, up to 80 MHz, and only the sizes that are listed.
-    a.extend([0, 0, 0, 0xfd, 0, 24, 75, 15, 70, 8, 1]);
+    // From 24 to 75 pictures and 15 to 70 thousand lines per second, up to 110 MHz, and only the sizes that are listed.
+    a.extend([0, 0, 0, 0xfd, 0, 24, 75, 15, 70, 11, 1]);
     a.extend(b"\n      ");
     // One more block.
     a.push(1);
     let mut c = vec![2, 3, 0, 0];
-    // The same two sizes by their numbers, the first one as the best.
-    c.extend([0x42, 0x80 | 34, 4]);
+    // The same two sizes by their numbers, the first one as the best, and 720x480 and 720x576.
+    c.extend([0x44, 0x80 | 34, 4, 3, 18]);
     // "This is HDMI", at the address 1.0.0.0. Without it a computer sends DVI.
     c.extend([0x65, 0x03, 0x0c, 0x00, 0x10, 0x00]);
     c[2] = c.len() as u8;
@@ -124,5 +152,16 @@ mod tests {
         assert_eq!((w, h), (1280, 720));
         assert_eq!(two(d[0], d[1]) * 10_000, (w + rest) * (h + below) * 60);
         assert_eq!(&e[95..100], b"Gluur");
+        // The other sizes, read back.
+        let more: Vec<_> = e[38..50]
+            .chunks(2)
+            .map(|b| {
+                let width = (u16::from(b[0]) + 31) * 8;
+                let (a, b) = [(10, 16), (3, 4), (4, 5), (9, 16)][usize::from(b[1] >> 6)];
+                (width, width * a / b)
+            })
+            .collect();
+        assert_eq!(more, MORE.map(|m| (m.0, m.1)));
+        assert_eq!(e[50..54], [1; 4]);
     }
 }

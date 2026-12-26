@@ -58,8 +58,6 @@ pub type PageId = u64;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Screen {
     pub signal: Signal,
-    /// The only size that the board can capture.
-    pub only: Option<(u16, u16)>,
     /// There is a signal, but no picture comes.
     pub missing: bool,
     /// The video hardware does not answer; only a restart of the device helps.
@@ -763,9 +761,6 @@ impl Hub {
                 match v.inbox.next() {
                     Ok(Some(FromVideo::Signal(s))) => {
                         self.show(|screen| screen.signal = s);
-                    }
-                    Ok(Some(FromVideo::Only { width, height })) => {
-                        self.show(|screen| screen.only = Some((width, height)));
                     }
                     Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
                     Ok(None) => return,

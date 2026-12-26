@@ -9,6 +9,7 @@
 #   sh card-live.sh viewers                                      one server for five minutes, for many viewers one after another
 #   sh card-live.sh choices                                      one server for at most five minutes, where a viewer can choose the quality
 #   sh card-live.sh poor                                         one server for at most five minutes; also a screen that does not change needs much
+#   sh card-live.sh sizes                                        one server for at most an hour, while the computer changes its screen size
 #   sh card-live.sh roles                                        what the roles can and cannot do, and the video hardware; no PC needed
 #
 # Then on a PC:
@@ -20,6 +21,7 @@
 #   ./gluur-peep <address>:8443 choices            for choices, then stop the server with a signal
 #   ./gluur-peep <address>:8443 moving <name>      for choices too, with a picture that moves; <name> says what
 #   ./gluur-peep <address>:8443 poor               for poor, or for choices with a picture that moves
+#   ./gluur-peep <address>:8443 sizes 1920x1080,1280x720     for sizes: the computer changes to each when it says so
 #
 # It never makes a USB device, and the server gets no lines for the power buttons.
 #
@@ -148,7 +150,7 @@ serve() {
     [ -z "$hangs" ] || exit 1
     [ ! -e "$stop" ] || { echo "info  ended by a signal"; exit 1; }
 }
-# A signal ends the test in order: the server first, and then the checks as always. Only `viewers`, `choices` and `poor` have no time of their own, so for these it is
+# A signal ends the test in order: the server first, and then the checks as always. Only `viewers`, `choices`, `poor` and `sizes` have no time of their own, so for these it is
 # the usual end. The shell hears a signal only while it waits, so the tests run in the background and look for this file.
 stop="$here/live-stop"
 rm -f "$stop"
@@ -204,13 +206,16 @@ test_choices() {
 test_poor() {
     serve "live poor" 300 --fps 30 --kbps 3000 --complete-every 4
 }
+test_sizes() {
+    serve "live sizes" 3600
+}
 test_roles() {
     ./gluur test-roles --board "$board" --state "$state" --filter "$filter"
     rm -rf "$state"
     ./gluur test-video 10 --board "$board" --state "$state" --filter "$filter"
 }
 echo "info  $(./gluur --version), board $board" >live-version.txt
-case "$1" in load | load60 | starts | viewers | choices | poor | roles)
+case "$1" in load | load60 | starts | viewers | choices | poor | sizes | roles)
     all "test_$1" "$2" 2>&1 | tee "live-$1.txt" &
     ;;
 *)

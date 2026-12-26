@@ -9,6 +9,7 @@ use crate::input::ToInput;
 use crate::media::Image;
 use crate::net::{Link, Settings, Station};
 use crate::power::{Button, Computer, Usb};
+use crate::sizes::Next;
 use crate::video::{Picture, Rate, Signal};
 
 /// Captures and encodes the screen of the attached computer.
@@ -18,8 +19,9 @@ pub trait VideoSource {
 
     fn signal(&mut self) -> Signal;
 
-    /// The only screen size, width and height, that this board can capture, if there is only one.
-    fn only_size(&self) -> Option<(u16, u16)> {
+    /// The computer seems to use another screen size, and this board has to start again for that. The role then ends in order, and a new one
+    /// starts. Asked only while somebody watches, because each start uses the hardware.
+    fn start_again(&mut self) -> Option<Next> {
         None
     }
 

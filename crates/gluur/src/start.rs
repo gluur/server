@@ -8,7 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gluur_core::board::PowerButtons;
-use gluur_core::handoff::{self, FromWeb, ToRole};
+use gluur_core::handoff::{self, FromVideoRole, FromWeb, ToRole};
+use gluur_core::sizes::Next;
 use gluur_update::link::{self, Info, Wish};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -30,11 +31,12 @@ const LONGEST: Duration = Duration::from_secs(60);
 const WORKED: Duration = Duration::from_secs(20);
 
 /// Starts a role. It ends when the returned socket closes.
-pub fn spawn(name: &str, options: &Options) -> io::Result<(Child, OwnedFd)> {
+pub fn spawn(name: &str, options: &Options, size: Option<Next>) -> io::Result<(Child, OwnedFd)> {
     let (ours, theirs) = handoff::pair()?;
     let child = Command::new(std::env::current_exe()?)
         .args(["role", name])
         .args(&options.given)
+        .args(size.iter().flat_map(|s| ["--size".into(), s.to_string()]))
         .env_clear()
         .stdin(Stdio::from(theirs))
         .spawn()?;
@@ -48,11 +50,15 @@ struct Running {
     start: Instant,
     /// How long to wait after its end.
     pause: Duration,
+    /// How the video role wants to start.
+    size: Option<Next>,
+    /// It asked for its end, to start again with that.
+    again: bool,
 }
 
 impl Running {
     fn spawn(&mut self, options: &Options) -> io::Result<()> {
-        self.running = Some(spawn(self.name, options)?);
+        self.running = Some(spawn(self.name, options, self.size)?);
         Ok(())
     }
 
@@ -71,13 +77,31 @@ impl Running {
         self.pause = (2 * self.pause).min(LONGEST);
     }
 
+    /// Ends the video role in order and starts it again with this size.
+    fn restart(&mut self, next: Next) {
+        if let Some((_, control)) = &self.running
+            && !self.again
+            // It reads the end of the link, and we still see what it says until it is gone.
+            && rustix::net::shutdown(control, rustix::net::Shutdown::Write).is_ok()
+        {
+            gluur_core::log!("start: the video role starts again for {}", next.size);
+            (self.size, self.again) = (Some(next), true);
+        }
+    }
+
     /// Notices the end of the process.
     fn check(&mut self) -> io::Result<()> {
         if let Some((child, _)) = &mut self.running
             && let Some(status) = child.try_wait()?
         {
-            gluur_core::log!("start: the {} role ended ({status})", self.name);
             self.running = None;
+            if std::mem::take(&mut self.again) && status.success() {
+                self.start = Instant::now();
+                return Ok(());
+            }
+            gluur_core::log!("start: the {} role ended ({status})", self.name);
+            // Perhaps that size was the reason.
+            self.size = None;
             let ran = self.start.elapsed();
             self.wait(ran > WORKED);
         }
@@ -441,7 +465,7 @@ impl Updating<'_> {
         if self.launcher.is_none() || self.role.is_some() || self.wish.is_some() {
             return Ok(());
         }
-        let role = spawn("update", options)?;
+        let role = spawn("update", options, None)?;
         let (a, b) = handoff::stream_pair()?;
         handoff::send_to_role(&role.1, ToRole::Update(a))?;
         web.give(ToRole::Update(b));
@@ -548,8 +572,14 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         running: None,
         start: now,
         pause: PAUSE,
+        size: None,
+        again: false,
     });
+    let mut again = None;
     loop {
+        if let Some(next) = again.take() {
+            roles[VIDEO].restart(next);
+        }
         let mut new = [false; NAMES.len()];
         updating.work()?;
         if watch.too_long() {
@@ -628,8 +658,9 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         if let Some(c) = video
             && ready.pop() == Some(true)
         {
-            match handoff::receive_stuck(c) {
-                Ok(Some(is)) => {
+            match handoff::receive_from_video(c) {
+                Ok(Some(FromVideoRole::Again(next))) => again = Some(next),
+                Ok(Some(FromVideoRole::Stuck(is))) => {
                     if is {
                         gluur_core::log!(
                             "start: a video driver does not answer. The device must restart; nothing else ends that"

@@ -544,6 +544,38 @@ fn a_still_screen_stays_sharp_and_has_no_complete_pictures_in_between() {
 }
 
 #[test]
+fn the_processor_shows_every_size_up_to_its_edges() {
+    let odd = ["1366x768", "1440x1050", "720x482"].map(|s| s.parse().unwrap());
+    for size in gluur_core::sizes::COMMON.into_iter().chain(odd) {
+        let (width, height) = (u32::from(size.width), u32::from(size.height));
+        let f = Format {
+            code: Code::YU12,
+            width,
+            height,
+            stride: width,
+            ..Format::default()
+        };
+        // Each corner has another light, so that a slant or a lost edge shows.
+        let (w, h) = (width as usize, height as usize);
+        let mut yuv = plain(w, h, 0);
+        let light = [40, 200, 160, 90];
+        for (i, v) in yuv.data[..w * h].iter_mut().enumerate() {
+            *v = light[2 * usize::from(i / w >= h / 2) + usize::from(i % w >= w / 2)];
+        }
+        let mut e = Software::new();
+        e.start(&f, RATE).unwrap();
+        assert!(e.encode(Raw::Ours(&yuv), 0).unwrap());
+        let data = e.take().unwrap().unwrap().data;
+        let p = Decoder::new().decode(&data).unwrap().expect("a picture");
+        assert_eq!((p.width, p.height), (w, h));
+        let corners = [0, w - 1, (h - 1) * w, h * w - 1].map(|at| p.y[at]);
+        for (is, wanted) in corners.into_iter().zip(light) {
+            assert!(is.abs_diff(wanted) <= 6, "{size}: {corners:?}");
+        }
+    }
+}
+
+#[test]
 fn the_processor_refuses_what_it_cannot_do() {
     let mut e = Software::new();
     let f = Format {

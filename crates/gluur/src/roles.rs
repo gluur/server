@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use gluur_core::board::{InputSink, Network, PowerButtons, VideoSource, VirtualDrive};
-use gluur_core::handoff::{self, ToRole};
+use gluur_core::handoff::{self, FromVideoRole, ToRole};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
@@ -412,7 +412,7 @@ fn tell_when_stuck(control: &OwnedFd) -> io::Result<()> {
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let stuck = busy::longer_than(STUCK);
-            if stuck != told && handoff::send_stuck(&to, stuck).is_ok() {
+            if stuck != told && handoff::send_from_video(&to, FromVideoRole::Stuck(stuck)).is_ok() {
                 told = stuck;
             }
         }
@@ -424,6 +424,8 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let mut link: Option<Link<ToVideo>> = None;
     let (mut watched, mut complete) = (false, false);
     let mut told = None;
+    // The starting process was asked for a new start, and ends us in a moment.
+    let mut leaving = false;
     // After an error, wait before the next try, longer each time. Capture goes on: to start and stop it again and again is a risk.
     let (mut next_try, mut pause_after_error) = (Instant::now(), RETRY);
     loop {
@@ -461,16 +463,22 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
             source.set_rate(q.rate());
         }
         let Some(l) = &mut link else { continue };
+        if watched
+            && !leaving
+            && let Some(next) = source.start_again()
+        {
+            handoff::send_from_video(control, FromVideoRole::Again(next))?;
+            leaving = true;
+        }
+        if leaving {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         let signal = source.signal();
         let mut sent = Ok(());
-        if told.is_none()
-            && let Some((width, height)) = source.only_size()
-        {
-            sent = link::send(&mut l.socket, &FromVideo::Only { width, height });
-        }
         if told != Some(signal) {
             told = Some(signal);
-            sent = sent.and_then(|()| link::send(&mut l.socket, &FromVideo::Signal(signal)));
+            sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
         }
         if watched && sent.is_ok() && Instant::now() >= next_try {
             match source.next_picture(complete, Duration::from_millis(100)) {

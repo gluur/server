@@ -6,6 +6,7 @@ use std::net::Ipv4Addr;
 
 use crate::link::Message;
 use crate::power::Computer;
+use crate::sizes::Size;
 use crate::video::Signal;
 use crate::wire::{Bad, Fields};
 
@@ -93,6 +94,8 @@ impl Message for Seen {
         let size = match self.signal {
             Signal::Unknown => [0, 0, 0],
             Signal::None => [0, 0, 1],
+            Signal::Unusable(None) => [0, 0, 2],
+            Signal::Unusable(Some(s)) => [s.width, s.height, 0],
             Signal::Active { width, height, fps } => [width, height, fps],
         };
         out.extend([
@@ -120,7 +123,9 @@ impl Message for Seen {
         let signal = match (f.u16()?, f.u16()?, f.u16()?) {
             (0, 0, 0) => Signal::Unknown,
             (0, 0, 1) => Signal::None,
+            (0, 0, 2) => Signal::Unusable(None),
             (0, ..) | (_, 0, _) => return Err(Bad::Value("size")),
+            (width, height, 0) => Signal::Unusable(Some(Size { width, height })),
             (width, height, fps) => Signal::Active { width, height, fps },
         };
         let there = f.flag()?;
@@ -165,10 +170,9 @@ mod tests {
             height: 1080,
             fps: 60,
         };
-        for (i, signal) in [Signal::Unknown, Signal::None, active]
-            .into_iter()
-            .enumerate()
-        {
+        let odd = [None, Some(Size::new(1366, 768))].map(Signal::Unusable);
+        let all = [Signal::Unknown, Signal::None, active, odd[0], odd[1]];
+        for (i, signal) in all.into_iter().enumerate() {
             for setup in [Setup::Done, Setup::Open, Setup::Closed] {
                 for dark in Dark::ALL {
                     let s = Seen {

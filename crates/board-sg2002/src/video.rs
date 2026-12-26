@@ -7,6 +7,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
+use gluur_core::sizes::{self, Next, Pace, Search, Seen};
 use gluur_core::steps;
 use gluur_core::video::{MAX_PICTURE, Picture, Rate, Signal};
 
@@ -18,11 +19,6 @@ use crate::kernel::{
 use crate::layout::*;
 use crate::{EncoderNode, Settings, Size, Trial};
 
-/// Fixed for now: other sizes have not worked yet, and we do not guess the size of the computer.
-const SIZE: Size = Size {
-    width: 1920,
-    height: 1080,
-};
 /// Two blocks for the input and two for the encoder.
 const BLOCKS: u32 = 2;
 /// The encoder wastes bits on noise below these.
@@ -150,6 +146,9 @@ pub struct Video {
     k: Calls,
     settings: Settings,
     counters: Counters,
+    /// The size that everything here is set up for. It stays the same until the process ends.
+    size: Size,
+    search: Search,
     /// No encoder comes after this one.
     ending: bool,
     /// Something may have to be taken down.
@@ -165,12 +164,21 @@ impl Video {
     pub(crate) fn new(
         kernel: Box<dyn Kernel>,
         settings: Settings,
+        sizes: Vec<sizes::Size>,
         counters: Counters,
     ) -> Result<Self, Fail> {
+        let start = settings.start.unwrap_or(sizes[0].into());
+        if !sizes.contains(&start.size) {
+            let text = format!("{} does not work with this capture driver", start.size);
+            return Err(Fail::Io("size", io::Error::other(text)));
+        }
+        gluur_core::log!("video: set up for {}", start.size);
         let mut v = Video {
             k: Calls(kernel),
             settings,
             counters,
+            size: start.size.into(),
+            search: Search::new(sizes, start, Pace::BOARD),
             ending: false,
             up: false,
             capturing: false,
@@ -194,6 +202,12 @@ impl Video {
             k: Calls(kernel),
             settings,
             counters: Counters::default(),
+            size: sizes::COMMON[0].into(),
+            search: Search::new(
+                sizes::COMMON[..1].into(),
+                sizes::COMMON[0].into(),
+                Pace::BOARD,
+            ),
             ending: false,
             up: false,
             capturing: false,
@@ -305,8 +319,9 @@ impl Video {
 
     fn bring_up(&mut self) -> Done {
         self.counters.begin();
+        let size = self.size;
         let k = &mut self.k;
-        let common = pool(input_block_bytes(SIZE), BLOCKS, "gluur_input");
+        let common = pool(input_block_bytes(size), BLOCKS, "gluur_input");
         k.pools(POOL_CONFIG, &mut common_pools(&common))?;
         // The driver ignores new settings, without an error, while old pools exist.
         let mut now = [0; POOL_CONFIGS];
@@ -329,14 +344,14 @@ impl Video {
             k.one(SYS_SET, &mut command(SYS_SET_READY, 1))?;
         }
 
-        let create = k.one(GROUP_CREATE, &mut scaler(SIZE));
+        let create = k.one(GROUP_CREATE, &mut scaler(size));
         if create.as_ref().is_err_and(|f| f.number() == Some(EXISTS)) {
             let _ = k.scaler(GROUP_STOP, 0);
             k.scaler(GROUP_DESTROY, 0)?;
             k.close_capture();
             std::thread::sleep(SETTLE);
             k.open_capture()?;
-            k.one(GROUP_CREATE, &mut scaler(SIZE))?;
+            k.one(GROUP_CREATE, &mut scaler(size))?;
         } else {
             create?;
         }
@@ -344,7 +359,7 @@ impl Video {
         k.scaler(GROUP_START, 0)?;
         k.bind(true, INPUT_TO_SCALER)?;
 
-        k.input(VI_DEVICE, Some(&mut input_device(SIZE)))?;
+        k.input(VI_DEVICE, Some(&mut input_device(size)))?;
         k.input(VI_ENABLE_DEVICE, None)?;
         for r in MIPI {
             if r.size == 4 {
@@ -357,26 +372,26 @@ impl Video {
         if let Err(f) = k.0.set_pins() {
             gluur_core::log!("video: {f}");
         }
-        k.input(VI_CREATE_PIPE, Some(&mut input_pipe(SIZE)))?;
+        k.input(VI_CREATE_PIPE, Some(&mut input_pipe(size)))?;
         k.input(VI_START_PIPE, None)?;
         k.two(
             VI_SET,
             &mut input_control(VI_SOURCE),
             VI_CONTROL_DATA,
-            &mut input_source(),
+            &mut input_source(size),
         )?;
-        k.input(VI_CHANNEL, Some(&mut input_channel(SIZE)))?;
+        k.input(VI_CHANNEL, Some(&mut input_channel(size)))?;
         // This also makes the driver use the source settings from above.
         k.one(VI_GET, &mut input_control(VI_BUFFER_SIZE))?;
         self.capturing = true;
         k.input(VI_ENABLE_CHANNEL, None)?;
 
-        let mut p = pool(block_bytes(SIZE), BLOCKS, "gluur_h264");
+        let mut p = pool(block_bytes(size), BLOCKS, "gluur_h264");
         k.pools(POOL_CREATE, &mut p)?;
         let (number, address) = pool_result(&p);
         self.pool = Some(number);
         // The encoder also reads the lines past the end of the picture. Without this they would hold old memory.
-        let (picture, block) = (picture_bytes(SIZE), block_bytes(SIZE));
+        let (picture, block) = (picture_bytes(size), block_bytes(size));
         for i in 0..BLOCKS {
             let at = address + u64::from(i * block + picture);
             k.0.fill(at, (block - picture) as usize, 0x80)?;
@@ -394,8 +409,9 @@ impl Video {
         let pool = self
             .pool
             .ok_or(Fail::Io("encoder", io::ErrorKind::NotConnected.into()))?;
+        let size = self.size;
         let k = &mut self.k;
-        k.one(OUT_SET, &mut scaler_output(SIZE, from, to))?;
+        k.one(OUT_SET, &mut scaler_output(size, from, to))?;
         k.scaler_pool(OUT_ATTACH, pool)?;
         self.encoder = Some(Encoder {
             from,
@@ -408,7 +424,7 @@ impl Video {
         }
         k.one(
             ENC_CREATE,
-            &mut encoder_settings(SIZE, encoder_buffer(SIZE), group, to, kbps),
+            &mut encoder_settings(size, encoder_buffer(size), group, to, kbps),
         )?;
         let mut vui = [0; 28];
         k.one(ENC_GET_VUI, &mut vui)?;
@@ -592,17 +608,31 @@ impl VideoSource for Video {
         match self.counters.fps() {
             // The first measurement takes some seconds.
             0 if !self.counters.measured() => Signal::Unknown,
-            0 => Signal::None,
+            0 => match self.search.unusable() {
+                Some(size) => Signal::Unusable(size),
+                // We are looking for its size.
+                None if self.counters.starts() => Signal::Unknown,
+                None => Signal::None,
+            },
             fps => Signal::Active {
-                width: SIZE.width as u16,
-                height: SIZE.height as u16,
+                width: self.size.width as u16,
+                height: self.size.height as u16,
                 fps: fps.min(self.settings.fps) as u16,
             },
         }
     }
 
-    fn only_size(&self) -> Option<(u16, u16)> {
-        Some((SIZE.width as u16, SIZE.height as u16))
+    fn start_again(&mut self) -> Option<Next> {
+        if !self.counters.measured() {
+            return None;
+        }
+        let seen = Seen {
+            starts: self.counters.starts(),
+            pictures: self.counters.fps() > 0,
+            // No spec says yet how to read it from the bridge for this. When one does, it goes here and is tried first.
+            told: None,
+        };
+        self.search.look(seen, true, Instant::now())
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {

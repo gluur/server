@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
+use gluur_core::sizes::Size;
 use gluur_core::video::{Picture, Rate, Signal};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -18,6 +19,14 @@ use crate::software::Software;
 
 /// The largest picture that we take from an input.
 const MOST: (u32, u32) = (1920, 1080);
+
+/// Not larger than that, also on its side. The page tells the browser H.264 with level 4.2, which is up to 8704 blocks.
+fn fits((width, height): (u32, u32)) -> bool {
+    let side = 16..=1920;
+    side.contains(&width)
+        && side.contains(&height)
+        && width.div_ceil(16) * height.div_ceil(16) <= 8704
+}
 /// A capture stick should make at least so many pictures per second, even if they are smaller then.
 const FLUENT: u32 = 20;
 /// Drivers have no message for every change of the signal.
@@ -546,8 +555,12 @@ fn give(device: &Device, encoder: &dyn Encoder, index: u32) -> io::Result<()> {
 impl VideoSource for Video {
     fn signal(&mut self) -> Signal {
         self.look();
+        let halves = self.timings.is_some_and(|t| t.is_interlaced());
         self.source.map_or(Signal::None, |(size, fps)| {
             let short = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+            if halves || !fits(size) {
+                return Signal::Unusable(Some(Size::new(short(size.0), short(size.1))));
+            }
             Signal::Active {
                 width: short(size.0),
                 height: short(size.1),
@@ -557,8 +570,8 @@ impl VideoSource for Video {
     }
 
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
-        self.look();
-        if self.source.is_none() {
+        // An input can say that there is no picture, or one that we cannot use. The page says which.
+        if !matches!(self.signal(), Signal::Active { .. }) {
             std::thread::sleep(timeout);
             return Ok(None);
         }
@@ -597,6 +610,23 @@ impl VideoSource for Video {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_usual_sizes_fit_and_larger_ones_do_not() {
+        for s in gluur_core::sizes::COMMON {
+            assert!(fits((s.width.into(), s.height.into())), "{s}");
+        }
+        assert!(fits((1366, 768)) && fits((1080, 1920)));
+        for large in [
+            (1920, 1200),
+            (2560, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (0, 0),
+        ] {
+            assert!(!fits(large), "{large:?}");
+        }
+    }
 
     #[test]
     fn leaves_out_pictures_evenly() {

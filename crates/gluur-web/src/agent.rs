@@ -25,6 +25,8 @@ use crate::still::{self, Area};
 const IDLE: Duration = Duration::from_secs(120);
 /// The first picture can take a while, because the video starts only when somebody watches.
 const PICTURE: Duration = Duration::from_secs(8);
+/// So much longer while the board looks for the size of the screen.
+const SEARCH: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(2);
 /// The time for one key report, as in the input role.
 const PACE: Duration = Duration::from_millis(5);
@@ -309,6 +311,7 @@ impl Agent {
             Signal::None => {
                 Err("There is no picture: the computer is off, sleeps or is not connected.".into())
             }
+            Signal::Unusable(size) => Err(unusable(size)),
             _ => Err("The size of the screen is not known yet. Take a screenshot first.".into()),
         }
     }
@@ -543,10 +546,18 @@ impl Agent {
                 }
             }
         };
-        if let Ok(Some(video)) = timeout(PICTURE, complete).await {
+        tokio::pin!(complete);
+        let mut video = timeout(PICTURE, &mut complete).await;
+        if video.is_err() && self.app.screen.borrow().signal == Signal::Unknown {
+            video = timeout(SEARCH, complete).await;
+        }
+        if let Ok(Some(video)) = video {
             return Ok(video);
         }
         let screen = *self.app.screen.borrow();
+        if let (Signal::Unusable(size), false) = (screen.signal, screen.stuck) {
+            return Err(unusable(size));
+        }
         Err(if screen.stuck {
             "The video hardware of the device does not answer. The device must be restarted. Keyboard, mouse and power still work."
         } else if screen.signal == Signal::None {
@@ -556,6 +567,16 @@ impl Agent {
         }
         .into())
     }
+}
+
+/// Why there is no picture, and what helps.
+pub fn unusable(size: Option<gluur_core::sizes::Size>) -> String {
+    let what = size.map_or("a screen size or picture rate".into(), |s| {
+        format!("the screen size {s}")
+    });
+    format!(
+        "There is no picture: the computer uses {what} that this device cannot show. Set the computer to 1920x1080 with 60 pictures per second. Keyboard, mouse and power still work."
+    )
 }
 
 /// From pixels in a picture of the whole screen to pixels of the screen. `None` if it is not inside.

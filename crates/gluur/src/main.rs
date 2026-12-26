@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use gluur_core::sizes::Next;
 use gluur_core::steps;
 use gluur_core::video::{Quality, Rate};
 use gluur_update::link::{self, Info};
@@ -88,6 +89,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --video-input <device>  raspberry-pi: where the picture comes from, like /dev/video0. Normally the first HDMI input, or else the first
                     capture stick. `pattern`: pictures for a test, without any input
   --software-encoder  `on`: raspberry-pi: encode with the processor, also if a chip could do it
+  --size <size>     the first size of the computer's screen to try, like 1280x720. Without it the board begins with the most likely one
   --engine          `off`: protect video packets in software, also if the board has a crypto engine
   --filter          `off`: no filter for system calls, for a kernel without them
   --steps <file>    write each step of a test to this file before it is done
@@ -117,6 +119,8 @@ pub struct Options {
     pub listen: SocketAddr,
     /// For the start, until somebody chooses.
     pub rate: Rate,
+    /// For a board that sets up its capture for one size.
+    pub size: Option<Next>,
     /// Somebody can choose in the page: no other option says what the rate must be.
     pub choice: bool,
     pub video: bool,
@@ -194,6 +198,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut video_input, mut software_encoder) = (None, false);
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
+    let mut size = None;
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -279,6 +284,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                 network_trial = Duration::from_secs(number(name, value, 1, 3600)?.into());
             }
             "--info" => info = Info::read(value).ok_or("bad --info")?,
+            "--size" => size = Some(value.parse().map_err(|e| format!("{name}: {e}"))?),
             "--steps" => steps = Some(PathBuf::from(value)),
             "--only" => only = Some(value.clone()),
             "--trial" => {
@@ -320,6 +326,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         state: state.ok_or("--state is missing")?,
         listen,
         rate,
+        size,
         choice: video && fps.is_none() && kbps.is_none() && every.is_none(),
         engine,
         video,

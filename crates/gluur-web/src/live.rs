@@ -166,8 +166,8 @@ enum ToPage {
         width: u16,
         height: u16,
         fps: u16,
-        /// The only size that the board can show.
-        only: Option<(u16, u16)>,
+        /// The computer uses a size that the board cannot show. 0 and 0: nobody knows which one.
+        wrong: Option<(u16, u16)>,
         /// There is a signal, but no picture comes.
         missing: bool,
         /// The video hardware does not answer.
@@ -197,7 +197,7 @@ fn text(m: &ToPage) -> Message {
 
 fn screen(s: Screen) -> Message {
     let (width, height, fps) = match s.signal {
-        Signal::Unknown | Signal::None => (0, 0, 0),
+        Signal::Unknown | Signal::None | Signal::Unusable(_) => (0, 0, 0),
         Signal::Active { width, height, fps } => (width, height, fps),
     };
     text(&ToPage::Signal {
@@ -205,7 +205,10 @@ fn screen(s: Screen) -> Message {
         width,
         height,
         fps,
-        only: s.only,
+        wrong: match s.signal {
+            Signal::Unusable(size) => Some(size.map_or((0, 0), |s| (s.width, s.height))),
+            _ => None,
+        },
         missing: s.missing,
         stuck: s.stuck,
     })

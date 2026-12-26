@@ -48,6 +48,7 @@ pub fn hold(what: &str, options: &Options) -> io::Result<()> {
         return Ok(());
     };
     let settings = board_sg2002::Settings {
+        start: options.size,
         trial: Trial {
             shared: true,
             hasty: what == "hasty",

@@ -8,6 +8,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 
 use crate::screen::Place;
+use crate::sizes::{Next, Size};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
@@ -119,7 +120,12 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         &mut [IoSliceMut::new(&mut data)],
         &mut extra,
         RecvFlags::CMSG_CLOEXEC,
-    )?;
+    );
+    // The starting process is gone, and there was something from us that it had not read.
+    if matches!(got, Err(rustix::io::Errno::CONNRESET)) {
+        return Ok(None);
+    }
+    let got = got?;
     if got.bytes == 0 {
         return Ok(None);
     }
@@ -176,23 +182,56 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
     Ok(())
 }
 
-/// The video role says whether its driver does not answer.
-pub fn send_stuck(to: impl AsFd, stuck: bool) -> io::Result<()> {
-    rustix::net::send(to, &[u8::from(stuck)], SendFlags::NOSIGNAL)?;
+/// From the video role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromVideoRole {
+    /// Whether its driver does not answer.
+    Stuck(bool),
+    /// End me and start me again like this.
+    Again(Next),
+}
+
+pub fn send_from_video(to: impl AsFd, message: FromVideoRole) -> io::Result<()> {
+    let mut data = Vec::new();
+    match message {
+        FromVideoRole::Stuck(is) => data.push(u8::from(is)),
+        FromVideoRole::Again(Next { size, tried }) => {
+            data.push(2);
+            data.extend(size.width.to_le_bytes());
+            data.extend(size.height.to_le_bytes());
+            data.extend(tried.to_le_bytes());
+        }
+    }
+    rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
 }
 
 /// `None` means that the video role ended.
-pub fn receive_stuck(from: impl AsFd) -> io::Result<Option<bool>> {
-    let mut data = [0; 1];
+pub fn receive_from_video(from: impl AsFd) -> io::Result<Option<FromVideoRole>> {
+    let mut data = [0; MAX];
     let (_, n) = rustix::net::recv(from, &mut data, RecvFlags::TRUNC)?;
-    match (n, data[0]) {
-        (0, _) => Ok(None),
-        (1, stuck @ 0..=1) => Ok(Some(stuck == 1)),
-        _ => Err(io::Error::new(
+    if n == 0 {
+        return Ok(None);
+    }
+    let bad = || {
+        io::Error::new(
             io::ErrorKind::InvalidData,
             "bad message from the video role",
-        )),
+        )
+    };
+    match *data.get(..n).ok_or_else(bad)? {
+        [stuck @ 0..=1] => Ok(Some(FromVideoRole::Stuck(stuck == 1))),
+        [2, a, b, c, d, t0, t1, t2, t3] => {
+            let (width, height) = (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
+            // The new role reads it as an option.
+            let size: Size = Size { width, height }
+                .to_string()
+                .parse()
+                .map_err(|_| bad())?;
+            let tried = u32::from_le_bytes([t0, t1, t2, t3]);
+            Ok(Some(FromVideoRole::Again(Next { size, tried })))
+        }
+        _ => Err(bad()),
     }
 }
 
@@ -293,6 +332,43 @@ mod tests {
             rustix::net::send(&web, bad, SendFlags::empty()).unwrap();
             assert!(receive_from_web(&starter).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_role_ends_in_order_when_nobody_read_its_message() {
+        let (starter, role) = pair().unwrap();
+        send_from_video(&role, FromVideoRole::Stuck(true)).unwrap();
+        drop(starter);
+        assert!(receive_in_role(&role).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_video_role_can_ask_for_a_new_start() {
+        let (starter, role) = pair().unwrap();
+        let next = Next {
+            size: Size::new(1280, 720),
+            tried: 0x8000_0003,
+        };
+        for m in [
+            FromVideoRole::Stuck(true),
+            FromVideoRole::Stuck(false),
+            FromVideoRole::Again(next),
+        ] {
+            send_from_video(&role, m).unwrap();
+            assert_eq!(receive_from_video(&starter).unwrap(), Some(m));
+        }
+        let wild = Next {
+            size: Size::new(1281, 9000),
+            tried: 0,
+        };
+        send_from_video(&role, FromVideoRole::Again(wild)).unwrap();
+        assert!(receive_from_video(&starter).is_err());
+        for bad in [&[3][..], &[2, 0, 5], &[1; 200]] {
+            rustix::net::send(&role, bad, SendFlags::empty()).unwrap();
+            assert!(receive_from_video(&starter).is_err(), "{bad:?}");
+        }
+        drop(role);
+        assert_eq!(receive_from_video(&starter).unwrap(), None);
     }
 
     #[test]

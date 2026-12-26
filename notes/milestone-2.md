@@ -14,7 +14,7 @@ hangs in the kernel. It refuses to start while another process has a video devic
 
 What it changes outside the folder: the state of the video drivers, which it takes down again, and the ten pin registers of the video
 receiver (value 3). It removes an encoder and memory pools that a killed process left behind. It does not touch GPIO, I2C, the
-watchdog, USB or flash. The HDMI bridge must already be running, and the source must send 1920x1080: the size is assumed, not read.
+watchdog, USB or flash. The HDMI bridge must already be running, and the source must send 1920x1080, or the size that `--size` says.
 
 Tested without hardware: every argument is compared with the bytes that nanokvm-go makes; a simulated kernel checks the order of the
 calls, leftovers of a killed process, and that a failure at any step leaves nothing behind.
@@ -221,9 +221,8 @@ one lost packet spoils a picture:
 Through the whole server with 600 kB/s and room for 20 kB, 20 s: 1 gap in the video and 41 packets lost, against 4 gaps and 413 packets
 without spreading (one run each). The fast viewer next to it lost nothing.
 
-When there is a signal but no picture for 3 s while somebody watches, the page says so, and names the only size that the board can show
-(1920x1080 for now, a constant in `board-sg2002/src/video.rs`). The same hint is in the message for a missing signal, because the
-picture rate that we read from the video input is 0 in both cases (seen with 1280x960 on the Cube, video-interface.md, 5.8).
+When there is a signal but no picture for 3 s while somebody watches, the page says so. For other screen sizes than 1920x1080, see
+`notes/sizes.md`.
 
 ## What each role needs
 

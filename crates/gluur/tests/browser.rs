@@ -1086,6 +1086,69 @@ async fn a_missing_picture_is_explained() {
     t.no_errors(&[]);
 }
 
+/// The computer changes its size: the picture follows with its own shape, and the mouse hits the same place.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn the_page_follows_the_size_of_the_screen() {
+    for (element, side, args) in [
+        ("video", ["videoWidth", "videoHeight"], &[][..]),
+        (
+            "canvas",
+            ["width", "height"],
+            &["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"][..],
+        ),
+    ] {
+        let server = Server::start();
+        let mut t = Tab::open(&server, args).await;
+        t.setup().await;
+        let mut sizes = gluur_core::sizes::COMMON.to_vec();
+        sizes.push(gluur_core::sizes::Size::new(1280, 720));
+        for s in sizes {
+            server.size(&format!("{s} {s}"));
+            let (w, h) = (s.width, s.height);
+            t.until(&format!(
+                "(() => {{ const e = document.querySelector('{element}'); return e.{} === {w} && e.{} === {h}; }})()",
+                side[0], side[1]
+            ))
+            .await;
+            t.sees(&format!("{w} \u{d7} {h}")).await;
+            // Not stretched: the element keeps the shape of the picture.
+            let fit = format!("getComputedStyle(document.querySelector('{element}')).objectFit");
+            assert_eq!(t.js(&fit).await, "contain");
+            // The place in the upper left of the picture, without the bars at the sides.
+            let at = t
+                .js(&format!(
+                    "(() => {{ const r = document.querySelector('#stage').getBoundingClientRect(), k = Math.min(r.width / {w}, r.height / {h});
+                    return [r.left + (r.width - {w} * k) / 2 + {w} * k / 4, r.top + (r.height - {h} * k) / 2 + {h} * k / 4]; }})()"
+                ))
+                .await;
+            t.mouse("mouseMoved", &at, 0).await;
+            eventually("the mouse arrives", || {
+                let record = server.record();
+                let last = record.lines().rfind(|l| l.starts_with("mouse"))?;
+                let v: Vec<i32> = last
+                    .split(' ')
+                    .skip(2)
+                    .take(2)
+                    .map(|n| n.parse().unwrap())
+                    .collect();
+                let near = |v: i32| (v - 8192).abs() < 60;
+                (near(v[0]) && near(v[1])).then_some(())
+            });
+            if [640, 1280, 1440].contains(&w) {
+                t.picture(&format!("size-{element}-{s}")).await;
+            }
+        }
+        server.size("1366x768 1366x768");
+        t.sees("The computer uses the screen size 1366 \u{d7} 768 that this device cannot show")
+            .await;
+        t.picture(&format!("size-wrong-{element}")).await;
+        server.size("1280x720 1280x720");
+        t.sees("1280 \u{d7} 720").await;
+        t.no_errors(&[]);
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn a_person_uploads_an_image_and_puts_it_into_the_drive() {

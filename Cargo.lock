@@ -870,6 +870,7 @@ version = "0.1.0-dev"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "gluur-core",
  "gluur-rtc",
  "http-body-util",
  "hyper",
@@ -877,6 +878,7 @@ dependencies = [
  "libc",
  "rustix",
  "rustls",
+ "rusty_h264-decoder",
  "serde_json",
  "socket2",
  "str0m",

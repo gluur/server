@@ -12,6 +12,7 @@ mod video;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use gluur_core::sizes::Next;
 use gluur_core::video::Rate;
 
 pub use display::{SimDisplay, SimKey};
@@ -47,13 +48,21 @@ pub fn screen_file(state: &Path) -> PathBuf {
     state.join("sim-screen")
 }
 
+/// A test can write the size that the simulated computer uses, like `1024x768`. Then the simulated board works like one that must set up
+/// its capture for a size and does not see which one it is. With a second size, the board has a receiver that says that one.
+pub fn size_file(state: &Path) -> PathBuf {
+    state.join("sim-size")
+}
+
 /// Opens the simulated video input.
-pub fn video(state: &Path, rate: Rate) -> io::Result<SimVideo> {
+pub fn video(state: &Path, rate: Rate, size: Option<Next>) -> io::Result<SimVideo> {
     SimVideo::new(
         &screen_socket(state),
         &screen_file(state),
         &computer_file(state),
+        &size_file(state),
         rate,
+        size,
     )
 }
 

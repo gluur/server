@@ -177,16 +177,17 @@ for (const panel of [keysPanel, powerPanel, drivePanel]) {
 
 /** @param {import("./live.js").State} state */
 function showState(state) {
-  const { width, height, fps, only } = live.signal;
-  const size = only ? ` Gluur can only show a screen of ${only[0]} \u00d7 ${only[1]}, so set the computer to that size.` : "";
+  const { width, height, fps, wrong } = live.signal;
+  const size = wrong?.[0] ? `the screen size ${wrong[0]} \u00d7 ${wrong[1]}` : "a screen size or picture rate";
   /** @type {Record<typeof state, string>} */
   const texts = {
     connecting: "Connecting\u2026",
     live: "",
     looking: "Looking for a signal\u2026",
     stuck: "The video hardware of the device does not answer. Restart the device. Keyboard, mouse and power still work.",
-    "no-signal": `No signal. The computer is off or not connected.${size}`,
-    "no-picture": `The computer sends a signal, but no picture arrives.${size}`,
+    "no-signal": `No signal. The computer is off or not connected.`,
+    "no-picture": `The computer sends a signal, but no picture arrives.`,
+    "wrong-size": `The computer uses ${size} that this device cannot show. Set it to 1920 \u00d7 1080 with 60 pictures per second.`,
     lost: "Connection lost. Trying again\u2026",
     full: "Too many pages are open. Close one and try again.",
     login: "",
