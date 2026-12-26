@@ -42,7 +42,7 @@ setup() { rm -f gluur-peep.password; ./gluur-peep 127.0.0.1:8443 api GET /api/sc
 echo "== no display"
 server --board nanokvm-pcie
 says 'screen: no display: /dev/i2c-5: No such file' server.txt; says 'screen: no button for the display: there is no input device' server.txt
-works | grep -q '"works":false' && echo "ok    the page knows it" || echo "FAIL  the page does not know it"
+works | grep '"works":false' >/dev/null && echo "ok    the page knows it" || echo "FAIL  the page does not know it"
 stop
 ./gluur test-screen 1 --board nanokvm-pcie --state /disk/test >test.txt 2>&1; is "the test says so" "$?" 1; cat test.txt
 
@@ -104,7 +104,7 @@ kill $GLASS; sleep 0.5; rm -f $G/shown $G/addresses; ./gluur-peep glass i2c-1 0x
 printf 'Raspberry Pi 4 Model B Rev 1.4\0' >model
 server --board pikvm-v3 --model-file /t/model; until_is on; setup; cat $G/shown
 is "USB is connected" "$(cat $(dirname $P | sed 's/17$/5/')/value)" 1
-works | grep -q '"button":false' && echo "ok    the page knows that there is no button" || echo "FAIL  the page thinks that there is a button"
+works | grep '"button":false' >/dev/null && echo "ok    the page knows that there is no button" || echo "FAIL  the page thinks that there is a button"
 is "no other part of the bus was used" "$(sort -u $G/addresses)" 0x3c
 stop; until_is off "at the end"
 echo "== what the roles may do"
