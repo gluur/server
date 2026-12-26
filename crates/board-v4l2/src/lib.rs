@@ -5,6 +5,7 @@ mod edid;
 mod encoder;
 #[cfg(test)]
 mod layout_tests;
+mod media;
 mod node;
 mod pattern;
 mod picture;

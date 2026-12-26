@@ -12,6 +12,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::edid::edid;
 use crate::encoder::{Chip, Encoder, Raw, Shared};
+use crate::media::Chain;
 use crate::node::{Code, Device, Fill, Format, Map, Node, Timings, Way};
 use crate::pattern::Pattern;
 use crate::picture::{Jpeg, Yuv};
@@ -60,9 +61,32 @@ struct Stream {
     last: Instant,
 }
 
+/// The formats that come out of the parts of an input, for each of ours. In one step per dot, or in two.
+const BUS: [(Code, [u32; 2]); 2] = [
+    (Code::UYVY, [0x200f, 0x2006]),
+    (Code::YUYV, [0x2011, 0x2008]),
+];
+
+struct Input {
+    device: Device,
+    kind: Kind,
+    /// The parts before it, if they are devices of their own.
+    chain: Option<Chain>,
+}
+
+impl Input {
+    /// The device that knows the signal.
+    fn receiver(&self) -> &Device {
+        self.chain.as_ref().map_or(&self.device, |c| &c.receiver)
+    }
+}
+
 struct Video {
     device: Device,
     kind: Kind,
+    chain: Option<Chain>,
+    /// The receiver says when the signal changes.
+    tells: bool,
     encoder: Box<dyn Encoder>,
     rate: Rate,
     /// The size and the pictures per second that come in.
@@ -80,10 +104,10 @@ struct Video {
     complaint: String,
 }
 
-fn nodes() -> Vec<PathBuf> {
-    let number = |p: &PathBuf| -> Option<u32> {
-        p.file_name()?.to_str()?.strip_prefix("video")?.parse().ok()
-    };
+/// The device nodes with this name and a number.
+pub(crate) fn nodes(name: &str) -> Vec<PathBuf> {
+    let number =
+        |p: &PathBuf| -> Option<u32> { p.file_name()?.to_str()?.strip_prefix(name)?.parse().ok() };
     let entries = std::fs::read_dir("/dev").into_iter().flatten().flatten();
     let mut all: Vec<PathBuf> = entries
         .map(|e| e.path())
@@ -94,7 +118,7 @@ fn nodes() -> Vec<PathBuf> {
 }
 
 pub(crate) fn find_encoder() -> Option<Box<dyn Encoder>> {
-    for path in nodes() {
+    for path in nodes("video") {
         if let Ok(Some((device, named))) = Device::open(&path)
             && named.encodes
             && Chip::is_one(&device)
@@ -163,7 +187,7 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
     let takes = encoder.takes();
     let some = settings.device.is_some();
     let mut found = None;
-    for path in settings.device.map_or_else(nodes, |d| vec![d]) {
+    for path in (settings.device).map_or_else(|| nodes("video"), |d| vec![d]) {
         let device = match open_input(&path, some, &takes) {
             Ok(Some(d)) => d,
             Ok(None) => continue,
@@ -172,7 +196,7 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
                 continue;
             }
         };
-        let hdmi = matches!(device.1, Kind::Hdmi(_));
+        let hdmi = matches!(device.kind, Kind::Hdmi(_));
         // An HDMI input is better than a stick, which can be a camera too.
         if hdmi || found.is_none() {
             found = Some((path, device));
@@ -181,9 +205,9 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
             break;
         }
     }
-    let (path, (device, kind)) =
+    let (path, input) =
         found.ok_or_else(|| io::Error::other("no HDMI input and no capture stick"))?;
-    match &kind {
+    match &input.kind {
         Kind::Hdmi(_) => gluur_core::log!("video: HDMI input at {}", path.display()),
         Kind::Stick(f, fps) => gluur_core::log!(
             "video: capture stick at {}, {}x{} {:?}, {fps} pictures per second",
@@ -193,20 +217,31 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
             f.code
         ),
     }
-    if let Kind::Hdmi(input) = kind {
-        device.set_input(input)?;
+    let mut tells = false;
+    if let Kind::Hdmi(number) = input.kind {
+        if input.chain.is_none() {
+            input.device.set_input(number)?;
+        }
+        let receiver = input.receiver();
         let ours = edid();
         // The computer sees the screen disappear for a moment, so only if it is needed.
-        if device.edid(input).ok().as_ref() != Some(&ours)
-            && let Err(e) = device.set_edid(input, &ours)
+        if receiver.edid(number).ok().as_ref() != Some(&ours)
+            && let Err(e) = receiver.set_edid(number, &ours)
         {
             gluur_core::log!("video: the computer cannot learn which sizes work: {e}");
         }
-        let _ = device.subscribe(input);
+        tells = receiver.subscribe(number).is_ok();
     }
+    let Input {
+        device,
+        kind,
+        chain,
+    } = input;
     Ok(Box::new(Video {
         device,
         kind,
+        chain,
+        tells,
         encoder,
         rate: settings.rate,
         source: None,
@@ -221,15 +256,51 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
     }))
 }
 
-fn open_input(path: &Path, any: bool, takes: &[Code]) -> io::Result<Option<(Device, Kind)>> {
+fn open_input(path: &Path, any: bool, takes: &[Code]) -> io::Result<Option<Input>> {
     let Some((device, named)) = Device::open(path)? else {
         return Ok(None);
     };
     if !named.captures || named.encodes {
         return Ok(None);
     }
+    if named.in_parts
+        && let Some(chain) = Chain::find(path)?
+    {
+        return Ok(Some(Input {
+            device,
+            kind: Kind::Hdmi(0),
+            chain: Some(chain),
+        }));
+    }
     let kind = kind(&device, &named.driver, any, takes)?;
-    Ok(kind.map(|k| (device, k)))
+    Ok(kind.map(|kind| Input {
+        device,
+        kind,
+        chain: None,
+    }))
+}
+
+/// Finds a format that goes through all parts of an input, and sets it there.
+fn through(chain: &Chain, t: &Timings, works: impl Fn(Code) -> bool) -> io::Result<Format> {
+    let mut problem = io::Error::other("the input and the encoder have no format in common");
+    for (code, buses) in BUS.into_iter().filter(|b| works(b.0)) {
+        for bus in buses {
+            match chain.set_format(bus, t) {
+                Err(e) => problem = e,
+                Ok(is) => {
+                    let (width, height) = is.size();
+                    return Ok(Format {
+                        code,
+                        width,
+                        height,
+                        colours: is.colours(),
+                        ..Format::default()
+                    });
+                }
+            }
+        }
+    }
+    Err(problem)
 }
 
 /// Whether a picture is due, and when the next one is. Half a period early is on time, because pictures do not come evenly.
@@ -249,14 +320,19 @@ impl Video {
         if come == 0 { wanted } else { wanted.min(come) }
     }
 
+    /// The device that knows the signal.
+    fn receiver(&self) -> &Device {
+        self.chain.as_ref().map_or(&self.device, |c| &c.receiver)
+    }
+
     fn look(&mut self) {
-        let changed = self.device.changed();
+        let changed = self.receiver().changed();
         if !changed && self.looked.is_some_and(|t| t.elapsed() < LOOK) {
             return;
         }
         self.looked = Some(Instant::now());
         let found = match &self.kind {
-            Kind::Hdmi(_) => match self.device.timings() {
+            Kind::Hdmi(_) => match self.receiver().timings() {
                 Ok(t) if t.size().0 > 0 && t.size().1 > 0 => Some(t),
                 // The driver does not want to say it now.
                 Err(e) if e.kind() == io::ErrorKind::ResourceBusy => self.timings,
@@ -296,9 +372,12 @@ impl Video {
         if t.is_interlaced() {
             return Err(io::Error::other("the computer sends half pictures"));
         }
-        self.device.set_timings(t)?;
+        self.receiver().set_timings(t)?;
         let takes = self.encoder.takes();
         let has = self.device.formats(Way::In);
+        if let Some(chain) = &self.chain {
+            return through(chain, t, |c| has.contains(&c) && takes.contains(&c));
+        }
         let code = [Code::UYVY, Code::YUYV, Code::NV12, Code::YU12]
             .into_iter()
             .find(|c| has.contains(c) && takes.contains(c));
@@ -509,6 +588,9 @@ impl Video {
             if let Some(fd) = self.encoder.fd() {
                 fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
             }
+            if let Some(c) = self.chain.as_ref().filter(|_| self.tells) {
+                fds.push(PollFd::from_borrowed_fd(c.receiver.fd(), PollFlags::PRI));
+            }
             let time = Timespec {
                 tv_sec: left.as_secs() as i64,
                 tv_nsec: left.subsec_nanos().into(),
@@ -517,8 +599,7 @@ impl Video {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }
-            let flags = fds[0].revents();
-            if flags.contains(PollFlags::PRI) {
+            if fds.iter().any(|f| f.revents().contains(PollFlags::PRI)) {
                 // The signal changed. The caller asks for it before the next picture.
                 break;
             }

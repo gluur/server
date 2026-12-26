@@ -1,6 +1,7 @@
 //! A video device node of Linux. The only part of this crate with `unsafe` code.
 //!
-//! The numbers and the places of the fields are those of `linux/videodev2.h` and `linux/v4l2-controls.h`. They are the same on all systems
+//! The numbers and the places of the fields are those of `linux/videodev2.h`, `linux/v4l2-controls.h`, `linux/v4l2-subdev.h` and
+//! `linux/media.h`. They are the same on all systems
 //! with 64 bits. With 32 bits, addresses are shorter, so some structures are too: see [`layout`]. The tests compare them with structures
 //! that the compiler lays out.
 #![allow(unsafe_code)]
@@ -13,6 +14,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+
+use crate::media::Pad;
 
 #[cfg(not(any(target_pointer_width = "64", target_arch = "arm")))]
 compile_error!(
@@ -77,9 +80,14 @@ const NEXT_EVENT: u32 = 0x8088_5659;
 const SUBSCRIBE: u32 = 0x4020_565a;
 const SET_SELECTION: u32 = 0xc040_565f;
 const QUERY_TIMINGS: u32 = 0x8084_5663;
+const TIMINGS_LIMITS: u32 = 0xc090_5664;
+const GET_BUS_FORMAT: u32 = 0xc058_5604;
+const SET_BUS_FORMAT: u32 = 0xc058_5605;
+const GET_GRAPH: u32 = 0xc048_7c04;
+const SET_LINK: u32 = 0xc034_7c03;
 
 /// Everything that is used after the role gave up its rights.
-pub const REQUESTS: [u32; 15] = [
+pub const REQUESTS: [u32; 17] = [
     LIST_FORMATS,
     SET_FORMAT,
     REQUEST_BUFFERS,
@@ -95,6 +103,8 @@ pub const REQUESTS: [u32; 15] = [
     NEXT_EVENT,
     SET_SELECTION,
     QUERY_TIMINGS,
+    GET_BUS_FORMAT,
+    SET_BUS_FORMAT,
 ];
 
 const MMAP: u32 = 1;
@@ -121,6 +131,42 @@ impl Code {
     pub const YU12: Code = Code(*b"YU12");
     pub const MJPG: Code = Code(*b"MJPG");
     pub const H264: Code = Code(*b"H264");
+}
+
+/// `v4l2_mbus_framefmt`: how pictures go from one part of an input to the next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BusFormat([u8; 48]);
+
+impl BusFormat {
+    pub fn new(code: u32, size: (u32, u32)) -> Self {
+        let mut b = [0; 48];
+        put(&mut b, 0, size.0);
+        put(&mut b, 4, size.1);
+        put(&mut b, 8, code);
+        put(&mut b, 12, PROGRESSIVE);
+        BusFormat(b)
+    }
+
+    pub fn code(&self) -> u32 {
+        get(&self.0, 8)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (get(&self.0, 0), get(&self.0, 4))
+    }
+
+    /// As in [`Format`].
+    pub fn colours(&self) -> [u32; 4] {
+        let short = |at: usize| u16::from_le_bytes([self.0[at], self.0[at + 1]]).into();
+        [get(&self.0, 16), short(20), short(22), short(24)]
+    }
+}
+
+impl std::fmt::Debug for BusFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (width, height) = self.size();
+        write!(f, "{width}x{height} {:#x}", self.code())
+    }
 }
 
 /// The two directions of a device. An encoder takes pictures in at `Out` and gives the stream at `In`; a camera has only `In`.
@@ -204,9 +250,11 @@ pub struct Named {
     pub name: String,
     pub captures: bool,
     pub encodes: bool,
+    /// Other devices bring the pictures here, and somebody has to set them up.
+    pub in_parts: bool,
 }
 
-fn get(b: &[u8], at: usize) -> u32 {
+pub(crate) fn get(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
@@ -338,8 +386,91 @@ impl Device {
             name: text(&b[16..48]),
             captures: streams && (has(1) || has(0x1000)),
             encodes: streams && (has(0x8000) || has(0x4000)),
+            in_parts: has(0x2000_0000),
         };
         Ok(Some((d, named)))
+    }
+
+    /// A part of an input, or the media device that knows how the parts are connected. These have requests of their own.
+    pub fn open_part(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)?;
+        Ok(Device {
+            file,
+            planes: false,
+        })
+    }
+
+    /// Whether this part of an input gets a digital signal with timings.
+    pub fn has_timings(&self) -> bool {
+        self.ask(TIMINGS_LIMITS, &mut [0; 144]).is_ok()
+    }
+
+    /// The format that is in use at a pad.
+    pub fn bus_format(&self, pad: u32) -> io::Result<BusFormat> {
+        self.ask_bus_format(GET_BUS_FORMAT, pad, &BusFormat([0; 48]))
+    }
+
+    /// Returns what the driver made of it.
+    pub fn set_bus_format(&self, pad: u32, format: &BusFormat) -> io::Result<BusFormat> {
+        self.ask_bus_format(SET_BUS_FORMAT, pad, format)
+    }
+
+    fn ask_bus_format(&self, request: u32, pad: u32, f: &BusFormat) -> io::Result<BusFormat> {
+        let mut b = [0; 88];
+        // Not only as a trial.
+        put(&mut b, 0, 1);
+        put(&mut b, 4, pad);
+        b[8..56].copy_from_slice(&f.0);
+        self.ask(request, &mut b)?;
+        let mut is = BusFormat([0; 48]);
+        is.0.copy_from_slice(&b[8..56]);
+        Ok(is)
+    }
+
+    /// The interfaces, pads and links of a media device, as lists of `media_v2_interface`, `media_v2_pad` and `media_v2_link`.
+    pub fn graph(&self) -> io::Result<[Vec<u8>; 3]> {
+        // Where the count and the address of each list are, and the length of an entry.
+        const LISTS: [(usize, usize); 3] = [(24, 112), (40, 32), (56, 40)];
+        // It can grow between the two requests.
+        for _ in 0..5 {
+            let mut b = [0; 72];
+            self.ask(GET_GRAPH, &mut b)?;
+            let version = b[..8].to_vec();
+            let mut lists = LISTS.map(|(at, length)| vec![0; get(&b, at) as usize * length]);
+            // No list of the entities.
+            put(&mut b, 8, 0);
+            for ((at, _), list) in LISTS.iter().zip(&mut lists) {
+                // The address has 64 bits here on all systems.
+                let address = list.as_mut_ptr() as usize as u64;
+                b[at + 8..at + 16].copy_from_slice(&address.to_le_bytes());
+            }
+            // SAFETY: each address is that of a list, exclusively borrowed until the call returns, with room for as many entries as the
+            // count says. The driver writes no more than that.
+            match unsafe { self.call(GET_GRAPH, &mut b) } {
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => continue,
+                r => r?,
+            }
+            if b[..8] == version {
+                return Ok(lists);
+            }
+        }
+        Err(bad("the parts of the input do not stay the same"))
+    }
+
+    /// Switches a link of a media device on.
+    pub fn enable(&self, from: Pad, to: Pad) -> io::Result<()> {
+        let mut b = [0; 52];
+        for (at, pad, flags) in [(0, from, 2), (20, to, 1)] {
+            put(&mut b, at, pad.part);
+            put(&mut b, at + 4, pad.index);
+            put(&mut b, at + 8, flags);
+        }
+        put(&mut b, 40, 1);
+        self.ask(SET_LINK, &mut b)
     }
 
     /// The argument is a structure without addresses.
