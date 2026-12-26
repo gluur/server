@@ -468,6 +468,7 @@ fn what_cannot_be_removed_is_not_imported_again() {
 }
 
 const ADMIN: &str = "[admin]\nname = \"Ben\"\npassword = \"hunter2 hunter2\"\n";
+const WRONG_NAME: &str = "wrong name";
 const NO_ADMIN: &str = "[device]\nhostname = \"kvm-1\"\n";
 const MISTAKE: &str = "[admin]\nname = \"Ben\"\npasword = \"hunter2 hunter2\"\n";
 
@@ -624,6 +625,8 @@ fn a_power_cut_does_not_open_the_setup() {
         (Some(MISTAKE), Some(ADMIN), false),
         (Some(MISTAKE), Some(NO_ADMIN), true),
         (Some(MISTAKE), None, true),
+        (None, Some(WRONG_NAME), false),
+        (Some(MISTAKE), Some(WRONG_NAME), false),
     ] {
         for left in 0.. {
             let f = Folders::new();
@@ -632,7 +635,9 @@ fn a_power_cut_does_not_open_the_setup() {
                 f.run();
             }
             f.only(&[]);
-            if let Some(c) = card {
+            if card == Some(WRONG_NAME) {
+                f.give("gluur.toml.txt", ADMIN);
+            } else if let Some(c) = card {
                 f.give("gluur.toml", c);
             }
             // The server does not run before an import that came to its end.
@@ -649,5 +654,100 @@ fn a_power_cut_does_not_open_the_setup() {
             }
             assert!(left < 200);
         }
+    }
+}
+
+#[test]
+fn a_wrong_name_is_a_mistake() {
+    let example = include_str!("../../../gluur.toml.example");
+    let filled = format!("{example}\n{ADMIN}");
+    let broken = format!("{example}\n{MISTAKE}");
+    for (name, data, counts) in [
+        ("gluur.toml.txt", ADMIN, true),
+        ("gluur.txt", ADMIN, true),
+        ("gluur.toml.toml", ADMIN, true),
+        ("Gluur.TOML.Txt", ADMIN, true),
+        ("GLUUR.TXT", NO_ADMIN, true),
+        ("gluur.toml.rtf", "{", true),
+        ("gluur", "", true),
+        ("gluur.toml.example.txt", &filled, true),
+        ("Gluur.toml.example.txt", &broken, true),
+        ("gluur.toml.example.txt", example, false),
+        ("gluur.toml.example", example, false),
+        ("gluur.toml.example", &filled, false),
+        ("._gluur.toml", "x", false),
+        ("._gluur.toml.txt", "x", false),
+        (".gluur.toml.swp", "x", false),
+        ("~$gluur.toml.docx", "x", false),
+        ("gluur.toml.bak", ADMIN, false),
+        ("notes.txt", ADMIN, false),
+        ("my gluur.txt", ADMIN, false),
+        ("result.txt", "x", false),
+    ] {
+        let f = Folders::new();
+        f.only(&[(name, data)]);
+        let (outcome, closed) = match counts {
+            true => (Outcome::Refused, Some(Closed::Name)),
+            false => (Outcome::Nothing, None),
+        };
+        for _ in 0..2 {
+            assert_eq!((f.run(), f.closed()), (outcome, closed), "{name}");
+        }
+        // The file of the owner is as it was.
+        assert_eq!(f.read(&format!("from/{name}")).unwrap(), data);
+        if counts {
+            let said = f.result();
+            for part in [
+                name,
+                "must be gluur.toml",
+                "Windows may hide",
+                "nobody can set up",
+            ] {
+                assert!(said.contains(part), "{said}");
+            }
+            assert!(!said.contains("hunter2"));
+            // The right name.
+            f.only(&[("gluur.toml", ADMIN)]);
+            assert_eq!((f.run(), f.closed()), (Outcome::Done, None));
+            // With a user it is only said.
+            f.only(&[(name, data)]);
+            assert_eq!((f.run(), f.closed()), (Outcome::Refused, None));
+            assert!(!f.result().contains("nobody can set up"));
+            // Gone.
+            f.only(&[]);
+            assert_eq!(f.run(), Outcome::Nothing);
+        }
+    }
+    let f = Folders::new();
+    fs::create_dir(f.0.join("from/gluur")).unwrap();
+    assert_eq!((f.run(), f.closed()), (Outcome::Nothing, None));
+}
+
+/// Then only gluur.toml counts, and the owner hears about the other one.
+#[test]
+fn the_right_name_goes_before_a_wrong_one() {
+    let other = ("gluur.toml.txt", ADMIN);
+    let example = include_str!("../../../gluur.toml.example");
+    for (config, outcome, closed) in [
+        (ADMIN, Outcome::Done, None),
+        (NO_ADMIN, Outcome::Done, None),
+        (example, Outcome::Refused, None),
+        (MISTAKE, Outcome::Refused, Some(Closed::Mistake)),
+    ] {
+        let f = Folders::new();
+        f.only(&[other]);
+        f.run();
+        assert_eq!(f.closed(), Some(Closed::Name));
+        f.only(&[("gluur.toml", config), other]);
+        assert_eq!((f.run(), f.closed()), (outcome, closed));
+        assert!(
+            f.result()
+                .contains("Not used, because only gluur.toml counts: gluur.toml.txt")
+        );
+        assert_eq!(f.read("from/gluur.toml.txt").unwrap(), ADMIN);
+        let ben = f
+            .read("state/web/auth.toml")
+            .is_some_and(|a| a.contains("Ben"));
+        assert_eq!(ben, config == ADMIN);
     }
 }

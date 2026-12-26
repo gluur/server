@@ -1,6 +1,6 @@
 # First settings for Gluur.
 #
-# 1. Copy this file and name the copy  gluur.toml  (not gluur.toml.txt).
+# 1. Copy this file and name the copy  gluur.toml  (not gluur.toml.txt; Windows may hide the end of a name).
 # 2. Remove the # in front of the lines that you need, also in front of the names in [brackets], and fill them in.
 # 3. Put the card back and start the device.
 #

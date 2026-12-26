@@ -1309,4 +1309,18 @@ async fn a_mistake_on_the_card_is_explained() {
     t.click("#card-retry").await;
     t.sees("The settings on the card do not work").await;
     t.no_errors(&[]);
+
+    let card = server.dir.0.join("card");
+    std::fs::rename(card.join("gluur.toml"), card.join("gluur.toml.txt")).unwrap();
+    assert_eq!(server.import(None), Some(1));
+    server.restart(&[]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.sees("has the wrong name. It must be gluur.toml. Windows may hide")
+        .await;
+    let shown = "[...document.querySelectorAll('#setup, #login, #card-mistake, #card-unreadable')].some(e => e.checkVisibility())";
+    assert_eq!(t.js(shown).await, false);
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-card-name").await;
+    t.no_errors(&[]);
 }

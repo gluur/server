@@ -11,7 +11,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,m,t,card}
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
-cp out/riscv64/gluur out/riscv64/gluur-peep "$W/disk/t/"
+cp out/riscv64/gluur out/riscv64/gluur-peep gluur.toml.example "$W/disk/t/"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=kvm.example.org \
     -addext subjectAltName=DNS:kvm.example.org -keyout "$W/disk/t/tls.key" -out "$W/disk/t/tls.crt" 2>/dev/null
 openssl x509 -in "$W/disk/t/tls.crt" -noout -fingerprint -sha256 | sed 's/.*=//' >"$W/disk/t/fingerprint"
@@ -49,6 +49,9 @@ begin; is "the setup is closed" "$(grep -c 'nobody can do the setup' server.txt)
 is "the setup is refused" "$(setup)" 1; stop
 umount /card; rmdir /card; import; is "without the folder it stays closed" "$code $(ls state/web/setup-closed)" "0 state/web/setup-closed"; mkdir /card
 card; rm /card/gluur.toml /card/result.txt; import; is "without the file it is open" "$code $(ls state/web/setup-closed 2>/dev/null)" "0 "
+admin "hunter2 hunter2" >/card/Gluur.toml.TXT; cp gluur.toml.example /card/gluur.toml.example.txt; import
+is "a wrong name" "$code $(cat state/web/setup-closed) $(grep -c 'Gluur.toml.TXT' /card/result.txt)" "1 name 1"; cat /card/result.txt
+rm /card/Gluur.toml.TXT /card/result.txt; import; is "the example alone" "$code $(ls state/web/setup-closed 2>/dev/null)" "0 "; rm /card/*
 ./gluur import-config --unreadable --state state; is "a partition that cannot be mounted" "$? $(cat state/web/setup-closed)" "0 unreadable"
 import; is "it can be read again" "$code $(ls state/web/setup-closed 2>/dev/null)" "0 "
 umount /card; rm -r state gluur-peep.password

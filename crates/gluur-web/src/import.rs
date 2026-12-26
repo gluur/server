@@ -19,6 +19,8 @@ pub const CLOSED: &str = "setup-closed";
 pub enum Closed {
     /// The file has a mistake, or could not be stored.
     Mistake,
+    /// The file has another name, such as gluur.toml.txt.
+    Name,
     /// The partition with the file cannot be read.
     Unreadable,
 }
@@ -27,6 +29,7 @@ impl Closed {
     pub fn word(self) -> &'static str {
         match self {
             Closed::Mistake => "mistake",
+            Closed::Name => "name",
             Closed::Unreadable => "unreadable",
         }
     }
@@ -36,8 +39,12 @@ impl Closed {
         let path = state.join(CLOSED);
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            _ if std::fs::read(&path).is_ok_and(|d| d == b"unreadable") => Some(Closed::Unreadable),
-            _ => Some(Closed::Mistake),
+            _ => {
+                let data = std::fs::read(&path).unwrap_or_default();
+                let known = [Closed::Name, Closed::Unreadable];
+                let found = known.into_iter().find(|c| c.word().as_bytes() == data);
+                Some(found.unwrap_or(Closed::Mistake))
+            }
         }
     }
 }

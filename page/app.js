@@ -56,8 +56,7 @@ async function start() {
   const r = await call("GET", "/api/state");
   if (!r.ok) return show(offline);
   if (r.data.card) {
-    get("card-mistake", HTMLElement).hidden = r.data.card === "unreadable";
-    get("card-unreadable", HTMLElement).hidden = r.data.card !== "unreadable";
+    for (const why of ["mistake", "name", "unreadable"]) get(`card-${why}`, HTMLElement).hidden = r.data.card !== why;
     return show(card);
   }
   if (r.data.setup) return show(setup);

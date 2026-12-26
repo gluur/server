@@ -475,6 +475,41 @@ fn read_state(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Whether the owner meant [`CONFIG`]: Windows hides the end of a name, and editors add their own. The name is in small letters.
+fn is_misnamed(name: &str) -> bool {
+    const ENDS: [&str; 8] = [
+        ".toml", ".txt", ".text", ".rtf", ".doc", ".docx", ".conf", ".ini",
+    ];
+    let mut start = name;
+    while let Some(s) = ENDS.iter().find_map(|e| start.strip_suffix(e)) {
+        start = s;
+    }
+    start == "gluur" && name != CONFIG
+}
+
+/// The example under a name that an editor can open. Only with settings in it, it is more than an example.
+fn is_filled_example(name: &str, path: &Path) -> bool {
+    if name != "gluur.toml.example.txt" {
+        return false;
+    }
+    let given = Given::from([(CONFIG, (path.into(), read(path).unwrap_or(vec![0])))]);
+    let text = text(&given, CONFIG).map(Option::unwrap_or_default);
+    !text
+        .and_then(|t| read_config(&t))
+        .is_ok_and(|w| w.is_nothing())
+}
+
+/// What the owner hears about files that are not used because of their names.
+fn unused(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nNot used, because only gluur.toml counts: {}. Remove it too. When it is alone here, it counts as gluur.toml with a wrong name.\n",
+        names.join(", ")
+    )
+}
+
 /// Files of the owner, by the name that we use for them.
 type Given = BTreeMap<&'static str, (PathBuf, Vec<u8>)>;
 
@@ -548,8 +583,8 @@ pub fn run(from: &Path, state: &Path, system: &Path) -> io::Result<Outcome> {
 
 impl Import<'_> {
     fn run(&mut self) -> io::Result<Outcome> {
-        let mut given = match self.find() {
-            Ok(g) => g,
+        let (mut given, others) = match self.find() {
+            Ok(found) => found,
             Err(e) => {
                 gluur_core::log!("import: the folder with the settings cannot be read: {e}");
                 // Without the folder nobody knows what is on the card, so all stays as it is.
@@ -559,7 +594,7 @@ impl Import<'_> {
                 return Ok(Outcome::Nothing);
             }
         };
-        match self.import(&mut given) {
+        match self.import(&mut given, &others) {
             // It was closed already, if that was needed.
             Ok(Outcome::Refused) => Ok(Outcome::Refused),
             Ok(o) => self.open().map(|()| o),
@@ -574,8 +609,14 @@ impl Import<'_> {
         }
     }
 
-    fn import(&mut self, given: &mut Given) -> io::Result<Outcome> {
+    /// `others`: files with a wrong name.
+    fn import(&mut self, given: &mut Given, others: &[String]) -> io::Result<Outcome> {
+        // It may be one that was imported already.
+        let alone = !given.contains_key(CONFIG);
         self.finish(given)?;
+        if alone && !others.is_empty() {
+            return self.misnamed(others);
+        }
         if given.is_empty() {
             return Ok(Outcome::Nothing);
         }
@@ -589,12 +630,12 @@ impl Import<'_> {
                 // Before the owner is told, and before the server runs.
                 if must_close(given, Some(&w)) {
                     if self.close(Closed::Mistake)? {
-                        text += "Until then nobody can set up the device in a browser. Without gluur.toml here, everybody can.\n";
+                        text += "Until then nobody can set up the device in a browser. If you remove gluur.toml instead, everybody can.\n";
                     }
                 } else {
                     self.open()?;
                 }
-                self.say(&text);
+                self.say(&(text + &unused(others)));
                 return Ok(Outcome::Refused);
             }
         };
@@ -607,6 +648,7 @@ impl Import<'_> {
             let _ = writeln!(text, "- {line}");
         }
         text += "\nThe files were removed. To change something, put new ones here and start the device again.\n";
+        text += &unused(others);
         // Before the note: otherwise a power cut in between would leave the owner without an answer.
         self.say(&text);
         let note: String = given.iter().map(|(n, (_, d))| digest(n, d)).collect();
@@ -619,6 +661,20 @@ impl Import<'_> {
         self.store(&[note])?;
         self.finish(given)?;
         Ok(Outcome::Done)
+    }
+
+    /// There is no settings file, but something that was meant as one.
+    fn misnamed(&mut self, names: &[String]) -> io::Result<Outcome> {
+        let names = names.join(", ");
+        gluur_core::log!("import: nothing was changed. {names} must have the name {CONFIG}");
+        let mut text = format!(
+            "Nothing was changed, because the file with the settings has the wrong name:\n\n{names}\n\nThe name must be gluur.toml. Windows may hide the end of a name, such as .txt. To see it in the Explorer, choose View, Show, File name extensions.\nChange the name and start the device again.\n"
+        );
+        if self.close(Closed::Name)? {
+            text += "Until then nobody can set up the device in a browser. If you remove the file instead, everybody can.\n";
+        }
+        self.say(&text);
+        Ok(Outcome::Refused)
     }
 
     /// Nobody may do the setup, unless there is a user already. Returns whether that is so now.
@@ -650,13 +706,20 @@ impl Import<'_> {
         Disk::sync(&web)
     }
 
-    /// The files of the owner, in capitals or not.
-    fn find(&mut self) -> io::Result<Given> {
-        let mut given = Given::new();
+    /// The files of the owner, in capitals or not, and the names of those that were meant as the settings.
+    fn find(&mut self) -> io::Result<(Given, Vec<String>)> {
+        let (mut given, mut others) = (Given::new(), Vec::new());
         for entry in fs::read_dir(self.from)? {
-            let path = entry?.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let name = name.to_ascii_lowercase();
+            let entry = entry?;
+            let path = entry.path();
+            let real = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let name = real.to_ascii_lowercase();
+            if (is_misnamed(&name) || is_filled_example(&name, &path))
+                && !entry.file_type()?.is_dir()
+            {
+                others.push(real.to_owned());
+                continue;
+            }
             // An import was cut while it removed this one.
             if FILES.iter().any(|f| name.strip_suffix(OLD) == Some(f)) {
                 if let Err(e) = self.disk.destroy(&path) {
@@ -674,7 +737,9 @@ impl Import<'_> {
             });
             given.insert(known, (path, data));
         }
-        Ok(given)
+        // The same text at each start, so that it is written once.
+        others.sort();
+        Ok((given, others))
     }
 
     /// Removes the files that were imported already, and takes them out of the list.

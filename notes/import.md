@@ -39,6 +39,7 @@ only while there is no user, and it is not written when there is one.
 | On the card | The setup without a user |
 |---|---|
 | gluur.toml with any mistake, or it cannot be read | closed |
+| no gluur.toml, but one with a wrong name, see below | closed |
 | gluur.toml with a good `[admin]`, but another file is wrong or the device cannot store it | closed |
 | no gluur.toml, only another file is wrong | open |
 | gluur.toml without `[admin]` and without mistakes, or all is commented out | open |
@@ -52,7 +53,14 @@ An empty folder means that the file is gone. So the image must never run the imp
 
 The mark is written before `result.txt`, and removed only after everything was stored. It must be on the disk before the server starts, so the image waits for the import.
 
-A file with a wrong name, such as `gluur.toml.txt`, is no file for the import, so the page is open.
+## A wrong name
+
+Windows hides the end of a name, so `gluur.toml.txt` looks right to its owner. Without a `gluur.toml`, a file that was clearly meant as one counts as a mistake and closes the setup, whatever
+is in it: `gluur` with any of the usual ends of settings and texts behind it, once or more, in any capitals. The example does not count, and neither do hidden files,
+folders and copies such as `gluur.toml.bak`. `gluur.toml.example.txt` counts only when something is filled in.
+
+With a `gluur.toml` only that one counts, and `result.txt` names the other one. After the import `gluur.toml` is gone. If there is still no user at the next start, the other file is alone and
+closes the setup, so `result.txt` asks to remove it.
 
 ## Tests
 
