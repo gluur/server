@@ -27,7 +27,7 @@ const HELP: &str = "\
 Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> <pictures/s expected> <seconds> load <runs> [viewers]
        gluur-peep <address:port> drive [MB]
-       gluur-peep <address:port> hands <lines> all|attached|letters|buttons|light|hold|state:<computer>:<buttons>
+       gluur-peep <address:port> hands <lines> all|attached|letters|buttons|light|hold|hold:low|state:<computer>:<buttons>
        gluur-peep <address:port> update <file>
        gluur-peep <address:port> visit <version expected>
        gluur-peep <address:port> attached <vendor:product> [keys,drive,letters]

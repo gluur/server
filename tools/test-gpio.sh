@@ -36,8 +36,6 @@ for n in 503/23 505/27; do mkdir /lines/gpio${n%/*}; ln -s $S${n#*/}/value /line
 mkdir /lines/gpio504; echo 0 >/lines/gpio504/value
 (while :; do case $(cat /lines/gpio504/value) in 1) p=pull-down;; *) p=pull-up;; esac; echo $p >${S}24/pull; sleep 0.05; done) &
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi; }
-# gluur-peep takes the high level for the press here, so it does not wait for it.
-until_levels() { n=0; until [ "$(levels)" = "$1" ] || [ $n = 30 ]; do sleep 0.1; n=$((n + 1)); done; }
 levels() { cat ${S}23/value ${S}27/value | tr '\n' ' '; }
 server() { rm -rf state; ./gluur run --board raspberry-pi --video off --state /t/state --listen 127.0.0.1:8443 "$@" >server.txt 2>&1 & echo $! >server.pid
     n=0; until grep -q 'web: listening' server.txt || [ $n = 100 ]; do sleep 0.2; n=$((n + 1)); done; sleep 0.5; }
@@ -69,7 +67,7 @@ is "both buttons are up, so the levels are high" "$(levels)" "1 1 "
 says 'GPIO 23 rests at a low level, so the power button may be down'
 peep state:unknown:power,reset
 stop; server --power-button 23:low --reset-button 27:low
-peep hold >/dev/null; until_levels "0 1 "; is "the button is down, so its level is low" "$(levels)" "0 1 "
+peep hold:low >/dev/null; is "the button is down, so its level is low" "$(levels)" "0 1 "
 sleep 7; is "and up again" "$(levels)" "1 1 "
 stop
 echo "== the server ends during a press"

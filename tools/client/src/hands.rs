@@ -677,9 +677,10 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
     if let Some(wanted) = part.strip_prefix("state:") {
         h.state(wanted).await;
     }
-    if part == "hold" {
+    // It must see the press: a program that ends at once can take its message with it.
+    if let Some(down) = ["hold:low", "hold"].iter().position(|p| *p == part) {
         h.ask(json!({ "type": "press", "press": "long" })).await;
-        h.line("a long press begins", 503, 1, 0, 5000).await;
+        h.line("a long press begins", 503, down as _, 0, 5000).await;
     }
     if all || part == "buttons" {
         h.power().await;
