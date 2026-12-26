@@ -166,7 +166,15 @@ impl<N: Node> Chip<N> {
 
     /// Whether this is an encoder for us, and not a decoder or a scaler.
     pub fn is_one(node: &N) -> bool {
-        node.formats(Way::In).contains(&Code::H264) && node.formats(Way::Out).contains(&Code::YU12)
+        node.formats(Way::In).contains(&Code::H264) && Self::ours(node).is_some()
+    }
+
+    /// What it takes from our own memory.
+    fn ours(node: &N) -> Option<Code> {
+        let takes = node.formats(Way::Out);
+        [Code::YU12, Code::NV12]
+            .into_iter()
+            .find(|c| takes.contains(c))
     }
 
     fn settings(&self, f: &Format, rate: Rate) {
@@ -204,6 +212,11 @@ impl<N: Node> Chip<N> {
 
     fn prepare(&mut self, from: &Format, rate: Rate) -> io::Result<Run> {
         let n = &self.node;
+        let mut from = *from;
+        if from.code == Code::YU12 {
+            // Some take the colours only in pairs. `Yuv` can write both.
+            from.code = Self::ours(n).unwrap_or(from.code);
+        }
         // First the stream, because that can change what goes in.
         n.set_format(
             Way::In,
@@ -215,7 +228,7 @@ impl<N: Node> Chip<N> {
                 ..Format::default()
             },
         )?;
-        let format = n.set_format(Way::Out, &Format { size: 0, ..*from })?;
+        let format = n.set_format(Way::Out, &Format { size: 0, ..from })?;
         if format.width < from.width || format.height < from.height {
             return Err(io::Error::other(format!(
                 "the encoder does not take {}x{}",
@@ -229,7 +242,7 @@ impl<N: Node> Chip<N> {
                 "video: the picture has an edge, because the encoder cuts none off: {e}"
             );
         }
-        self.settings(from, rate);
+        self.settings(&from, rate);
         let count = n.request(Way::Out, INPUTS, false)?.min(32);
         let map = |way, count| (0..count).map(|i| n.map(way, i)).collect::<io::Result<_>>();
         let mut run = Run {

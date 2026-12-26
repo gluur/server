@@ -38,6 +38,8 @@ struct Fake {
     /// It gives the parameter sets once, in a buffer of their own.
     once: bool,
     can_force: bool,
+    /// What it takes from our own memory.
+    ours: Code,
     state: RefCell<State>,
 }
 
@@ -49,6 +51,7 @@ impl Fake {
             memory,
             once,
             can_force,
+            ours: Code::YU12,
             state: RefCell::default(),
         }
     }
@@ -112,7 +115,7 @@ impl Node for Fake {
     fn formats(&self, way: Way) -> Vec<Code> {
         match way {
             Way::In => vec![Code::H264],
-            Way::Out => vec![Code::YU12, Code::UYVY],
+            Way::Out => vec![self.ours, Code::UYVY],
         }
     }
     fn set_format(&self, way: Way, f: &Format) -> io::Result<Format> {
@@ -131,7 +134,7 @@ impl Node for Fake {
             width,
             height,
             stride,
-            size: stride * height * if f.code == Code::YU12 { 3 } else { 2 } / 2,
+            size: stride * height * if f.code == Code::UYVY { 4 } else { 3 } / 2,
             ..*f
         })
     }
@@ -273,6 +276,38 @@ fn a_chip_is_set_up_in_the_order_of_the_documentation() {
     for c in ["9909cf=3000000", "990a66=60", "Out 30"] {
         assert!(calls.iter().any(|x| x == c), "{c}: {calls:?}");
     }
+}
+
+#[test]
+fn a_chip_with_colours_in_pairs_gets_them_like_that() {
+    let mut node = Fake::new(false, true);
+    node.ours = Code::NV12;
+    assert!(Chip::is_one(&node));
+    let mut e = Chip::new(node);
+    e.start(&SMALL, RATE).unwrap();
+    assert_eq!(e.shared().unwrap().format.code, Code::NV12);
+    assert!(e.encode(Raw::Ours(&plain(64, 36, 99)), 0).unwrap());
+    assert_eq!(e.take().unwrap().unwrap().data.last(), Some(&99));
+
+    // What we write is what we would read.
+    let mut from = plain(64, 36, 50);
+    for (i, v) in from.data.iter_mut().enumerate() {
+        *v = (i * 7 % 200 + 20) as u8;
+    }
+    let f = Format {
+        code: Code::NV12,
+        width: 64,
+        height: 48,
+        stride: 96,
+        ..SMALL
+    };
+    let mut memory = vec![0; 96 * 48 * 3 / 2];
+    assert!(from.write(&mut memory, &f));
+    let mut back = Yuv::new(64, 36);
+    assert!(back.fill(&memory, &f));
+    assert!(back == from);
+    memory.pop();
+    assert!(!from.write(&mut memory, &f));
 }
 
 #[test]

@@ -120,12 +120,24 @@ impl Yuv {
     pub fn write(&self, to: &mut [u8], f: &Format) -> bool {
         let (stride, lines) = (f.stride as usize, f.height as usize);
         let all = stride * lines + 2 * (stride / 2) * (lines / 2);
-        let fits = f.code == Code::YU12 && stride >= self.width && lines >= self.height;
+        let known = matches!(f.code, Code::YU12 | Code::NV12);
+        let fits = known && stride >= self.width && lines >= self.height;
         if !fits || to.len() < all {
             return false;
         }
         let (y, u, v) = self.parts();
         let (light, colours) = to.split_at_mut(stride * lines);
+        if f.code == Code::NV12 {
+            copy_lines(light, stride, y, self.width, self.width);
+            let half = self.width / 2;
+            let from = u.chunks_exact(half).zip(v.chunks_exact(half));
+            for (to, (u, v)) in colours.chunks_mut(stride).zip(from) {
+                for (to, (u, v)) in to.as_chunks_mut::<2>().0.iter_mut().zip(u.iter().zip(v)) {
+                    *to = [*u, *v];
+                }
+            }
+            return true;
+        }
         let (blue, red) = colours.split_at_mut(stride / 2 * (lines / 2));
         for (to, from, stride, width) in [
             (light, y, stride, self.width),
