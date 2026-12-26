@@ -13,7 +13,7 @@ The computer chooses the size of its screen, and it changes that while it starts
 | 1366 × 768 | No | No | Yes |
 | Larger than 1920 × 1080 | No | No | No |
 
-This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed these on the Cube, with the stock capture driver: 1920 × 1080, 1280 × 720, 1024 × 768, 800 × 600, 640 × 480, 1280 × 1024, 1600 × 900, 1440 × 900, 1280 × 800, and 1280 × 960.
+This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. It was not tried on the PCIe card with other sizes than 1920 × 1080.
 
 On the NanoKVM boards, a width that does not suit the capture driver gives a slanted picture, and nothing in the device notices that. So the server never uses such a size. It knows the capture driver of Gluur by the text `nanokvm-vi-yuv-stride-v2` in `/sys/module/soph_vi/version`.
 
@@ -40,7 +40,16 @@ The server tries sizes only while somebody watches: each start uses the hardware
 
 `Seen::told` in `sizes.rs` is the place for a size that the board can read from its receiver. It counts when it stayed the same for three seconds, and then goes before the list. The boards do not use it yet, because no specification says how to read it.
 
-One try took 7.8 seconds on the Cube (card test 15). About 2 seconds of that were a wait for a first picture before capture stops, although capture had run for more than 4 seconds without one. That wait is now left out in this case, and the server gives up on a size half a second sooner. So a try should take a little over 5 seconds; this is calculated, not measured.
+One try takes about 6.4 seconds on the Cube. It was 7.8 seconds before the server left out a wait for a first picture in cases where capture had run for more than 4 seconds without one, and gave up on a size half a second sooner.
+
+| On the Cube | Time until the size is known |
+|---|---|
+| From 1920 × 1080 to 1280 × 720, the next in the list | 8 s |
+| To 640 × 480, the fifth in the list | 41 to 42 s |
+| To 1920 × 1080, when the computer changed to it while it was being tried | 25 s, and 94 s before it got its second chance |
+| The last of 12 sizes, with the older and longer tries | 95 s |
+| The last of 18 sizes, with the older and longer tries | 142 s |
+| The page says that 1366 × 768 does not work, with the older and longer tries | 104 s |
 
 ## Tests
 
@@ -51,6 +60,6 @@ One try took 7.8 seconds on the Cube (card test 15). About 2 seconds of that wer
 | The whole server, with a simulated board that gets no pictures with a wrong size | `cargo test -p gluur --test sizes` |
 | The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` and `the_eyes_say_why_there_is_no_picture` |
 | The rights of a video role that was started again | In a virtual machine, as root: `tools/test-root.sh` |
-| A real device | On the Cube, card test 15: ten sizes one after another, with one viewer. Every picture was straight and complete, and no role ended early. A wrong size gave no picture in the two cases tried, and the right size worked at once afterwards |
+| A real device | On the Cube, card tests 15 and 16: all 18 sizes, quick changes, and 1366 × 768. Every picture was straight and complete, no role ended early, and in 9 changes with the shorter tries no right size was given up too soon |
 
-Open for a real device: the shorter tries, the other sizes, and the PCIe card.
+Not tested on a real device: a cable that is unplugged during a change, a signal that is away for some seconds, and the PCIe card with other sizes.
