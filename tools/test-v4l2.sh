@@ -36,7 +36,7 @@ rate="--fps ${FPS:-2} --complete-every 5"
 echo "== the HDMI input is found"
 ./gluur test-video 20 --board raspberry-pi --state /t/hdmi $rate 2>&1
 echo "== a camera only when somebody names it"
-./gluur test-video 20 --board raspberry-pi --state /t/stick --video-input /dev/video1 --fps 2 --complete-every 5 2>&1
+./gluur test-video 20 --board raspberry-pi --state /t/stick --video-input /dev/video1 --fps 1 --complete-every 5 2>&1
 echo "== what the video role cannot do"
 ./gluur test-roles --board raspberry-pi --state /t/roles 2>&1 | grep 'video\|result\|FAIL'
 echo "== the whole server"
