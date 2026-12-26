@@ -445,6 +445,31 @@ impl Hands {
             .await;
     }
 
+    /// `<computer>:<buttons>`, for example `unknown:power,reset` or `on:`. A button that is not there cannot be pressed.
+    async fn state(&mut self, wanted: &str) {
+        let (computer, buttons) = wanted.split_once(':').expect("computer:buttons");
+        let has = |b: &str| buttons.split(',').any(|x| x == b);
+        let (power, reset) = (has("power"), has("reset"));
+        self.hears_now(&format!("the page knows {wanted}"), |v| {
+            let p = &v["power"];
+            p["computer"] == computer && p["button"] == power && p["reset"] == reset
+        })
+        .await;
+        for (there, press) in [(power, "short"), (reset, "reset")] {
+            if there {
+                continue;
+            }
+            self.ask(json!({ "type": "press", "press": press })).await;
+            let pressed = self
+                .wait_for(Duration::from_secs(1), |v| {
+                    !v["power"]["pressing"].is_null()
+                })
+                .await;
+            self.r
+                .check(!pressed, &format!("no {press} press without that button"));
+        }
+    }
+
     /// The button must come up again whatever happens to our processes.
     async fn power(&mut self) {
         self.ask(json!({ "type": "press", "press": "short" })).await;
@@ -645,6 +670,12 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
             "info  look at the computer: 40 lines of 49 characters, the first two are the number of the line"
         );
         tokio::time::sleep(Duration::from_secs(45)).await;
+    }
+    if part == "light" {
+        h.light().await;
+    }
+    if let Some(wanted) = part.strip_prefix("state:") {
+        h.state(wanted).await;
     }
     if part == "hold" {
         h.ask(json!({ "type": "press", "press": "long" })).await;

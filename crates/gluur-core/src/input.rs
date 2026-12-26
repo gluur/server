@@ -260,7 +260,14 @@ mod tests {
         ] {
             let pressing = Press::ALL.map(Busy::Pressing);
             for busy in pressing.into_iter().chain([Busy::No, Busy::Waiting]) {
-                all.push(FromInput::Power(Some(PowerState { computer, busy })));
+                for (power, reset) in [(true, true), (true, false), (false, true), (false, false)] {
+                    all.push(FromInput::Power(Some(PowerState {
+                        computer,
+                        busy,
+                        power,
+                        reset,
+                    })));
+                }
             }
         }
         for m in all {

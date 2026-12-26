@@ -289,6 +289,10 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   if (!works) keysPanel.hidePopover();
   if (!works || !power) return powerPanel.hidePopover();
 
+  for (const [id, there] of /** @type {const} */ ([["power-short", power.button], ["power-long", power.button], ["power-reset", power.reset]])) {
+    const row = get(id, HTMLButtonElement).parentElement;
+    if (row) row.hidden = !there;
+  }
   const busy = power.pressing || power.waiting;
   const doing = { short: "Pressing the power button\u2026", long: "Holding the power button\u2026", reset: "Pressing the reset button\u2026" };
   const is = {

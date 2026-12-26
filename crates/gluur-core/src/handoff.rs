@@ -27,6 +27,8 @@ pub enum ToRole {
     Update(OwnedFd),
     /// The other end is the net role, or for the net role the web role, for the messages in [`crate::net`].
     Net(OwnedFd),
+    /// For the input role, before anything else: the lines of the power buttons, if the starting process has them.
+    Buttons(Option<OwnedFd>),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
 }
@@ -65,6 +67,11 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Drive(fd) => (3, fd),
         ToRole::Update(fd) => (4, fd),
         ToRole::Net(fd) => (6, fd),
+        ToRole::Buttons(Some(fd)) => (7, fd),
+        ToRole::Buttons(None) => {
+            rustix::net::send(to, &[7], SendFlags::NOSIGNAL)?;
+            return Ok(());
+        }
         ToRole::VideoStuck(is) => {
             rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
             return Ok(());
@@ -118,6 +125,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (3, Some(fd)) => Ok(Some(ToRole::Drive(fd))),
         (4, Some(fd)) => Ok(Some(ToRole::Update(fd))),
         (6, Some(fd)) => Ok(Some(ToRole::Net(fd))),
+        (7, fd) => Ok(Some(ToRole::Buttons(fd))),
         _ => bad("unknown message or no socket"),
     }
 }
@@ -191,6 +199,18 @@ mod tests {
         assert_eq!(got, "hi");
         drop(starter);
         assert!(receive_in_role(&role).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_buttons_come_with_or_without_lines() {
+        let (starter, role) = pair().unwrap();
+        let (a, _b) = stream_pair().unwrap();
+        for lines in [None, Some(a)] {
+            let there = lines.is_some();
+            send_to_role(&starter, ToRole::Buttons(lines)).unwrap();
+            let got = receive_in_role(&role).unwrap();
+            assert!(matches!(got, Some(ToRole::Buttons(l)) if l.is_some() == there));
+        }
     }
 
     #[test]

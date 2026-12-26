@@ -71,6 +71,9 @@ sleep 5; is "it runs" "$(systemctl is-active gluur)$(listens)" active1
 is "each process has its own user" "$(ours | awk '/ role / { print $1 }' | sort | tr '\n' ' ')" "8101 8102 8103 8104 "
 is "it never started again" "$(systemctl show gluur -p NRestarts --value)" 0
 journalctl -u gluur -o cat | tail -12
+echo "== buttons without the pins of a Raspberry Pi"
+sed -i 's/--fps 1"/--fps 1 --power-button 23 --reset-button 27"/' /etc/default/gluur
+t=$(date '+%F %T'); systemctl restart gluur; wait_for 'no power buttons: there is no GPIO chip pinctrl-bcm2835 or' "$t"; wait_for 'web: listening' "$t"
 echo "== upgrade"
 before=$(systemctl show gluur -p MainPID --value); t=$(date '+%F %T')
 dpkg -i --force-confold later.deb 2>&1 | tail -3; wait_for 'web: listening' "$t"

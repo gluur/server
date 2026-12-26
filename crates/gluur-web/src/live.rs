@@ -147,6 +147,9 @@ struct Power {
     pressing: Option<PressName>,
     /// The next press has to wait.
     waiting: bool,
+    /// Which buttons are connected.
+    button: bool,
+    reset: bool,
 }
 
 #[derive(Serialize)]
@@ -225,6 +228,8 @@ fn desk(d: &Desk, page: PageId) -> Message {
                 _ => None,
             },
             waiting: p.busy == Busy::Waiting,
+            button: p.power,
+            reset: p.reset,
         }),
         usb: d.usb.map(|u| match u {
             Usb::Unplugged => "unplugged",

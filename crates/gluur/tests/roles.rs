@@ -49,6 +49,10 @@ impl Role {
             .unwrap();
         let output = Output::default();
         output.follow(child.stderr.take().unwrap());
+        if name == "input" {
+            // As the starting process does it, before anything else.
+            handoff::send_to_role(&control, ToRole::Buttons(None)).unwrap();
+        }
         Role {
             child,
             control: Some(control),

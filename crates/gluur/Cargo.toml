@@ -13,6 +13,7 @@ test-keys = []
 
 [dependencies]
 base64.workspace = true
+board-gpio.workspace = true
 board-sg2002.workspace = true
 board-sim.workspace = true
 board-v4l2.workspace = true

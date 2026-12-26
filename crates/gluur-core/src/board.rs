@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use crate::input::ToInput;
@@ -123,6 +124,16 @@ pub trait PowerButtons {
     fn release(&mut self) -> io::Result<()> {
         let results = Button::ALL.map(|b| self.set(b, false));
         results.into_iter().collect()
+    }
+
+    /// Whether this one is connected.
+    fn has(&self, _button: Button) -> bool {
+        true
+    }
+
+    /// A copy for another process, if only one at a time can open them.
+    fn share(&self) -> io::Result<Option<OwnedFd>> {
+        Ok(None)
     }
 
     /// Whether one of them is down, whoever pressed it.

@@ -181,8 +181,16 @@ const TOO_LONG: Duration = Duration::from_millis(7500);
 
 impl Watch {
     fn new(options: &Options) -> Self {
-        // The input role says why there are none.
-        let buttons = options.hardware().buttons(options).ok();
+        let buttons = match options.hardware().buttons(options) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                // Otherwise the input role opens them too, and says why there are none.
+                if options.hardware().has_free_pins() {
+                    gluur_core::log!("start: no power buttons: {e}");
+                }
+                None
+            }
+        };
         let down = None;
         Watch { buttons, down }
     }
@@ -192,6 +200,15 @@ impl Watch {
         if let Some(Err(e)) = self.buttons.as_mut().map(|b| b.release()) {
             gluur_core::log!("start: cannot let go of the power buttons: {e}");
         }
+    }
+
+    /// For the input role, if it cannot open them itself.
+    fn share(&self) -> Option<OwnedFd> {
+        let shared = self.buttons.as_ref()?.share();
+        shared.unwrap_or_else(|e| {
+            gluur_core::log!("start: no power buttons: {e}");
+            None
+        })
     }
 
     /// Whether the input role holds a button for too long and must be stopped.
@@ -536,6 +553,9 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 }
                 role.start = Instant::now();
                 role.spawn(options)?;
+                if role.name == "input" {
+                    role.give(ToRole::Buttons(watch.share()));
+                }
                 *new = true;
             }
         }

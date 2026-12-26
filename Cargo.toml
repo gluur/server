@@ -12,6 +12,7 @@ rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
+board-gpio = { path = "crates/board-gpio" }
 board-sg2002 = { path = "crates/board-sg2002" }
 board-v4l2 = { path = "crates/board-v4l2" }
 board-sim = { path = "crates/board-sim" }

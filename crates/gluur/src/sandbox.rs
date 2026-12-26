@@ -106,6 +106,7 @@ impl Place {
         let requests = match role {
             Role::Web => options.hardware().crypto().map_or(&[][..], |c| c.requests),
             Role::Video => options.hardware().video_requests(),
+            Role::Input => options.hardware().button_requests(),
             _ => &[],
         };
         let sees_all = options.is_simulated() && !matches!(role, Role::Web | Role::Update);

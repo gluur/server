@@ -55,6 +55,10 @@ Usage: gluur run --board <name> --state <folder> [options]
   --key-pace <ms>            time from one key report to the next; normally 5
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
 
+  --power-button <pin>       raspberry-pi: the GPIO number to which the power button of the computer is connected, for example 23, or 23:low if a
+  --reset-button <pin>       low level presses it. The same for the reset button and for the power light. Each one can be left out. Never
+  --power-light <pin>        connect a pin directly to a computer; notes/boards.md shows how
+
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
@@ -63,6 +67,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
+  --gpio-chip <label>    look for the pins of the buttons on this GPIO chip
   --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
   --video           `off`: leave the video hardware alone, for a test of the other parts
   --video-input <device>  raspberry-pi: where the picture comes from, like /dev/video0. Normally the first HDMI input, or else the first
@@ -108,6 +113,9 @@ pub struct Options {
     pub key_pace: Duration,
     pub large_cd: bool,
     pub buttons_at: Option<PathBuf>,
+    /// Where the owner connected the buttons, on a board where that can be anywhere.
+    pub pins: board_gpio::Pins,
+    pub gpio_chip: Option<String>,
     /// The device from which the picture comes, on a board where there can be several.
     pub video_input: Option<PathBuf>,
     /// Encode with the processor, also if a chip could do it.
@@ -156,6 +164,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 5, false, None);
+    let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let mut no_images = false;
     let (mut video_input, mut software_encoder) = (None, false);
@@ -189,6 +198,10 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--key-pace" => key_pace = number(name, value, 0, 1000)?,
             "--large-cd" => large_cd = switch(name, value)?,
             "--buttons-at" => buttons_at = Some(PathBuf::from(value)),
+            "--power-button" => pins.power = Some(pin(name, value)?),
+            "--reset-button" => pins.reset = Some(pin(name, value)?),
+            "--power-light" => pins.light = Some(pin(name, value)?),
+            "--gpio-chip" => gpio_chip = Some(value.clone()),
             "--video-input" => video_input = Some(PathBuf::from(value)),
             "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
@@ -220,6 +233,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut rate = Rate::new(fps.unwrap_or(normal.fps), kbps.unwrap_or(normal.kbps));
     rate.group = every.unwrap_or(rate.group);
     let hardware = boards::find(&board).ok_or_else(|| format!("unknown board {board}"))?;
+    if !pins.is_empty() && !hardware.has_free_pins() && !hardware.is_simulated() {
+        return Err(format!("{board} does not need pins for the buttons"));
+    }
     Ok(Options {
         network: network.unwrap_or(hardware.is_simulated()),
         network_trial,
@@ -237,6 +253,8 @@ fn options(args: &[String]) -> Result<Options, String> {
         key_pace: Duration::from_millis(key_pace.into()),
         large_cd,
         buttons_at,
+        pins,
+        gpio_chip,
         video_input,
         software_encoder,
         versions,
@@ -281,6 +299,11 @@ fn switch(name: &str, value: &str) -> Result<bool, String> {
         "off" => Ok(false),
         _ => Err(format!("{name} must be `on` or `off`")),
     }
+}
+
+fn pin(name: &str, value: &str) -> Result<board_gpio::Pin, String> {
+    let text = || format!("{name} must be a GPIO number, like 23, or 23:low");
+    value.parse().map_err(|()| text())
 }
 
 fn number(name: &str, value: &str, least: u32, most: u32) -> Result<u32, String> {

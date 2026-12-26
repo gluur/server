@@ -810,6 +810,31 @@ async fn a_phone_fits_and_touch_works() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn the_page_shows_only_the_buttons_that_are_connected() {
+    for (option, there) in [
+        ("--power-button", [true, true, false]),
+        ("--reset-button", [false, false, true]),
+    ] {
+        let server = Server::with(&[option, "23"]);
+        let mut t = Tab::open(&server, &[]).await;
+        t.setup().await;
+        t.click("#power-open").await;
+        t.sees("Gluur cannot see whether the computer is on.").await;
+        for (id, there) in ["power-short", "power-long", "power-reset"]
+            .into_iter()
+            .zip(there)
+        {
+            t.until(&format!(
+                "document.querySelector('#{id}').checkVisibility() === {there}"
+            ))
+            .await;
+        }
+        t.no_errors(&[]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;

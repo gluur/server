@@ -396,6 +396,9 @@ impl Agent {
         )?;
         match self.app.desk.borrow().power {
             None => return Err("This device has no power buttons.".into()),
+            Some(p) if !p.has(press) => {
+                return Err("This button of the computer is not connected to the device.".into());
+            }
             Some(p) if p.busy != Busy::No => {
                 return Err("The last press is not over yet. Try again in some seconds.".into());
             }

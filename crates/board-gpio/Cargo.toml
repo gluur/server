@@ -1,0 +1,15 @@
+[package]
+name = "board-gpio"
+description = "Power and reset buttons and the power light on lines of a Linux GPIO chip, for the Gluur server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gluur-core.workspace = true
+libc = "0.2"
+
+[lints]
+workspace = true

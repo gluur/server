@@ -256,6 +256,8 @@ async fn links(
                 network.connected(stream(fd)?);
                 continue;
             }
+            // Only for the input role.
+            Some(ToRole::Buttons(_)) => continue,
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }

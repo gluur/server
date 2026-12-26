@@ -2,6 +2,7 @@
 //! nothing else in it names a board, except the tests of one piece of hardware. How to add one: `notes/boards.md`.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use gluur_core::board::{
@@ -49,6 +50,21 @@ pub trait Board: Sync {
         None
     }
 
+    /// The requests that [`PowerButtons`] makes after they were opened, for the filter of the input role.
+    fn button_requests(&self) -> &'static [u32] {
+        &[]
+    }
+
+    /// The owner says where the buttons are connected. Then only one process can open them: the starting process does, and gives a copy
+    /// to the input role, for [`Self::shared_buttons`].
+    fn has_free_pins(&self) -> bool {
+        false
+    }
+
+    fn shared_buttons(&self, _lines: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        None
+    }
+
     /// Opens the lines to the power and reset buttons, and lets go of both.
     fn buttons(&self, _options: &Options) -> io::Result<Box<dyn PowerButtons>> {
         Err(io::Error::other("this board has no known buttons"))
@@ -93,9 +109,18 @@ impl Board for Sim {
 
 pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
     let sim = sim_folder(options);
+    let mut buttons = board_sim::power(&sim)?;
+    let pins = &options.pins;
+    if !pins.is_empty() {
+        buttons = buttons.only(
+            pins.power.is_some(),
+            pins.reset.is_some(),
+            pins.light.is_some(),
+        );
+    }
     Ok(Simulated {
         input: Box::new(board_sim::input(&sim)?),
-        buttons: Box::new(board_sim::power(&sim)?),
+        buttons: Box::new(buttons),
     })
 }
 
@@ -161,8 +186,15 @@ impl Board for Sg2002 {
 
 // ---- The Raspberry Pi, with a HAT for HDMI or a capture stick ----
 
-/// The pins for the buttons depend on what somebody connects, so there are none.
 struct RaspberryPi;
+
+/// The labels are of the models up to 3, 4 and 5. GPIO 0 and 1 are for the memory of a HAT. The levels are those of the data
+/// sheet of the BCM2711, "GPIO Pins", column "Pull".
+const HEADER: board_gpio::Header = board_gpio::Header {
+    chips: &["pinctrl-bcm2835", "pinctrl-bcm2711", "pinctrl-rp1"],
+    pins: 2..=27,
+    high_at_rest: 0..=8,
+};
 
 impl Board for RaspberryPi {
     fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
@@ -175,6 +207,29 @@ impl Board for RaspberryPi {
 
     fn video_requests(&self) -> &'static [u32] {
         &board_v4l2::REQUESTS
+    }
+
+    fn button_requests(&self) -> &'static [u32] {
+        &board_gpio::REQUESTS
+    }
+
+    fn has_free_pins(&self) -> bool {
+        true
+    }
+
+    fn shared_buttons(&self, lines: OwnedFd, options: &Options) -> Option<Box<dyn PowerButtons>> {
+        Some(Box::new(board_gpio::Buttons::from_fd(lines, &options.pins)))
+    }
+
+    fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        if options.pins.is_empty() {
+            return Err(io::Error::other(
+                "nobody said where they are connected, see --power-button",
+            ));
+        }
+        let chip = options.gpio_chip.as_deref();
+        let buttons = board_gpio::Buttons::open(&options.pins, &HEADER, chip)?;
+        Ok(Box::new(buttons))
     }
 }
 

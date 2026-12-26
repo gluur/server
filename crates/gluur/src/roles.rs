@@ -83,7 +83,13 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
         "input" => {
             // A power button must not stay down, so this role also ends only when its link closes.
             sandbox::ignore_signals()?;
-            let mut hands = hands(options)?;
+            // The first message, before the rights are gone.
+            let lines = match handoff::receive_in_role(&control)? {
+                None => return Ok(()),
+                Some(ToRole::Buttons(lines)) => lines,
+                Some(_) => return Err(io::Error::other("unexpected first message")),
+            };
+            let mut hands = hands(options, lines)?;
             sandbox::enter(&Place::new(Role::Input, options), layers)?;
             // An earlier process of this role may have been killed with something down.
             hands.release()?;
@@ -237,7 +243,7 @@ impl Hands {
     }
 }
 
-fn hands(options: &Options) -> io::Result<Hands> {
+fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
     if options.is_simulated() {
         let boards::Simulated { input, buttons } = boards::simulated_input(options)?;
         return Ok(Hands {
@@ -245,11 +251,17 @@ fn hands(options: &Options) -> io::Result<Hands> {
             buttons: Some(buttons),
         });
     }
-    let buttons: Option<Box<dyn PowerButtons>> = match options.hardware().buttons(options) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            gluur_core::log!("input: no power buttons: {e}");
-            None
+    let board = options.hardware();
+    let buttons: Option<Box<dyn PowerButtons>> = if board.has_free_pins() {
+        // The starting process has said why there are none.
+        lines.and_then(|l| board.shared_buttons(l, options))
+    } else {
+        match board.buttons(options) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                gluur_core::log!("input: no power buttons: {e}");
+                None
+            }
         }
     };
     let tuning = gluur_usb::Tuning {
@@ -345,7 +357,9 @@ fn wait<M: Message>(
     if ready[0] {
         match handoff::receive_in_role(control)? {
             None => return Ok(false),
-            Some(ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_)) => {}
+            Some(
+                ToRole::Drive(_) | ToRole::Update(_) | ToRole::VideoStuck(_) | ToRole::Buttons(_),
+            ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {
                     socket: fd.into(),
@@ -511,6 +525,8 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         }
         while let Some(m) = next_message(&mut link, "input") {
             match (m, &mut hands.buttons) {
+                // The page does not offer it.
+                (ToInput::Press(p), Some(b)) if !b.has(p.button()) => {}
                 (ToInput::Press(p), Some(b)) => {
                     if presser.ask(p, now) {
                         gluur_core::log!("input: {p:?} press, {:?} button", p.button());
@@ -535,6 +551,8 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         let state = hands.buttons.as_mut().map(|b| PowerState {
             computer: b.computer(now),
             busy: presser.busy(now),
+            power: b.has(Button::Power),
+            reset: b.has(Button::Reset),
         });
         if told != Some(state) {
             told = Some(state);

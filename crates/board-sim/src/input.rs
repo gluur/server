@@ -75,9 +75,19 @@ pub struct SimPower {
     on: bool,
     /// The power button is down, and the computer was on before.
     down: Option<bool>,
+    /// What is connected: the power button, the reset button and the light.
+    there: [bool; 3],
 }
 
 impl SimPower {
+    /// As on a board where the owner did not connect everything.
+    pub fn only(self, power: bool, reset: bool, light: bool) -> Self {
+        SimPower {
+            there: [power, reset, light],
+            ..self
+        }
+    }
+
     pub(crate) fn new(record: &Path, computer: &Path) -> io::Result<Self> {
         let record = OpenOptions::new().append(true).create(true).open(record)?;
         let mut computer = open_computer(computer)?;
@@ -88,6 +98,7 @@ impl SimPower {
             computer,
             on: state != "off",
             down: None,
+            there: [true; 3],
         })
     }
 
@@ -131,7 +142,17 @@ impl PowerButtons for SimPower {
         Ok(())
     }
 
+    fn has(&self, button: Button) -> bool {
+        self.there[button as usize]
+    }
+
     fn computer(&mut self, _: Instant) -> Computer {
-        if self.on { Computer::On } else { Computer::Off }
+        if !self.there[2] {
+            Computer::Unknown
+        } else if self.on {
+            Computer::On
+        } else {
+            Computer::Off
+        }
     }
 }

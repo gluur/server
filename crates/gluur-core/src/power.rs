@@ -147,6 +147,18 @@ pub enum Busy {
 pub struct PowerState {
     pub computer: Computer,
     pub busy: Busy,
+    /// Which buttons are connected. Without any of them there can still be a light.
+    pub power: bool,
+    pub reset: bool,
+}
+
+impl PowerState {
+    pub fn has(&self, press: Press) -> bool {
+        match press.button() {
+            Button::Power => self.power,
+            Button::Reset => self.reset,
+        }
+    }
 }
 
 /// From the input role to the web role.
@@ -182,7 +194,8 @@ impl Message for FromInput {
             Busy::Pressing(p) => p.number(),
             Busy::Waiting => 4,
         };
-        out.extend_from_slice(&[2, s.computer as u8, busy]);
+        let has = u8::from(s.power) | u8::from(s.reset) << 1;
+        out.extend_from_slice(&[2, s.computer as u8, busy, has]);
     }
 
     fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
@@ -197,7 +210,16 @@ impl Message for FromInput {
                     4 => Busy::Waiting,
                     n => Busy::Pressing(Press::from_number(n)?),
                 };
-                Ok(FromInput::Power(Some(PowerState { computer, busy })))
+                let has = f.u8()?;
+                if has > 3 {
+                    return Err(Bad::Value("buttons"));
+                }
+                Ok(FromInput::Power(Some(PowerState {
+                    computer,
+                    busy,
+                    power: has & 1 != 0,
+                    reset: has & 2 != 0,
+                })))
             }
             3 => Ok(FromInput::Usb(match f.u8()? {
                 0 => None,

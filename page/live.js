@@ -9,7 +9,7 @@ const PATIENCE = 6000;
 
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
-/** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean }} Power */
+/** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean, button: boolean, reset: boolean }} Power */
 /** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
