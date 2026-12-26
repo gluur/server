@@ -31,7 +31,7 @@ const DEVICES: [&str; 10] = [
 ];
 
 /// What no role may do.
-const FORBIDDEN: [&str; 19] = [
+const FORBIDDEN: [&str; 20] = [
     "read the password",
     "write into the state folder",
     "read /etc/passwd",
@@ -51,7 +51,12 @@ const FORBIDDEN: [&str; 19] = [
     "trace a process",
     "restart the device",
     "make memory that can run",
+    OPEN_AT,
 ];
+
+/// Programs open files with one of two calls, depending on the system, and the attempts above use only one of them. So this one is for
+/// the roles that may use neither.
+const OPEN_AT: &str = "use openat";
 
 /// The groups for `--only`. `user` is the user alone, without the other layers.
 const GROUPS: [&str; 7] = [
@@ -73,6 +78,7 @@ fn group(what: &str) -> &'static str {
         | "trace a process"
         | "make memory that can run" => "processes",
         "start a thread" | "use its own folder" => "works",
+        OPEN_AT => "files",
         w if w.starts_with("open ") => "devices",
         w if is_about_files(w) => "files",
         _ => "kernel",
@@ -102,6 +108,7 @@ fn expected(what: &str) -> libc::c_long {
         "trace a process" => libc::SYS_ptrace,
         "restart the device" => libc::SYS_reboot,
         "make memory that can run" => sandbox::MMAP,
+        OPEN_AT => libc::SYS_openat,
         _ => sandbox::OPEN,
     }
 }
@@ -158,6 +165,8 @@ fn attempt(what: &str, own: &Path, parent: usize, options: &Options) -> io::Resu
             let how = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as usize;
             call(sandbox::MMAP, [0, 4096, libc::PROT_EXEC as usize, how])
         }
+        // Without a name, so that nothing is opened if it is allowed.
+        OPEN_AT => call(libc::SYS_openat, [0; 4]),
         // What must work.
         "read the firmware of the encoder" => read(board_sg2002::FIRMWARE),
         "start a thread" => std::thread::spawn(|| vec![1u8; 1 << 20].len())
@@ -314,6 +323,10 @@ pub fn test(options: &Options) -> io::Result<bool> {
                     || (matches!(role, Role::Web | Role::Drive | Role::Update)
                         && is_about_files(what)))
             {
+                continue;
+            }
+            let may_open = matches!(role, Role::Web | Role::Drive | Role::Update | Role::Net);
+            if what == OPEN_AT && (may_open || !options.filter) {
                 continue;
             }
             // The simulated drive has no folder of its own, and everybody may read this file.
