@@ -755,7 +755,17 @@ pub const REFUSED_ERROR: i32 = libc::EOPNOTSUPP;
 
 /// For processes that use the video hardware: they end when their link closes, and never in the middle of a request to a driver.
 pub fn ignore_signals() -> io::Result<()> {
-    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+    ignore(&[libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE])
+}
+
+/// For the process that starts the roles. Linux sends this signal to a group of processes when the launcher is gone and one of them is stopped,
+/// and somebody must be left to end them.
+pub fn ignore_hang_up() -> io::Result<()> {
+    ignore(&[libc::SIGHUP])
+}
+
+fn ignore(signals: &[libc::c_int]) -> io::Result<()> {
+    for &signal in signals {
         // SAFETY: ignoring a signal has no conditions.
         if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
             return Err(io::Error::last_os_error());

@@ -51,6 +51,8 @@ const CHOICE: Duration = Duration::from_secs(1);
 const SAME: Duration = Duration::from_secs(60);
 /// How soon to try again to let go of all keys, when the input role had no room for that.
 const RELEASE: Duration = Duration::from_millis(50);
+/// After such a pause at the keys it is no longer the text of which something was lost.
+const QUIET: Duration = Duration::from_millis(500);
 
 pub type PageId = u64;
 
@@ -69,7 +71,8 @@ pub struct Screen {
 pub struct Desk {
     /// The only page whose keys, mouse and power presses count.
     pub controller: Option<PageId>,
-    /// The input role is there and has let go of everything: it says so with its first message.
+    /// The input role is there and has let go of everything: it says so with its first message. Not while it is so slow that input
+    /// gets lost.
     pub ready: bool,
     /// `None`: there are no power buttons.
     pub power: Option<PowerState>,
@@ -238,6 +241,11 @@ impl<M: Message + Send + Sync + 'static> RoleSender<M> {
     fn send(&self, m: M) -> Result<(), TrySendError<M>> {
         self.0.try_send(m)
     }
+
+    /// Less than half of the room is used.
+    fn has_room(&self) -> bool {
+        self.0.capacity() > self.0.max_capacity() / 2
+    }
 }
 
 struct VideoRole {
@@ -266,6 +274,39 @@ struct InputRole {
     to: RoleSender<ToInput>,
     /// It had no room for something, maybe for the end of a key press. So all keys must be released before anything else.
     owes_release: bool,
+    /// It has said that it is there.
+    answers: bool,
+    /// Something was lost, and until it works again no key counts: with a hole in it, a text could mean anything. The time of the
+    /// last key that was lost.
+    behind: Option<Instant>,
+}
+
+impl InputRole {
+    /// Whether this must not reach the computer.
+    fn refuses(&mut self, m: &ToInput, now: Instant) -> bool {
+        let Some(last) = &mut self.behind else {
+            return false;
+        };
+        match m {
+            ToInput::Keyboard { .. } => *last = now,
+            // Nobody wants a press that comes some time later.
+            ToInput::Press(_) => {}
+            // They say where the mouse is, so nothing is wrong when some are missing.
+            ToInput::Mouse { .. } | ToInput::Move { .. } | ToInput::Release => return false,
+        }
+        true
+    }
+
+    fn catches_up(&mut self, now: Instant) {
+        let quiet = self.behind.is_some_and(|t| now >= t + QUIET);
+        if quiet && !self.owes_release && self.to.has_room() {
+            self.behind = None;
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.answers && self.behind.is_none()
+    }
 }
 
 pub struct Hub {
@@ -423,7 +464,7 @@ impl Hub {
         if let Some(t) = self.held.since() {
             next = next.min(t + HOLD);
         }
-        if self.input.as_ref().is_some_and(|i| i.owes_release) {
+        if self.input.as_ref().is_some_and(|i| i.behind.is_some()) {
             next = next.min(Instant::now() + RELEASE);
         }
         if self.wanted != Wanted::No {
@@ -540,6 +581,9 @@ impl Hub {
             | ToHub::Quality { page, .. }
                 if self.controller() != Some(page) => {}
             ToHub::Input { event, .. } => {
+                if self.input.as_mut().is_some_and(|i| i.refuses(&event, now)) {
+                    return;
+                }
                 self.held.note(&event, now);
                 self.pass_on(event);
             }
@@ -547,7 +591,10 @@ impl Hub {
                 if let Some(p) = self.pages.get(&page) {
                     p.log(&format!("asks for a {press:?} press"));
                 }
-                self.pass_on(ToInput::Press(press));
+                let press = ToInput::Press(press);
+                if !self.input.as_mut().is_some_and(|i| i.refuses(&press, now)) {
+                    self.pass_on(press);
+                }
             }
             ToHub::Insert {
                 page,
@@ -597,6 +644,8 @@ impl Hub {
                     inbox: Inbox::default(),
                     to: RoleSender::new(to, TEXT),
                     owes_release: false,
+                    answers: false,
+                    behind: None,
                 });
                 // A new role has nothing down. The page repeats what is still held.
                 self.held = Held::default();
@@ -652,7 +701,14 @@ impl Hub {
         }
         match result.and_then(|()| i.to.send(m)) {
             Ok(()) => i.owes_release = false,
-            Err(TrySendError::Full(_)) => i.owes_release = true,
+            Err(TrySendError::Full(_)) => {
+                i.owes_release = true;
+                if i.behind.is_none() {
+                    crate::log("the input role is too slow, so keys or mouse movements get lost");
+                    i.behind = Some(Instant::now());
+                    self.show_desk(|d| d.ready = false);
+                }
+            }
             Err(TrySendError::Closed(_)) => self.lose_input(),
         }
     }
@@ -705,7 +761,9 @@ impl Hub {
                 let Some(i) = &mut self.input else { return };
                 match i.inbox.next() {
                     Ok(Some(FromInput::Power(p))) => {
-                        self.show_desk(|d| (d.ready, d.power) = (true, p));
+                        i.answers = true;
+                        let ready = i.is_ready();
+                        self.show_desk(|d| (d.ready, d.power) = (ready, p));
                     }
                     Ok(Some(FromInput::Usb(u))) => self.show_desk(|d| d.usb = u),
                     Ok(None) => return,
@@ -848,6 +906,11 @@ impl Hub {
         let silent = self.held.since().is_some_and(|t| now >= t + HOLD);
         if silent || self.input.as_ref().is_some_and(|i| i.owes_release) {
             self.release();
+        }
+        if let Some(i) = self.input.as_mut().filter(|i| i.behind.is_some()) {
+            i.catches_up(now);
+            let ready = i.is_ready();
+            self.show_desk(|d| d.ready = ready);
         }
         self.control_video(now);
         self.send_packets(now);

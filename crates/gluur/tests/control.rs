@@ -254,6 +254,15 @@ async fn an_input_role_that_is_killed_leaves_nothing_down() {
     });
 }
 
+/// More than fits into all queues between the page and an input role that hangs.
+async fn flood(page: &mut Page) {
+    for i in 0..60_000u32 {
+        let m = vec![2, 1, i as u8, (i >> 8) as u8 & 0x7f, 0, 0, 0];
+        page.feed(Message::binary(m)).await.unwrap();
+    }
+    page.flush().await.unwrap();
+}
+
 /// It once was enough that the queue was full for a moment, and the keyboard was dead until the next restart.
 #[tokio::test]
 async fn an_input_role_that_hangs_for_a_while_works_again() {
@@ -261,26 +270,94 @@ async fn an_input_role_that_hangs_for_a_while_works_again() {
     let mut page = server.owner().await.page().await;
     has_control(&mut page).await;
     signal(&server, "input", Signal::STOP);
-    for i in 0..60_000u32 {
-        let m = vec![2, 1, i as u8, (i >> 8) as u8 & 0x7f, 0, 0, 0];
-        page.feed(Message::binary(m)).await.unwrap();
-    }
-    page.flush().await.unwrap();
-    // Too much for all queues, and this one must not get lost for good.
+    flood(&mut page).await;
+    hears(&mut page, "something was lost", |v| v["ready"] == false).await;
+    // The page knows that this one does not count.
     key(&mut page, 4).await;
     a_moment().await;
     signal(&server, "input", Signal::CONT);
-    released(&server);
-    a_moment().await;
-    assert!(
-        server.typed().len() < 60_000,
-        "nothing was lost, so this shows nothing"
-    );
+    has_control(&mut page).await;
     key(&mut page, 9).await;
     eventually("keys work again", || {
-        server.record().ends_with("keyboard 00 09\n").then_some(())
+        (server.typed().last()? == "keyboard 00 09").then_some(())
     });
-    assert_eq!(server.role("input").map(|_| ()), Some(()));
+    let typed = server.typed();
+    assert!(
+        typed.len() < 60_000,
+        "nothing was lost, so this shows nothing"
+    );
+    assert!(!typed.contains(&"keyboard 00 04".to_owned()));
+    // What was held when the queue was full does not stay down.
+    assert!(server.record().contains("\nrelease\nkeyboard 00 09\n"));
+}
+
+/// With a hole in it, a text could mean anything.
+#[tokio::test]
+async fn a_text_that_does_not_fit_has_no_hole() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    signal(&server, "input", Signal::STOP);
+    let mut sent = Vec::new();
+    for i in 0..30_100u32 {
+        if i == 30_000 {
+            a_moment().await;
+            signal(&server, "input", Signal::CONT);
+        }
+        let k = 4 + (i % 89) as u8;
+        key(&mut page, k).await;
+        key(&mut page, 0).await;
+        sent.extend([format!("keyboard 00 {k:02x}"), "keyboard 00".to_owned()]);
+        if i > 30_000 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    a_moment().await;
+    a_moment().await;
+    let typed = server.typed();
+    assert!((1..sent.len()).contains(&typed.len()));
+    let hole = typed.iter().zip(&sent).position(|(a, b)| a != b);
+    assert_eq!(hole, None, "of {}", typed.len());
+    released(&server);
+}
+
+/// The end of a key press can be among what is lost with the old process.
+#[tokio::test]
+async fn an_input_role_that_is_replaced_while_keys_come_leaves_nothing_down() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    key(&mut page, 4).await;
+    eventually("the key is down", || {
+        (server.typed().len() == 1).then_some(())
+    });
+    signal(&server, "input", Signal::STOP);
+    flood(&mut page).await;
+    key(&mut page, 0).await;
+    let old = signal(&server, "input", Signal::KILL);
+    // Keys come at each moment of the change, and the last one is let go before the new process is there.
+    while server.role("input").is_none_or(|new| new == old) {
+        key(&mut page, 5).await;
+        key(&mut page, 0).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    eventually("the new one", || {
+        server.record().starts_with("release\n").then_some(())
+    });
+    a_moment().await;
+    assert!(
+        server.typed().iter().all(|l| l.starts_with("keyboard 00")),
+        "old input"
+    );
+    assert_ne!(
+        server.typed().last().map(String::as_str),
+        Some("keyboard 00 05")
+    );
+    has_control(&mut page).await;
+    key(&mut page, 6).await;
+    eventually("keys work again", || {
+        (server.typed().last()? == "keyboard 00 06").then_some(())
+    });
 }
 
 /// Somebody who is logged in sends anything but what our page sends.

@@ -1,5 +1,7 @@
 # Source this on the build machine. Everything lives under /home/claude/nk; nothing is installed system-wide.
 NK=/home/claude/nk
+# The lock of the build machine comes with an open file. A process that a test leaves behind must not hold it.
+exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 export RUSTUP_HOME=$NK/rustup CARGO_HOME=$NK/cargo CARGO_TARGET_DIR=$NK/server-target
 export PATH=$CARGO_HOME/bin:$PATH
 # Debian's riscv64 cross gcc, unpacked by tools/setup-build-machine.sh. Used only for the C parts of `ring`.

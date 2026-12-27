@@ -21,6 +21,8 @@ what was not is at the end.
 - A line stays as it is when its process ends. So the starting process watches the input role: it lets go of both when the link to that role
   closes, and when a button is down for more than 7.5 s; then it also ends the role. When the starting process itself is killed, the input role ends
   and lets go.
+- **A role that hangs at the end** is killed after 20 seconds by the outermost process, or after 22 by the starting process if the outermost one is gone. The next
+  input role releases everything before it does anything else. While the server runs, nobody notices an input role that hangs; it never waits for a driver.
 - **What is left:** if both are killed in the same moment, or the card restarts in the middle of a press, the button stays down until the server
   starts again. Only the hardware or the kernel could prevent that. Step `restart` shows how bad it is.
 - The light says on or off after 3 s without a change, and "blinking" after two changes in less. The page then says that the computer probably sleeps.
@@ -54,6 +56,10 @@ what was not is at the end.
 ## Found by these tests
 
 - **The web role lost keys of a long text.** It had room for 256 messages that wait for the input role; now 16,384. The simulation never showed this. There is a test now.
+- **A text could arrive with a hole in it.** That needs an input role that hangs, or is so slow that 16,384 messages wait for it. What did not fit was
+  dropped and all keys were released, but the rest of the same text was typed when there was room again, and the page heard nothing. Now no key and no
+  power press counts until everything is released, half of the room is free and the keys were quiet for half a second. The page says so meanwhile, and a program that
+  uses MCP gets an error. A key release was never lost for good: the release of all keys goes before anything else, also when the role is replaced.
 - With our kernel a write can be refused while the state already says `configured`, during the setup of the device. That now counts as "not connected".
 - Lines of different roles could mix in the log. Each is now written at once.
 

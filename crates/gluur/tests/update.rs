@@ -5,12 +5,13 @@ mod common;
 #[path = "common/updates.rs"]
 mod updates;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{PASSWORD, Server, eventually};
 use gluur_client::Client;
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
+use rustix::process::Signal;
 use serde_json::{Value, json};
 use updates::{Device, parts, program, retiring, signed, system, update};
 
@@ -246,6 +247,35 @@ async fn nothing_is_left_running() {
     drop(d);
     eventually("no process is left", || ours().is_empty().then_some(()));
     tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+/// Without the launcher too, nobody waits for ever for a role that hangs.
+#[test]
+fn a_role_that_hangs_does_not_outlive_the_server() {
+    let mut d = Device::start("60");
+    d.runs(1);
+    let role = common::signal(&d.server, "input", Signal::STOP);
+    let pid = rustix::process::Pid::from_raw(role as i32).unwrap();
+    // Linux wakes the stopped processes when the launcher is gone, so stop this one again at once.
+    let again = std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            let _ = rustix::process::kill_process(pid, Signal::STOP);
+        }
+    });
+    d.server.child.kill().unwrap();
+    d.server.child.wait().unwrap();
+    again.join().unwrap();
+    let there = || std::path::Path::new(&format!("/proc/{role}")).exists();
+    assert!(there(), "it does not hang, so this shows nothing");
+    let start = Instant::now();
+    while there() {
+        if start.elapsed() > Duration::from_secs(40) {
+            let _ = rustix::process::kill_process(pid, Signal::KILL);
+            panic!("it is still there");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[tokio::test]

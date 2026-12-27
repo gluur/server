@@ -41,6 +41,8 @@ pub type Problem = String;
 type Size = (u32, u32);
 
 const TAKEN: &str = "Somebody else controls the computer now, so nothing was sent. Ask the person before you use take_control.";
+const ASLEEP: &str = "Keyboard and mouse do not work at the moment. Try again in some seconds.";
+const LOST: &str = "Keyboard and mouse stopped working meanwhile, so a part may not have arrived. Take a screenshot before you go on.";
 const ENDED: &str =
     "This token no longer works, its user may do less now, or no programs may come in any more.";
 
@@ -247,16 +249,18 @@ impl Agent {
     /// Whether this page still controls the computer.
     fn still(&self, page: PageId) -> Result<(), Problem> {
         self.allowed()?;
-        let mine = self.app.desk.borrow().controller == Some(page);
-        mine.then_some(()).ok_or_else(|| TAKEN.into())
+        let desk = self.app.desk.borrow();
+        if desk.controller != Some(page) {
+            return Err(TAKEN.into());
+        }
+        // Then keys can get lost, and the agent must not think that they arrived.
+        desk.ready.then_some(()).ok_or_else(|| LOST.into())
     }
 
     /// Control, and a computer that listens.
     async fn hands(&self) -> Result<PageId, Problem> {
         let page = self.control(false).await?;
-        self.wait(|d| d.ready).await.map_err(
-            |()| "Keyboard and mouse do not work at the moment. Try again in some seconds.",
-        )?;
+        self.wait(|d| d.ready).await.map_err(|()| ASLEEP)?;
         match self.app.desk.borrow().usb {
             None => Err("This device has no keyboard and mouse for the computer.".into()),
             Some(Usb::Unplugged) => {

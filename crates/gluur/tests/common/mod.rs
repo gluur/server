@@ -84,7 +84,7 @@ pub fn eventually<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 pub struct Server {
-    child: Child,
+    pub child: Child,
     pub dir: Dir,
     pub output: Output,
     pub address: SocketAddr,
@@ -132,8 +132,20 @@ impl Server {
         (self.child, self.output, self.address) = Self::begin(program, &self.dir, options);
     }
 
+    /// A role that a test stopped cannot end by itself, and would stay there for ever.
+    fn wake(&self) {
+        for pid in ["web", "video", "input", "drive"]
+            .iter()
+            .filter_map(|r| self.role(r))
+        {
+            let pid = Pid::from_raw(pid as i32).unwrap();
+            let _ = kill_process(pid, Signal::CONT);
+        }
+    }
+
     /// The power is gone.
     pub fn kill(&mut self) {
+        self.wake();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -259,8 +271,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.kill();
         if std::thread::panicking() {
             eprintln!("--- output of the server ---\n{}", self.output.text());
         }

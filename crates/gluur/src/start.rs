@@ -654,6 +654,11 @@ fn retire(key: &str, options: &Options) -> Result<(), Problem> {
 /// How long the display may take to go dark at the end.
 const DISPLAY: Duration = Duration::from_millis(300);
 
+/// Later than the launcher, which kills all of them at once. This counts when the launcher is gone too.
+const LEFT_OVER: Duration = Duration::from_secs(22);
+/// A process that hangs in a driver does not even end when it is killed.
+const HANGS: Duration = Duration::from_secs(2);
+
 /// Ends all roles in order: they do that by themselves when their links close.
 fn end(roles: &mut [Running], watch: &mut Watch) {
     let start = Instant::now();
@@ -665,9 +670,18 @@ fn end(roles: &mut [Running], watch: &mut Watch) {
         .collect();
     // Now, and not only when all have ended: that can take a while.
     watch.release();
-    for mut c in children {
-        // If one does not end, the launcher kills all of them after a while.
-        let _ = c.wait();
+    let mut children = children;
+    let mut killed = false;
+    loop {
+        children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        if children.is_empty() || start.elapsed() > LEFT_OVER + HANGS {
+            break;
+        }
+        if !killed && start.elapsed() > LEFT_OVER {
+            killed = true;
+            children.iter_mut().for_each(|c| drop(c.kill()));
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
     watch.release();
     // Nobody waits for a display that hangs. Then it cannot even be killed, and that is why there is no `wait` here.

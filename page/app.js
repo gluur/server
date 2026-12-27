@@ -315,7 +315,7 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   if (!mine) input.forget();
   get("watching", HTMLElement).hidden = works || !connected || !controls;
   get("watching-text", HTMLElement).textContent = mine
-    ? "Keyboard and mouse do not work at the moment. Gluur is starting them again."
+    ? "Keyboard and mouse do not work at the moment, so what you type is lost. Gluur is starting them again."
     : taken ? "Another browser or program controls the computer." : "Nobody controls the computer.";
   get("take-control", HTMLButtonElement).hidden = mine;
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");

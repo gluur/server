@@ -435,6 +435,7 @@ fn say(text: String) {
 /// One of the installed versions, started by [`launcher`]. Standard input is the link to it.
 fn serve(options: &Options) -> std::io::Result<()> {
     use std::os::fd::AsFd;
+    sandbox::ignore_hang_up()?;
     let launcher = std::io::stdin().as_fd().try_clone_to_owned()?;
     let text = link::receive(&launcher)?;
     let info = text.as_deref().and_then(Info::read);
