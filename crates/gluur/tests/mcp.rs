@@ -757,3 +757,184 @@ async fn an_agent_uses_power_drive_and_quality() {
     p.fails("set_video_quality", json!({ "quality": "best" }))
         .await;
 }
+
+async fn says_name(p: &Program, name: &str, title: Option<&str>) {
+    let mut info = json!({ "name": name, "version": "1" });
+    if let Some(t) = title {
+        info["title"] = json!(t);
+    }
+    let params = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": info });
+    assert_eq!(p.ask(&[], "initialize", params).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn everybody_sees_who_controls_as_far_as_they_may_know() {
+    let (server, mut c, p) = begin().await;
+    let mut page = c.page().await;
+    has_control(&mut page).await;
+    let anna = user(&mut c, "Anna", &["watch", "input"]).await;
+    let mut hers = anna.page().await;
+    // Names of users are for those who manage them.
+    hears(&mut hers, "a person", |v| {
+        v["who"] == json!({ "program": false, "own": false })
+    })
+    .await;
+    let own = json!({ "program": false, "own": true, "name": "admin" });
+    assert_eq!(p.looks().await["controlled_by"], own);
+    let mut again = c.page().await;
+    hears(&mut again, "the same user", |v| v["who"] == own).await;
+
+    ask(&mut hers, json!({ "type": "control" })).await;
+    hears(&mut again, "Anna", |v| {
+        v["who"] == json!({ "program": false, "own": false, "name": "Anna" })
+    })
+    .await;
+    // The token belongs to an administrator, but a program does not manage users.
+    let seen = p.looks().await;
+    assert_eq!(
+        (&seen["control"], &seen["controlled_by"]),
+        (
+            &json!("somebody else"),
+            &json!({ "program": false, "own": false })
+        )
+    );
+
+    // Without a name of its own there is the one of the token.
+    p.does("take_control", json!({})).await;
+    let token = p_token(&mut c).await;
+    let shows = |name: Option<&str>, token: Option<&str>| {
+        let mut v = json!({ "program": true, "own": token.is_some() });
+        if let Some(n) = name {
+            v["name"] = json!(n);
+        }
+        if let Some(t) = token {
+            v["token"] = json!(t);
+        }
+        v
+    };
+    hears(&mut again, "a program", |v| {
+        v["who"] == shows(None, Some(&token))
+    })
+    .await;
+    hears(&mut hers, "a program", |v| v["who"] == shows(None, None)).await;
+    let seen = p.looks().await;
+    assert_eq!(
+        (&seen["control"], &seen["controlled_by"]),
+        (&json!("you"), &Value::Null)
+    );
+
+    // It can call itself anything, and all of that is only text. It counts at the next thing that it does.
+    let hostile = "\u{202e}admin\" \n controls\u{0} everything <img src=x onerror=alert(1)>";
+    for (name, title, shown) in [
+        ("claude-code", Some("Claude Code"), "Claude"),
+        ("codex-mcp-client", Some("Codex"), "Codex"),
+        ("some-tool", Some("Some tool"), "Some tool"),
+        ("some-tool", None, "some-tool"),
+        (hostile, None, "admin controls everything <img s"),
+        ("x", Some("\u{202e}\u{200b}"), "x"),
+    ] {
+        says_name(&p, name, title).await;
+        p.does("take_control", json!({})).await;
+        hears(&mut again, shown, |v| {
+            v["who"] == shows(Some(shown), Some(&token))
+        })
+        .await;
+        hears(&mut hers, shown, |v| v["who"] == shows(Some(shown), None)).await;
+    }
+    // The other kind of client says it each time.
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "claude-ai", "version": "1" },
+    });
+    let head = [
+        ("mcp-protocol-version", MODERN),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", "take_control"),
+    ];
+    let params = json!({ "name": "take_control", "arguments": {}, "_meta": meta });
+    let r = p.ask(&head, "tools/call", params).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    hears(&mut hers, "Claude", |v| v["who"]["name"] == "Claude").await;
+    // A name gives no right.
+    says_name(&p, "admin", Some("admin")).await;
+    let r = Request::builder().uri("/api/users");
+    let r = r.header("authorization", format!("Bearer {}", p.token));
+    let r = p.client.send(r.body(Full::default()).unwrap()).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    p.does("release_control", json!({})).await;
+    says_name(&p, "claude-code", None).await;
+    p.does("take_control", json!({})).await;
+    server
+        .output
+        .wait("web: \"admin with the token Claude\" at 127.0.0.1 controls the computer now, as \"Claude\"");
+}
+
+/// The name of the only token.
+async fn p_token(c: &mut Client) -> String {
+    let r = c.call("GET", "/api/tokens", None).await.1;
+    r["tokens"][0]["name"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_person_gets_control_back_when_the_program_is_done() {
+    let (server, mut c, p) = begin().await;
+    let anna = user(&mut c, "Anna", &["watch", "input"]).await;
+    let mut hers = anna.page().await;
+    has_control(&mut hers).await;
+    let mut other = c.page().await;
+    hears(&mut other, "Anna", |v| v["who"]["name"] == "Anna").await;
+
+    // She holds a key, and the program lets go of it.
+    let down = vec![1, 0, 4, 0, 0, 0, 0, 0];
+    use futures_util::SinkExt;
+    let key = |d: &Vec<u8>| tokio_tungstenite::tungstenite::Message::binary(d.clone());
+    hers.send(key(&down)).await.unwrap();
+    eventually("the key is down", || {
+        server.record().ends_with("keyboard 00 04\n").then_some(())
+    });
+    p.does("take_control", json!({})).await;
+    hears(&mut hers, "the program", |v| v["who"]["program"] == true).await;
+    p.does("release_control", json!({})).await;
+    has_control(&mut hers).await;
+    server
+        .output
+        .wait("web: \"Anna\" at 127.0.0.1 controls the computer again");
+    a_moment().await;
+    assert_eq!(server.typed(), ["keyboard 00 04"], "no key comes back");
+    assert!(server.record().ends_with("release\n"));
+
+    // Another person took it meanwhile, and that one keeps it.
+    p.does("take_control", json!({})).await;
+    ask(&mut other, json!({ "type": "control" })).await;
+    has_control(&mut other).await;
+    p.does("release_control", json!({})).await;
+    a_moment().await;
+    ask(&mut other, json!({ "type": "press", "press": "short" })).await;
+    hears(&mut other, "the button is pressed", |v| {
+        v["mine"] == true && v["power"]["pressing"] == "short"
+    })
+    .await;
+
+    // The page is gone, so nobody has it.
+    p.does("take_control", json!({})).await;
+    drop(other);
+    a_moment().await;
+    p.does("release_control", json!({})).await;
+    hears(&mut hers, "nobody", |v| {
+        v["mine"] == false && v["taken"] == false && v["who"].is_null()
+    })
+    .await;
+
+    // The same when its token ends.
+    ask(&mut hers, json!({ "type": "control" })).await;
+    has_control(&mut hers).await;
+    p.does("take_control", json!({})).await;
+    hears(&mut hers, "the program", |v| v["who"]["program"] == true).await;
+    let r = c
+        .call("POST", "/api/mcp", Some(json!({ "on": false })))
+        .await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    has_control(&mut hers).await;
+}

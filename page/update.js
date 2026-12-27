@@ -151,6 +151,8 @@ export async function showVersion() {
     : "Updates are not set up on this device.";
   part("back-part").hidden = !before;
   part("back-button").textContent = `Go back to version ${before}`;
+  part("back-version").textContent = `: ${before}`;
+  part("system-back-version").textContent = `: ${system_before}`;
   part("system-back-part").hidden = !system_before;
   part("system-back-button").textContent = `Go back to system ${system_before}`;
   part("look-part").hidden = !possible;
@@ -205,23 +207,50 @@ export async function restarted(system) {
 
 // ---- Looking for updates ----
 
-const NEWER = "There is something newer. Download the file for this device, and install it above.";
 /** Whether this browser has read the list itself. That is newer than what the device knows. */
 let looked = false;
+/** The newest version that somebody can install now. */
+let newest = "";
+/** The user of this page. */
+let reader = "";
+
+/** What this user has put off, in this browser. */
+const put = () => `gluur-later-${reader}`;
+
+/** @param {string} id */
+export function setReader(id) {
+  reader = id;
+}
+
+function showLine() {
+  part("news").hidden = !newest || kept(put()) === newest;
+}
+
+/** The line goes, and the next version brings it back. */
+export function later() {
+  kept(put(), newest);
+  showLine();
+}
 
 /** @param {string} text @param {import("./releases.js").Release[]} [found] */
 function showNews(text, found = []) {
   part("look-text").textContent = text;
-  part("look-list").replaceChildren(...found.map((r) => {
-    const [item, a] = [document.createElement("li"), document.createElement("a")];
-    a.href = r.link;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.textContent = r.kind === "system" ? `System ${r.version} with version ${r.server} of the server` : `Version ${r.version} of the server`;
-    item.append(a);
-    return item;
-  }));
-  part("settings-news").hidden = !found.length;
+  const [first, second] = found;
+  newest = first?.version ?? "";
+  for (const id of ["settings-news", "menu-news", "update-news"]) part(id).hidden = !first;
+  if (first) {
+    part("news-text").textContent = part("news-title").textContent = `Version ${newest} is available.`;
+    part("news-about").textContent = first.kind === "system"
+      ? `It is a new system, with version ${first.server} of the server.`
+      : "It is a new version of the server. The device does not restart for it.";
+    get("news-get", HTMLAnchorElement).href = first.link;
+  }
+  part("news-more").hidden = !second;
+  if (second) {
+    get("news-server", HTMLAnchorElement).href = second.link;
+    part("news-server").textContent = `version ${second.version} of the server`;
+  }
+  showLine();
 }
 
 /** Reads the list of updates now. */
@@ -230,7 +259,7 @@ export async function lookNow() {
   try {
     const found = await look(device);
     looked = true;
-    if (found) showNews(found.length ? NEWER : "There is nothing newer.", found);
+    if (found) showNews(found.length ? "There is something newer, see above." : "There is nothing newer.", found);
     else showNews("There is no list of updates yet. It comes with the first release.");
   } catch {
     showNews("The list of updates cannot be read. Your browser needs a connection to the internet for that.");
@@ -240,14 +269,12 @@ export async function lookNow() {
 /** What the device has found by itself. @param {{ on: boolean, worked: number | null, found: any[] }} is */
 function showLook(is) {
   get("look-auto", HTMLInputElement).checked = is.on;
-  const text = part("look-worked");
-  text.hidden = !is.on;
-  text.textContent = is.worked
-    ? `The device last read the list on ${new Date(is.worked * 1000).toLocaleString()}.`
+  part("look-worked").textContent = !is.on ? "The daily look is off."
+    : is.worked ? `Last looked on ${new Date(is.worked * 1000).toLocaleString()}.`
     : "The device has not read the list yet. If that does not work, it tries again after some hours.";
   if (looked) return;
   const found = is.found.map((r) => ({ ...r, link: linkTo(r.version) }));
-  showNews(found.length ? NEWER : "", found);
+  showNews("", found);
 }
 
 /** Asks the device whether it has found something since then. Nothing else on the page changes. */

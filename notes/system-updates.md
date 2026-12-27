@@ -103,7 +103,7 @@ can still read it. That can be several versions, not only one.
 ## The page
 
 It reads the start of the chosen file only to explain what will happen: which version, and whether the server or the whole device restarts. It shows how much was sent, and then that
-the device checks. When something did not stay, the settings open once by themselves and say why.
+the device checks. When something did not stay, the settings open once by themselves and say why. How people hear of a new version is in [settings-page.md](settings-page.md).
 
 ## Looking for updates
 
@@ -111,7 +111,7 @@ There are two ways, and neither installs anything.
 
 - **The button.** The browser reads `https://gluur.github.io/updates.json`. The page says that GitHub sees the address of the browser. The content security policy allows this one
   address and no other.
-- **Once a day, by the device.** It is off at first, and somebody with the right `updates` turns it on for the whole device. Then the device reads the same list, also when no page is
+- **Once a day, by the device.** The setup asks for it, and otherwise it is off. Somebody with the right `updates` turns it on or off for the whole device. Then the device reads the same list, also when no page is
   open. While it is off, the server opens no connection to the internet at all. (Other programs of the system, such as one that sets the clock, are not part of this.)
 
 ### The role `look`

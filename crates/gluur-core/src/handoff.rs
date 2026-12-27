@@ -9,6 +9,7 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use crate::screen::Place;
 use crate::sizes::{Next, Size};
+use crate::ssh;
 use crate::system::{self, Change, RootHash};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
@@ -16,6 +17,8 @@ use rustix::net::{
 };
 
 const MAX: usize = 128;
+/// With all keys for SSH.
+const LONG: usize = ssh::FILE_MAX + MAX;
 
 /// To a role.
 #[derive(Debug)]
@@ -132,7 +135,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
 
 /// The next message for a role. `None` means that the role must end.
 pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
-    let mut data = [0; MAX];
+    let mut data = vec![0; LONG];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut extra = RecvAncillaryBuffer::new(&mut space);
     let got = rustix::net::recvmsg(
@@ -214,6 +217,14 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.extend(hash.text().as_bytes());
         }
         FromWeb::System(Change::Locked) => data.push(11),
+        FromWeb::System(Change::Add(keys)) => {
+            data.push(12);
+            data.extend(ssh::lines(keys).as_bytes());
+        }
+        FromWeb::System(Change::Remove(key)) => {
+            data.push(13);
+            data.extend(key.line().as_bytes());
+        }
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -274,7 +285,7 @@ pub fn receive_from_video(from: impl AsFd) -> io::Result<Option<FromVideoRole>> 
 
 /// The next message from the web role. `None` means that it ended.
 pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
-    let mut data = [0; MAX];
+    let mut data = vec![0; LONG];
     // With TRUNC the result is the real length, also when it did not fit.
     let (_, n) = rustix::net::recv(from, &mut data, RecvFlags::TRUNC)?;
     if n == 0 {
@@ -296,6 +307,23 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             Ok(Some(FromWeb::System(Change::Root(hash))))
         }
         [11] => Ok(Some(FromWeb::System(Change::Locked))),
+        // The web role has checked them, but it is not the one that decides what comes into the file.
+        [12, keys @ ..] => {
+            let keys = std::str::from_utf8(keys).ok().map(ssh::read_new);
+            match keys {
+                Some(Ok(keys)) if !keys.is_empty() => Ok(Some(FromWeb::System(Change::Add(keys)))),
+                _ => Err(bad()),
+            }
+        }
+        [13, key @ ..] => {
+            let keys = std::str::from_utf8(key).ok().map(ssh::read_stored);
+            match keys {
+                Some(Ok(mut keys)) if keys.len() == 1 => {
+                    Ok(Some(FromWeb::System(Change::Remove(keys.remove(0)))))
+                }
+                _ => Err(bad()),
+            }
+        }
         _ => Err(bad()),
     }
 }
@@ -388,25 +416,31 @@ mod tests {
     fn the_state_of_the_system_arrives_as_it_is() {
         let (starter, role) = pair().unwrap();
         let mark = system::Mark::new(b"0123456789abcde/");
-        for n in 0..16u8 {
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
+        let keys = ssh::read_new(key).unwrap();
+        for n in 0..64u8 {
             let state = system::State {
                 done: 250 + n % 6,
                 ssh: n & 1 != 0,
-                keys: n & 2 != 0,
+                damaged: n & 2 != 0,
                 works: n & 4 != 0,
                 root: mark.filter(|_| n & 8 != 0),
+                built_in: n & 16 != 0,
+                keys: if n & 32 != 0 { keys.clone() } else { vec![] },
             };
-            send_to_role(&starter, ToRole::System(state)).unwrap();
+            send_to_role(&starter, ToRole::System(state.clone())).unwrap();
             let got = receive_in_role(&role).unwrap();
             assert!(matches!(got, Some(ToRole::System(s)) if s == state));
         }
         for bad in [
             &[13][..],
             &[13, 0],
-            &[13, 0, 8],
+            &[13, 0, 32],
             &[13, 0, 0, b'a'],
-            &[[13, 0, 0].as_slice(), &[b'!'; 16]].concat(),
-            &[[13, 0, 0].as_slice(), &[b'a'; 17]].concat(),
+            &[13, 0, 16, b'a'],
+            &[[13, 0, 16].as_slice(), &[b'!'; 16]].concat(),
+            &[[13, 0, 16].as_slice(), &[b'a'; 17]].concat(),
         ] {
             rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
             assert!(receive_in_role(&role).is_err(), "{bad:?}");
@@ -416,6 +450,9 @@ mod tests {
     #[test]
     fn only_known_messages_arrive() {
         let (starter, web) = pair().unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
+        let key = ssh::read_new(key).unwrap().remove(0);
         let hash = format!("$6$rounds=100000${}${}", "s".repeat(16), "h".repeat(86));
         for m in [
             FromWeb::Update,
@@ -427,10 +464,15 @@ mod tests {
             FromWeb::System(Change::SshOff),
             FromWeb::System(Change::Locked),
             FromWeb::System(Change::Root(RootHash::read(&hash).unwrap())),
+            FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
+            FromWeb::System(Change::Remove(key.clone())),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
         }
+        let line = key.line();
+        let command = format!("\x0ccommand=\"x\" {line}");
+        let both = format!("\x0d{line}\n{line}");
         let long = [b"\x0a", hash.as_bytes(), b"x"].concat();
         let old = [b"\x0a", hash.replace("$6$", "$1$").as_bytes()].concat();
         let two = [b"\x0a", hash.as_bytes(), b"\n"].concat();
@@ -438,6 +480,10 @@ mod tests {
             &b"\x01"[..],
             b"\x02",
             b"\x0c",
+            b"\x0d",
+            b"\x0e",
+            command.as_bytes(),
+            both.as_bytes(),
             b"\x03x",
             b"\x08x",
             b"\x09\n",

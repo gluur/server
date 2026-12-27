@@ -1,7 +1,9 @@
-//! What the system around the server does for it: SSH, and the password of `root` for that.
+//! What the system around the server does for it: SSH, its keys, and the password of `root` for that.
 //!
-//! The web role can ask for exactly four things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly six things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
+
+use crate::ssh::{self, Key};
 
 /// How often the hash of the password of `root` is repeated, at least and at most. More would only keep the device busy at each login.
 pub const ROUNDS_MIN: u32 = 100_000;
@@ -82,16 +84,24 @@ pub enum Change {
     Root(RootHash),
     /// `root` has no password, so nobody can log in with one.
     Locked,
+    /// These keys are for SSH too.
+    Add(Vec<Key>),
+    /// This key is no longer for SSH.
+    Remove(Key),
 }
 
 /// What is there, for the web role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     /// How many changes of this web role are done, so that it knows its answer. It begins again after 255.
     pub done: u8,
     pub ssh: bool,
-    /// There is a key for SSH.
-    pub keys: bool,
+    /// The keys that somebody gave the device.
+    pub keys: Vec<Key>,
+    /// The file with them has something wrong in it, so none of them counts.
+    pub damaged: bool,
+    /// The image has a key of its own, which nobody can remove here.
+    pub built_in: bool,
     /// Which password `root` has. `None`: it is locked.
     pub root: Option<Mark>,
     /// The system did what it was told last.
@@ -99,28 +109,44 @@ pub struct State {
 }
 
 impl State {
+    /// Somebody can log in with a key.
+    pub fn has_key(&self) -> bool {
+        self.built_in || !self.keys.is_empty()
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let flags = [self.ssh, self.keys, self.works];
+        let flags = [
+            self.ssh,
+            self.damaged,
+            self.works,
+            self.built_in,
+            self.root.is_some(),
+        ];
         let flags = flags.iter().rev().fold(0, |all, f| all << 1 | u8::from(*f));
         let mut data = vec![self.done, flags];
         data.extend(self.root.iter().flat_map(Mark::bytes));
+        data.extend(ssh::lines(&self.keys).as_bytes());
         data
     }
 
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
-        let [done, flags @ 0..8, mark @ ..] = data else {
+        let [done, flags @ 0..32, rest @ ..] = data else {
             return None;
         };
-        let root = if mark.is_empty() {
-            None
+        let (root, keys) = if flags & 16 != 0 {
+            let (mark, keys) = rest.split_at_checked(SALT)?;
+            (Some(Mark::new(mark)?), keys)
         } else {
-            Some(Mark::new(mark)?)
+            (None, rest)
         };
+        let keys = ssh::read_stored(std::str::from_utf8(keys).ok()?).ok()?;
         Some(State {
             done: *done,
             ssh: flags & 1 != 0,
-            keys: flags & 2 != 0,
+            keys,
+            damaged: flags & 2 != 0,
             works: flags & 4 != 0,
+            built_in: flags & 8 != 0,
             root,
         })
     }

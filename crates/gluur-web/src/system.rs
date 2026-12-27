@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gluur_core::handoff::{self, FromWeb};
+use gluur_core::ssh::Key;
 use gluur_core::system::{Change, Mark, RootHash, State};
 use sha_crypt::{Algorithm, Params, PasswordHasher, ShaCrypt};
 use tokio::net::UnixStream;
@@ -75,7 +76,7 @@ impl System {
     }
 
     pub fn state(&self) -> Option<State> {
-        *self.state.borrow()
+        self.state.borrow().clone()
     }
 
     pub fn told(&self, state: State) {
@@ -100,14 +101,16 @@ impl Turn<'_> {
         sent.map_err(|_| Failed)?;
         *self.asked = self.asked.wrapping_add(1);
         let mine = *self.asked;
-        let answer = state.wait_for(|s| s.is_some_and(|s| s.done == mine));
+        let answer = state.wait_for(|s| s.as_ref().is_some_and(|s| s.done == mine));
         let answer = timeout(ANSWER, answer).await.map_err(|_| Failed)?;
-        let answer = (*answer.map_err(|_| Failed)?).ok_or(Failed)?;
+        let answer = answer.map_err(|_| Failed)?.clone().ok_or(Failed)?;
         let is = match &change {
             Change::SshOn => answer.ssh,
             Change::SshOff => !answer.ssh,
             Change::Root(hash) => answer.root == Some(hash.mark()),
             Change::Locked => answer.root.is_none(),
+            Change::Add(new) => new.iter().all(|k| answer.keys.iter().any(|a| a.is_same(k))),
+            Change::Remove(key) => !answer.keys.iter().any(|a| a.is_same(key)),
         };
         (is && answer.works).then_some(answer).ok_or(Failed)
     }
@@ -137,13 +140,25 @@ impl Turn<'_> {
 
     /// With neither a key nor a password of `root`, SSH is of no use to anybody, and the system calls it a mistake.
     async fn nobody_left(&mut self, root: Option<Mark>) {
-        let ssh = self.system.state().filter(|s| s.ssh && !s.keys);
+        let ssh = self.system.state().filter(|s| s.ssh && !s.has_key());
         if ssh.is_some() && root.is_none() {
             crate::log(
                 "SSH goes off, because nobody could log in: there is no key, and root has no password",
             );
             let _ = self.ask(Change::SshOff).await;
         }
+    }
+
+    /// Removes a key. If nobody could log in after that, SSH goes off first: the system calls the other order a mistake.
+    pub async fn remove_key(&mut self, key: Key) -> Result<(), Failed> {
+        let last = self.system.state().is_some_and(|s| {
+            s.ssh && s.root.is_none() && !s.built_in && s.keys.iter().all(|k| k.is_same(&key))
+        });
+        if last {
+            crate::log("SSH goes off with its last key, because root has no password");
+            self.ask(Change::SshOff).await?;
+        }
+        self.ask(Change::Remove(key)).await.map(|_| ())
     }
 
     /// When SSH cannot be turned on, it must not come on later either.

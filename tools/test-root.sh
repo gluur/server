@@ -16,6 +16,12 @@ cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
 cp out/$ARCH/gluur out/$ARCH/gluur-peep tools/card-live.sh tools/card-steps.sh "$W/disk/tmp/test/"
 # Only this one accepts updates that are signed with keys for tests.
 cp out/test/$ARCH/gluur "$W/disk/tmp/test/gluur-test"
+# The SSH server of this machine with all that it needs, for a real login. It is not for the chip of the card.
+if [ $ARCH = x86_64 ]; then
+    for f in /usr/sbin/sshd /usr/lib/openssh/sshd-session /usr/lib/openssh/sshd-auth /usr/bin/ssh /usr/bin/ssh-keygen; do
+        for l in "$f" $(ldd "$f" | grep -o '/[^ ]*'); do [ -e "$W/disk$l" ] || { mkdir -p "$W/disk$(dirname "$l")"; cp -L "$l" "$W/disk$l"; }; done
+    done
+fi
 # Updates that are signed with two keys for this test only. The second one belongs to openssl alone, as in a release, and ends the first.
 # The new versions are the same program with another number.
 S=out/x86_64/gluur-sign
@@ -174,6 +180,23 @@ web=$(for p in /proc/[0-9]*; do case "$({ tr '\0' ' ' <"$p/cmdline"; } 2>/dev/nu
 is "the web role does not see the folder" "$(ls "$web/root/system" 2>/dev/null; ls "$web/root")" "$(ls "$web/root")"
 touch fails; ./gluur-peep $A api POST /api/ssh '{"on":false}'; rm fails
 is "it says when the system fails" "$(grep -c 'apply did not change the system' ssh.txt)" 1
+if [ -x /usr/sbin/sshd ]; then
+    # A real login with a key from the page. The server of SSH wants that all folders belong to root.
+    PATH=/bin:/usr/bin
+    echo 'sshd:x:74:74::/run/sshd:/bin/false' >>/etc/passwd; mkdir -p /run/sshd /var/empty; chown 0:0 / /run /run/sshd /var /var/empty /tmp /tmp/test; chmod 755 / /tmp /tmp/test
+    ssh-keygen -q -t ed25519 -N '' -C 'my laptop' -f mine; ssh-keygen -q -t ecdsa -N '' -C other -f other; ssh-keygen -q -t ed25519 -N '' -f host
+    /usr/sbin/sshd -D -e -f /dev/null -p 2222 -h /tmp/test/host -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=/tmp/test/ssh/system/authorized_keys -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password >sshd.txt 2>&1 & D=$!
+    enters() { ssh -F none -p 2222 -i "$1" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 echo inside 2>/dev/null || true; }
+    word=$(cat gluur-peep.password)
+    sleep 2; is "no login without the key" "$(enters mine)" ""
+    ./gluur-peep $A api POST /api/ssh/keys "{\"text\":\"$(cat mine.pub)\\n$(cat other.pub)\",\"password\":\"$word\"}"
+    is "the keys belong to root" "$(stat -c '%u:%g %a' ssh/system/authorized_keys)" "0:0 600"
+    is "a login with the first key" "$(enters mine)" inside; is "a login with the second key" "$(enters other)" inside
+    print=$(ssh-keygen -l -f mine.pub | cut -d' ' -f2)
+    ./gluur-peep $A api POST /api/ssh/keys/remove "{\"print\":\"$print\",\"password\":\"$word\"}"
+    is "no login after it was removed" "$(enters mine)" ""; is "the other key still works" "$(enters other)" inside
+    kill $D; wait $D; cat sshd.txt; PATH=/bin
+fi
 is "no secret in the log" "$(grep -c -e '\$6\$' -e "$(cat gluur-peep.password)" ssh.txt)" 0
 kill $P; wait $P; cat ssh.txt; rm -f gluur-peep.password
 echo "== updates"
@@ -247,6 +270,6 @@ else
     [ -w /dev/kvm ] && MACHINE="$MACHINE -enable-kvm -cpu host"
 fi
 # shellcheck disable=SC2086
-timeout 800 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 512 -smp 1 -nographic -no-reboot -nic none \
+timeout 800 "$M/usr/bin/qemu-system-$ARCH" $MACHINE -m 640 -smp 1 -nographic -no-reboot -nic none \
     -kernel "$KERNEL" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1" </dev/null | tr -d '\r' | tee "out/root-$ARCH.txt"
 grep -q '^== end' "out/root-$ARCH.txt" && ! grep -q '^FAIL' "out/root-$ARCH.txt"

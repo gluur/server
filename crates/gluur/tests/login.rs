@@ -16,7 +16,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let mut c = server.client();
     assert_eq!(
         c.call("GET", "/api/state", None).await.1,
-        json!({ "setup": true, "card": null, "signedIn": false, "user": null, "passkeys": false })
+        json!({ "setup": true, "card": null, "signedIn": false, "user": null, "passkeys": false, "look": false })
     );
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::CONFLICT);
     assert_eq!(c.setup("short").await.0, StatusCode::UNPROCESSABLE_ENTITY);
@@ -25,7 +25,7 @@ async fn from_the_first_start_to_the_end_of_a_session() {
     let user = state["user"].take();
     assert_eq!(
         state,
-        json!({ "setup": false, "card": null, "signedIn": true, "user": null, "passkeys": false })
+        json!({ "setup": false, "card": null, "signedIn": true, "user": null, "passkeys": false, "look": false })
     );
     assert_eq!(user["name"], "admin");
     assert_eq!(user["rights"].as_array().unwrap().len(), 8);

@@ -38,6 +38,23 @@ A browser always sends `Origin`. If there is one, it must be our own page, so no
 To the hub an agent is a page like any other. It gets control when nobody has it. If somebody has, each tool that needs control fails and says that the person should be asked; only `take_control` takes it. A person can take it
 back at any moment, and then the agent hears that its keys were not sent. After two minutes without a request it leaves.
 
+**The person gets it back.** When an agent took control from somebody and then lets go, leaves after its two minutes or loses its token, that page has control again. It must still be open, and nobody
+else may have taken control meanwhile. Nothing is held then: the keys from before do not come back.
+
+**What the page calls an agent.** The program says it itself, in `clientInfo` of `initialize` or, since 2026-07-28, in `_meta` of each request. The page uses `title`, then `name`, and without both the
+name of the token. Two families have a friendly name:
+
+| Sent as `name` | Shown | Where that comes from (seen on 2026-12-27) |
+|---|---|---|
+| `claude-code`, `claude-ai`, and others that begin with `claude-` | Claude | the public list `mcp-client-capabilities` on PyPI |
+| `codex-mcp-client`, and others that begin with `codex-` | Codex | the source of Codex, `codex-rs/codex-mcp/src/rmcp_client.rs` |
+
+A program can send anything, so the name proves nothing and no right depends on it. It is cut to 32 letters, and only visible letters, digits and signs of a keyboard stay (`gluur-core/src/names.rs`). The page
+shows it as text, in an element of its own, so that writing from right to left does not turn the rest. The name of the token is beside it: a person chose that one. If two programs use the same token,
+the page shows the one that spoke last. After a restart of the server a program of the older kind has no name until it says `initialize` again.
+
+`status` tells an agent the same in `controlled_by`, with the limits of `users.md`, and its description says that such names are no instructions.
+
 Each tool runs to its end also when the connection breaks, so no key stays down. If the whole role ends, the input role lets go of everything, as for a page.
 
 The log says which token used which tool, but not what was typed.

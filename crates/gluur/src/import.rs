@@ -19,6 +19,7 @@ use gluur_core::net::{
     Address, Secret, Settings, Wireless, is_country, is_network_name, is_passphrase,
 };
 use gluur_core::screen::Dark;
+use gluur_core::ssh::{self, Why};
 use gluur_web::import::{self as web, Closed};
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
@@ -369,47 +370,25 @@ fn is_host_name(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
-/// Whether a file with this text lets somebody in. One wrong line makes all of it count as nothing.
-pub fn has_keys(text: &str) -> bool {
-    check_keys(text).is_ok_and(|n| n > 0)
-}
-
-/// Keys for SSH, one per line. Options before a key are refused, because they can start programs.
+/// Keys for SSH, one per line, see `gluur_core::ssh`.
 fn check_keys(text: &str) -> Result<usize, Wrong> {
-    use base64::Engine;
-    use base64::prelude::BASE64_STANDARD as BASE64;
-    const KINDS: [&str; 7] = [
-        "ssh-ed25519",
-        "ecdsa-sha2-nistp256",
-        "ecdsa-sha2-nistp384",
-        "ecdsa-sha2-nistp521",
-        "ssh-rsa",
-        "sk-ssh-ed25519@openssh.com",
-        "sk-ecdsa-sha2-nistp256@openssh.com",
-    ];
-    let mut count = 0;
-    for (i, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut words = line.split_ascii_whitespace();
-        let (kind, key) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        // The key begins with its kind, RFC 4253, 6.6.
-        let inside = BASE64.decode(key).ok();
-        let fits = inside.as_deref().and_then(|k| {
-            let (n, rest) = k.split_first_chunk::<4>()?;
-            let n = usize::try_from(u32::from_be_bytes(*n)).ok()?;
-            Some(rest.get(..n)? == kind.as_bytes() && rest.len() > n)
-        });
-        let clean = !line.chars().any(char::is_control);
-        if !KINDS.contains(&kind) || fits != Some(true) || !clean {
-            let text = "this is no public SSH key like \"ssh-ed25519 AAAA... name\"";
-            return wrong(KEYS, i + 1, text);
-        }
-        count += 1;
-    }
-    Ok(count)
+    ssh::read_new(text).map(|k| k.len()).or_else(|w| {
+        let text = match w.why {
+            Why::Private => {
+                "this is a private key. Keep it to yourself, and use the file that ends in .pub"
+            }
+            Why::Options => "options in front of a key are not possible here. Use only the key",
+            Why::Certificate => "certificates are not possible here. Use the public key",
+            Why::Dsa => "DSA keys are too weak, and SSH no longer takes them",
+            Why::Kind => "this is no public SSH key like \"ssh-ed25519 AAAA... name\"",
+            Why::Damaged => "this key is damaged. Perhaps a part of it is missing",
+            Why::Weak => "this RSA key is too short. It needs 2048 bits or more",
+            Why::Sign => "there is a sign in this line that nobody can see",
+            Why::TooLong => "this file is too large. 32 KiB are possible",
+            Why::TooMany => "these are too many keys. 50 are possible",
+        };
+        wrong(KEYS, w.line, text)
+    })
 }
 
 // ---- Files ----

@@ -5,7 +5,8 @@ import { call, problem } from "./api.js";
 import { get } from "./dom.js";
 import { answerPasskey, obstacle } from "./passkeys.js";
 
-/** @typedef {{ possible: boolean, on: boolean, keys: boolean, root: boolean, works: boolean, first: { me: boolean, name: string } | null, passkey: boolean }} Ssh */
+/** @typedef {{ name: string, kind: string, print: string }} SshKey */
+/** @typedef {{ possible: boolean, on: boolean, keys: boolean, builtIn: boolean, damaged: boolean, list: SshKey[], root: boolean, works: boolean, first: { me: boolean, name: string } | null, passkey: boolean }} Ssh */
 
 const section = get("ssh", HTMLElement);
 const wrong = get("ssh-problem", HTMLElement);
@@ -18,7 +19,7 @@ function whose({ first, root, keys }) {
   const { me, name } = first;
   if (root) {
     return me
-      ? "The password of root is your password. When you change yours under \u201cPassword\u201d, root has the new one too, and open SSH connections end."
+      ? "The password of root is your password. When you change yours under \u201cYour account\u201d, root has the new one too, and open SSH connections end."
       : `The password of root is the one of ${name}, the first administrator. When ${name} gets another password, root has the new one too, and open SSH connections end.`;
   }
   const how = me
@@ -49,7 +50,8 @@ function show(s) {
   get("ssh-free-keys", HTMLElement).textContent = s.keys ? "SSH takes only keys now." : "Nobody can log in with SSH now.";
   get("ssh-on-part", HTMLElement).hidden = s.on;
   get("ssh-off", HTMLElement).hidden = !s.on && s.works;
-  get("ssh-passkey", HTMLElement).hidden = !s.passkey || Boolean(obstacle());
+  for (const b of section.querySelectorAll(".by-passkey")) /** @type {HTMLElement} */ (b).hidden = !s.passkey || Boolean(obstacle());
+  showKeys(s);
   get("ssh-broken", HTMLElement).hidden = s.works;
 }
 
@@ -67,12 +69,14 @@ async function done(r, failed) {
     show(r.data);
     get("ssh-on-part", HTMLDetailsElement).open = false;
     get("ssh-free-part", HTMLDetailsElement).open = false;
+    said.textContent = "";
     return "";
   }
   await showSsh(true);
   switch (r.error) {
     case "system": return failed;
     case "ssh-nobody": return "Nobody could log in: root has no password yet, and there is no key. The first administrator must log in with the password once.";
+    case "gone": return "This key is no longer there.";
     case "state": return "Somebody else is the first administrator now.";
     default: return problem(r, "The password is not right.");
   }
@@ -90,18 +94,126 @@ export const sshOff = async () => done(await call("POST", "/api/ssh", { on: fals
 export const sshTake = async (password) => done(await call("POST", "/api/ssh/root", { password }, TIME),
   "The device could not give root your password, so root has none. The log of the device says why.");
 
-get("ssh-passkey", HTMLButtonElement).addEventListener("click", async () => {
-  const button = get("ssh-passkey", HTMLButtonElement);
-  const text = /** @type {HTMLElement} */ (get("ssh-on", HTMLFormElement).querySelector(".problem"));
-  text.textContent = "";
-  button.disabled = true;
-  const asked = await call("POST", "/api/ssh/confirm", {});
-  const passkey = asked.ok ? await answerPasskey(asked.data.question) : null;
-  if (!asked.ok) text.textContent = problem(asked, "");
-  else if (!passkey) text.textContent = "Nothing was changed. Try again, or use the password.";
-  else {
-    const r = await call("POST", "/api/ssh", { on: true, passkey }, TIME);
-    text.textContent = r.error === "wrong" ? "This is not a passkey of yours. Use the password." : await done(r, NOT_ON);
-  }
-  button.disabled = false;
+// ---- Keys ----
+
+const said = get("ssh-key-said", HTMLElement);
+const goneForm = get("ssh-key-gone", HTMLFormElement);
+/** The one that somebody wants to remove. @type {SshKey | undefined} */
+let going;
+
+/** @param {string} kind */
+function shownKind(kind) {
+  const [, curve] = /nistp(\d+)/.exec(kind) ?? [];
+  const name = kind.includes("ed25519") ? "Ed25519" : curve ? `ECDSA ${curve}` : "RSA";
+  return kind.startsWith("sk-") ? `${name}, on a security key` : name;
+}
+
+/** @param {Ssh} s */
+function showKeys(s) {
+  get("ssh-built-in", HTMLElement).hidden = !s.builtIn;
+  get("ssh-damaged", HTMLElement).hidden = !s.damaged;
+  goneForm.hidden = true;
+  get("ssh-list", HTMLElement).replaceChildren(...s.list.map((key) => {
+    const [item, about, name, kind, print, button] = ["li", "div", "bdi", "span", "span", "button"].map((e) => document.createElement(e));
+    const label = key.name || "without a name";
+    name.textContent = label;
+    kind.textContent = shownKind(key.kind);
+    print.textContent = key.print;
+    print.className = "print";
+    button.textContent = "Remove";
+    button.setAttribute("aria-label", `Remove the key ${label}`);
+    /** @type {HTMLButtonElement} */ (button).type = "button";
+    button.addEventListener("click", () => {
+      going = key;
+      goneForm.reset();
+      /** @type {HTMLElement} */ (goneForm.querySelector(".problem")).textContent = "";
+      get("ssh-gone-name", HTMLElement).textContent = `\u201c${label}\u201d`;
+      get("ssh-last", HTMLElement).hidden = s.root || s.builtIn || s.list.length > 1 || !s.on;
+      goneForm.hidden = false;
+      get("ssh-gone-password", HTMLInputElement).focus();
+    });
+    about.append(name, kind, print);
+    item.append(about, button);
+    return item;
+  }));
+}
+get("ssh-gone-cancel", HTMLButtonElement).addEventListener("click", () => {
+  goneForm.hidden = true;
 });
+
+const NOT_KEPT = "The device did not confirm that. Look at the list, and at the log of the device.";
+
+/** What is wrong with the text. @param {{ line?: number, why?: string }} data */
+function wrongKey({ line, why }) {
+  const text = {
+    none: "Paste a public key, or choose a file with one.",
+    private: PRIVATE,
+    options: "There is something in front of the key. Use only the key: ssh-ed25519 AAAA\u2026",
+    certificate: "This is a certificate. Use the public key.",
+    dsa: "This is a DSA key. They are too weak, and SSH no longer takes them.",
+    damaged: "This key is not complete, or something in it was changed. Copy it again.",
+    weak: "This RSA key is too short. It needs 2048 bits or more.",
+    sign: "There is a sign in this line that nobody can see. Copy the key again.",
+    long: "This is too much text. 32 KiB are possible.",
+    many: "These are too many keys. 50 are possible.",
+  }[why ?? ""] ?? "This is no public SSH key. It looks like this: ssh-ed25519 AAAA\u2026 me@laptop";
+  return line ? `Line ${line}: ${text} Nothing was added.` : text;
+}
+const PRIVATE = "This is a private key. Keep it to yourself and add the file that ends in .pub.";
+
+/** @param {object} own the password or the answer of a passkey */
+async function addKeys(own) {
+  const field = get("ssh-key-text", HTMLTextAreaElement);
+  const files = get("ssh-key-file", HTMLInputElement);
+  const file = files.files?.[0];
+  if (field.value.trim() && file) return "Paste a key or choose a file, not both.";
+  if (file && file.size > 32768) return wrongKey({ why: "long" });
+  const text = file ? await file.text().catch(() => "") : field.value;
+  // A secret does not even go to the device.
+  if (/^\s*-----BEGIN.*PRIVATE KEY|^PuTTY-User-Key-File/m.test(text)) {
+    field.value = files.value = "";
+    return PRIVATE;
+  }
+  const r = await call("POST", "/api/ssh/keys", { text, ...own }, TIME);
+  if (r.error === "key") return wrongKey(r.data);
+  const problem = await done(r, NOT_KEPT);
+  if (problem) return problem;
+  const { added, old } = r.data.done;
+  const names = old.map((/** @type {SshKey} */ k) => `\u201c${k.name || k.print}\u201d`).join(", ");
+  const there = names ? `Already there: ${names}.` : "";
+  said.textContent = [added ? `${added === 1 ? "The key was" : `${added} keys were`} added.` : "Nothing was added.", there].filter(Boolean).join(" ");
+  get("ssh-key", HTMLFormElement).reset();
+  get("ssh-key-part", HTMLDetailsElement).open = false;
+  return "";
+}
+
+/** @param {object} own */
+async function removeKey(own) {
+  const problem = await done(await call("POST", "/api/ssh/keys/remove", { print: going?.print, ...own }, TIME), NOT_KEPT);
+  if (!problem) said.textContent = "The key was removed.";
+  return problem;
+}
+
+/** @param {string} password */
+export const sshAddKeys = (password) => addKeys({ password });
+/** @param {string} password */
+export const sshRemoveKey = (password) => removeKey({ password });
+
+/** @param {string} form @param {(own: object) => Promise<string>} send */
+function byPasskey(form, send) {
+  const button = /** @type {HTMLButtonElement} */ (get(form, HTMLFormElement).querySelector(".by-passkey"));
+  const text = /** @type {HTMLElement} */ (get(form, HTMLFormElement).querySelector(".problem"));
+  button.addEventListener("click", async () => {
+    text.textContent = "";
+    button.disabled = true;
+    const asked = await call("POST", "/api/ssh/confirm", {});
+    const passkey = asked.ok ? await answerPasskey(asked.data.question) : null;
+    if (!asked.ok) text.textContent = problem(asked, "");
+    else if (!passkey) text.textContent = "Nothing was changed. Try again, or use the password.";
+    else text.textContent = (await send({ passkey })).replace("The password is not right.", "This is not a passkey of yours. Use the password.");
+    button.disabled = false;
+  });
+}
+byPasskey("ssh-on", async (own) => done(await call("POST", "/api/ssh", { on: true, ...own }, TIME), NOT_ON));
+byPasskey("ssh-key", addKeys);
+byPasskey("ssh-key-gone", removeKey);

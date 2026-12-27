@@ -60,6 +60,8 @@ const TABLE: &[Row] = &[
     ("post", "/api/ssh", Ok(&["everything"])),
     ("post", "/api/ssh/confirm", Ok(&["everything"])),
     ("post", "/api/ssh/root", Ok(&["everything"])),
+    ("post", "/api/ssh/keys", Ok(&["everything"])),
+    ("post", "/api/ssh/keys/remove", Ok(&["everything"])),
     ("get", "/api/update", Ok(&["updates"])),
     ("put", "/api/update", Ok(&["updates"])),
     ("post", "/api/update/permit", Ok(&["updates"])),

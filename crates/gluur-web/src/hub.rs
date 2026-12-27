@@ -71,6 +71,8 @@ pub struct Screen {
 pub struct Desk {
     /// The only page whose keys, mouse and power presses count.
     pub controller: Option<PageId>,
+    /// The same, for people.
+    pub who: Option<Who>,
     /// The input role is there and has let go of everything: it says so with its first message. Not while it is so slow that input
     /// gets lost.
     pub ready: bool,
@@ -95,6 +97,25 @@ impl Desk {
     pub fn works(&self) -> bool {
         self.ready && self.heard
     }
+}
+
+/// Who is behind a page, to show it to others. No right depends on any of this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    /// The number of the user.
+    pub user: String,
+    /// The name of the user.
+    pub person: String,
+    /// `None`: a person with a browser.
+    pub program: Option<Program>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// What it calls itself, which can be anything. Already cleaned, and empty when it says nothing.
+    pub name: String,
+    /// The name that a person gave its token.
+    pub token: String,
 }
 
 /// Who uses the device, for its tiny screen. No names.
@@ -139,6 +160,7 @@ pub enum ToHub {
         session: String,
         /// The name of the user, for the log.
         user: String,
+        who: Who,
         /// The user may use keyboard and mouse, so the page gets control if nobody has it.
         types: bool,
         remote: IpAddr,
@@ -172,6 +194,11 @@ pub enum ToHub {
     /// The page's own connection is too slow. It skips pictures until a complete one.
     Late {
         page: PageId,
+    },
+    /// A program calls itself something else now.
+    Named {
+        page: PageId,
+        name: String,
     },
     /// The page wants to control the computer.
     Control {
@@ -220,6 +247,7 @@ pub enum ToHub {
 struct Page {
     session: String,
     user: String,
+    who: Who,
     remote: IpAddr,
     pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
@@ -375,6 +403,8 @@ pub struct Hub {
     used: watch::Sender<Used>,
     /// Who had control last: the user, since when, and until when.
     last_control: Option<(String, Instant, Instant)>,
+    /// A program took control from the person at this page, who gets it back afterwards.
+    lent: Option<PageId>,
     pages: HashMap<PageId, Page>,
     video: Option<VideoRole>,
     input: Option<InputRole>,
@@ -426,6 +456,7 @@ impl Hub {
             desk,
             used,
             last_control: None,
+            lent: None,
             pages: HashMap::new(),
             video: None,
             input: None,
@@ -558,12 +589,14 @@ impl Hub {
                 remote,
                 pictures,
                 accepted,
+                who,
             } => {
                 let ok = self.pages.len() < PAGES_MAX;
                 if ok {
                     let p = Page {
                         session,
                         user,
+                        who,
                         remote,
                         pictures,
                         viewer: None,
@@ -588,7 +621,11 @@ impl Hub {
                         ended(v);
                     }
                     if self.controller() == Some(page) {
-                        self.give_control(None);
+                        let back = self.lent.take().filter(|p| self.pages.contains_key(p));
+                        if let Some(p) = back.and_then(|p| self.pages.get(&p)) {
+                            p.log("controls the computer again");
+                        }
+                        self.give_control(back);
                     }
                 }
             }
@@ -648,6 +685,16 @@ impl Hub {
                     p.ask(&mut self.wanted, self.watching <= 1, now);
                 }
             }
+            ToHub::Named { page, name } => {
+                if let Some(p) = self
+                    .pages
+                    .get_mut(&page)
+                    .and_then(|p| p.who.program.as_mut())
+                {
+                    p.name = name;
+                    self.show_who();
+                }
+            }
             ToHub::Control { page, again } => {
                 let Some(me) = self.pages.get(&page) else {
                     return;
@@ -655,7 +702,19 @@ impl Hub {
                 let old = self.controller();
                 let mine = |p: PageId| self.pages.get(&p).is_some_and(|p| p.session == me.session);
                 if old != Some(page) && (!again || old.is_none_or(mine)) {
-                    me.log("controls the computer now");
+                    match &me.who.program {
+                        Some(p) if !p.name.is_empty() => {
+                            me.log(&format!("controls the computer now, as {:?}", p.name));
+                        }
+                        _ => me.log("controls the computer now"),
+                    }
+                    let person =
+                        |p: &PageId| self.pages.get(p).is_some_and(|p| p.who.program.is_none());
+                    if me.who.program.is_none() || old.is_none() {
+                        self.lent = None;
+                    } else if old.as_ref().is_some_and(person) {
+                        self.lent = old;
+                    }
                     self.give_control(Some(page));
                 }
             }
@@ -767,8 +826,15 @@ impl Hub {
     fn give_control(&mut self, page: Option<PageId>) {
         self.release();
         let heard = self.has_heard(page);
-        self.show_desk(|d| (d.controller, d.heard) = (page, heard));
+        let who = page.and_then(|p| self.pages.get(&p)).map(|p| p.who.clone());
+        self.show_desk(|d| (d.controller, d.heard, d.who) = (page, heard, who));
         self.note_use(page, Instant::now());
+    }
+
+    fn show_who(&self) {
+        let page = self.controller().and_then(|p| self.pages.get(&p));
+        let who = page.map(|p| p.who.clone());
+        self.show_desk(|d| d.who = who);
     }
 
     fn note_use(&mut self, page: Option<PageId>, now: Instant) {

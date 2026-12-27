@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::input::{MOUSE_MAX, ToInput};
 use gluur_core::media::Image;
+use gluur_core::names;
 use gluur_core::power::{Busy, Press, Usb};
 use gluur_core::video::{Mode, Quality, Signal, Why};
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot, watch};
@@ -15,7 +16,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::hub::{Desk, PICTURES_WAITING, PageId, ToHub};
+use crate::hub::{Desk, PICTURES_WAITING, PageId, Program, ToHub, Who};
 use crate::keys::Key;
 use crate::live;
 use crate::rights::Rights;
@@ -53,6 +54,8 @@ pub struct Agents {
     camera: Semaphore,
     /// The same for everything that needs control.
     turns: Semaphore,
+    /// What the programs call themselves, for each token. They say it at the beginning, or each time.
+    names: Mutex<HashMap<String, String>>,
     /// When a stranger was in the log last.
     logged: Mutex<Option<Instant>>,
 }
@@ -60,6 +63,8 @@ pub struct Agents {
 struct Seat {
     page: PageId,
     used: watch::Sender<()>,
+    /// The hub knows this name.
+    name: String,
 }
 
 /// A page that leaves the hub in any case.
@@ -94,12 +99,40 @@ pub enum Button {
     Middle = 4,
 }
 
+/// So many names are kept. That is more than there can be tokens in use, and removed ones must not add up for ever.
+const NAMES: usize = 200;
+const NAME_MAX: usize = 32;
+
+/// The name to show for a program. It chooses its own, so this proves nothing.
+pub fn shown_name(name: &str, title: &str) -> String {
+    let id = name.to_ascii_lowercase();
+    let is = |start: &str| id == start || id.starts_with(&format!("{start}-"));
+    // See notes/mcp.md for where these names come from.
+    if is("claude") {
+        return "Claude".into();
+    }
+    if is("codex") {
+        return "Codex".into();
+    }
+    let title = names::clean(title, NAME_MAX);
+    if title.is_empty() {
+        names::clean(name, NAME_MAX)
+    } else {
+        title
+    }
+}
+
 impl Agents {
+    fn names(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn new() -> Self {
         Agents {
             seats: Mutex::default(),
             camera: Semaphore::new(1),
             turns: Semaphore::new(1),
+            names: Mutex::default(),
             logged: Mutex::default(),
         }
     }
@@ -134,6 +167,20 @@ impl Agents {
 }
 
 impl Agent {
+    /// What the program says about itself.
+    pub fn is_called(&self, name: &str, title: &str) {
+        let mut names = self.app.agents.names();
+        if names.len() >= NAMES && !names.contains_key(&self.who.id) {
+            names.clear();
+        }
+        names.insert(self.who.id.clone(), shown_name(name, title));
+    }
+
+    fn name(&self) -> String {
+        let names = self.app.agents.names();
+        names.get(&self.who.id).cloned().unwrap_or_default()
+    }
+
     async fn join(
         &self,
         types: bool,
@@ -145,6 +192,14 @@ impl Agent {
             page,
             session: self.who.id.clone(),
             user: self.who.name.clone(),
+            who: Who {
+                user: self.who.user.clone(),
+                person: self.who.person.clone(),
+                program: Some(Program {
+                    name: self.name(),
+                    token: self.who.token.clone().unwrap_or_default(),
+                }),
+            },
             types,
             remote: self.remote,
             pictures,
@@ -169,10 +224,18 @@ impl Agent {
     /// The page of this token. It stays between the requests, so that keys come from the same one that has control.
     async fn seat(&self) -> Result<PageId, Problem> {
         self.allowed()?;
-        if let Some(s) = self.app.agents.seats().get(&self.who.id)
-            && s.used.send(()).is_ok()
-        {
-            return Ok(s.page);
+        let name = self.name();
+        let mut renamed = false;
+        let there = self.app.agents.seats().get_mut(&self.who.id).and_then(|s| {
+            renamed = s.name != name;
+            s.name.clone_from(&name);
+            s.used.send(()).is_ok().then_some(s.page)
+        });
+        if let Some(page) = there {
+            if renamed {
+                self.send(ToHub::Named { page, name }).await?;
+            }
+            return Ok(page);
         }
         let (joined, _) = self.join(self.who.rights.has(Rights::INPUT)).await?;
         let page = joined.page;
@@ -193,7 +256,7 @@ impl Agent {
         self.app
             .agents
             .seats()
-            .insert(self.who.id.clone(), Seat { page, used });
+            .insert(self.who.id.clone(), Seat { page, used, name });
         Ok(page)
     }
 
@@ -273,7 +336,7 @@ impl Agent {
         let page = self.control(false).await?;
         self.listens(page).await.map_err(|()| ASLEEP)?;
         match self.app.desk.borrow().usb {
-            None => Err("This device has no keyboard and mouse for the computer.".into()),
+            None => Err("Keyboard and mouse for the computer are not set up on this device.".into()),
             Some(Usb::Unplugged) => {
                 Err("The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.".into())
             }

@@ -504,7 +504,12 @@ pub struct SessionInfo {
 pub struct SignedIn {
     pub id: String,
     pub user: String,
+    /// For the log: the user, and which token.
     pub name: String,
+    /// The name of the user alone.
+    pub person: String,
+    /// The name of the token, if this is a program.
+    pub token: Option<String>,
     pub rights: Rights,
     /// The permissions that this board has at all.
     pub offered: Rights,
@@ -1494,6 +1499,8 @@ impl Auth {
             id: s.id.clone(),
             user: s.user.clone(),
             name: user.name.clone(),
+            person: user.name.clone(),
+            token: None,
             rights: user.rights,
             offered: self.offered,
             alive: s.alive.subscribe(),
@@ -1610,6 +1617,8 @@ impl Auth {
             id: format!("token {}", token.id),
             user: user.id.clone(),
             name: format!("{} with the token {}", user.name, token.name),
+            person: user.name.clone(),
+            token: Some(token.name.clone()),
             rights: user.rights.without(Rights::USERS),
             offered: self.offered,
             alive: used.alive.subscribe(),

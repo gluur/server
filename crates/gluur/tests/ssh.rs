@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD as BASE64;
 use common::{PASSWORD, PROGRAM, Server, eventually, user};
 use device::{Device, openssl};
 use gluur_client::Client;
@@ -212,6 +214,8 @@ async fn a_token_for_programs_gives_no_access() {
         ("GET", "/api/ssh"),
         ("POST", "/api/ssh"),
         ("POST", "/api/ssh/root"),
+        ("POST", "/api/ssh/keys"),
+        ("POST", "/api/ssh/keys/remove"),
     ] {
         let body = (method == "POST").then(|| json!({}));
         let r = agent.call(method, path, body).await;
@@ -497,7 +501,7 @@ async fn the_import_sets_root_and_the_server_keeps_it() {
     let shown = ssh(&mut c).await;
     assert_eq!(
         shown,
-        json!({ "possible": true, "on": true, "keys": false, "root": true, "works": true, "first": { "me": true, "name": "Anna" }, "passkey": false })
+        json!({ "possible": true, "on": true, "keys": false, "root": true, "works": true, "first": { "me": true, "name": "Anna" }, "passkey": false, "builtIn": false, "damaged": false, "list": [] })
     );
     assert_eq!(d.root().unwrap(), before);
 }
@@ -512,4 +516,309 @@ fn both_options_are_needed() {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("--system-changed"));
     }
+}
+
+/// Makes a key with the real program. Gives the public line and the secret file.
+fn keygen(d: &Device, kind: &str, bits: Option<&str>, name: &str) -> (String, PathBuf) {
+    let file = d.path(&format!("key-{kind}-{}", bits.unwrap_or_default()));
+    let mut c = Command::new("ssh-keygen");
+    c.args(["-q", "-t", kind, "-N", "", "-C", name, "-f"])
+        .arg(&file);
+    if let Some(b) = bits {
+        c.args(["-b", b]);
+    }
+    assert!(c.status().expect("ssh-keygen").success(), "{kind}");
+    let public = fs::read_to_string(file.with_extension("pub")).unwrap();
+    (public.trim_end().to_owned(), file)
+}
+
+/// The fingerprint as the real program shows it.
+fn print_of(d: &Device, line: &str) -> String {
+    let file = d.path("one.pub");
+    fs::write(&file, format!("{line}\n")).unwrap();
+    let mut c = Command::new("ssh-keygen");
+    let r = c.args(["-l", "-f"]).arg(&file).output().unwrap();
+    assert!(r.status.success(), "{line}");
+    let text = String::from_utf8(r.stdout).unwrap();
+    text.split(' ').nth(1).unwrap().to_owned()
+}
+
+async fn add(c: &mut Client, text: &str, password: &str) -> Answer {
+    let body = json!({ "text": text, "password": password });
+    c.call("POST", "/api/ssh/keys", Some(body)).await
+}
+
+async fn remove(c: &mut Client, print: &str, password: &str) -> Answer {
+    let body = json!({ "print": print, "password": password });
+    c.call("POST", "/api/ssh/keys/remove", Some(body)).await
+}
+
+#[tokio::test]
+async fn keys_of_every_good_kind_are_added_and_removed() {
+    let mut d = Device::new();
+    let mut c = d.server.owner().await;
+    d.root_is(Some(PASSWORD));
+    has_run(&mut c).await;
+    let mut lines: Vec<_> = [
+        ("ed25519", None),
+        ("ecdsa", Some("256")),
+        ("ecdsa", Some("384")),
+        ("ecdsa", Some("521")),
+        ("rsa", Some("2048")),
+        ("rsa", Some("4096")),
+    ]
+    .iter()
+    .map(|(kind, bits)| keygen(&d, kind, *bits, &format!("{kind} of Zo\u{eb}")).0)
+    .collect();
+    // These need a real security key, so they are only read by the real program and not made by it.
+    let part = |b: &[u8]| [&(b.len() as u32).to_be_bytes()[..], b].concat();
+    let sk = |kind: &str, parts: &[&[u8]]| {
+        let data: Vec<u8> = parts.iter().flat_map(|p| part(p)).collect();
+        format!("{kind} {} on my keyring", BASE64.encode(data))
+    };
+    let inside = |line: &str| BASE64.decode(line.split(' ').nth(1).unwrap()).unwrap();
+    let (ed, ec) = (inside(&lines[0]), inside(&lines[1]));
+    let (a, b) = (
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    );
+    lines.push(sk(a, &[a.as_bytes(), &ed[ed.len() - 32..], b"ssh:"]));
+    lines.push(sk(
+        b,
+        &[b.as_bytes(), b"nistp256", &ec[ec.len() - 65..], b"ssh:"],
+    ));
+
+    let text = lines.join("\r\n") + "\r\n";
+    is(
+        &add(&mut c, &text, "a wrong password").await,
+        StatusCode::FORBIDDEN,
+        "wrong",
+    );
+    assert_eq!(d.read("system/authorized_keys"), None);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let r = add(&mut c, &text, PASSWORD).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    assert_eq!(r.1["done"], json!({ "added": 8, "old": [] }));
+    let list = r.1["list"].as_array().unwrap();
+    for (line, shown) in lines.iter().zip(list) {
+        assert_eq!(shown["print"], json!(print_of(&d, line)), "{line}");
+        let words: Vec<_> = line.splitn(3, ' ').collect();
+        assert_eq!(
+            (&shown["kind"], &shown["name"]),
+            (&json!(words[0]), &json!(words[2]))
+        );
+    }
+    // Neither the keys nor their file turn SSH on.
+    assert_eq!((&r.1["on"], &r.1["keys"]), (&json!(false), &json!(true)));
+    assert_eq!(d.read("system/ssh").unwrap(), "off\n");
+    let file = d.read("system/authorized_keys").unwrap();
+    assert_eq!(file, lines.join("\n") + "\n");
+    let mode = fs::metadata(d.path("system/authorized_keys")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    let log = d.server.output.text();
+    assert!(log.contains("\"admin\" adds a key for SSH: ssh-ed25519 SHA256:"));
+
+    // The same one again, with another name.
+    let same = lines[0].replace(" ed25519 of Zo\u{eb}", " new name");
+    let r = add(&mut c, &same, PASSWORD).await;
+    let old = json!([{ "name": "ed25519 of Zo\u{eb}", "print": print_of(&d, &same) }]);
+    assert_eq!(r.1["done"], json!({ "added": 0, "old": old }));
+    assert_eq!(d.read("system/authorized_keys").unwrap(), file);
+
+    d.restart();
+    let mut c = d.server.client();
+    c.login(PASSWORD).await;
+    assert_eq!(ssh(&mut c).await["list"].as_array().unwrap().len(), 8);
+    let print = print_of(&d, &lines[2]);
+    is(
+        &remove(&mut c, &print, "a wrong password").await,
+        StatusCode::FORBIDDEN,
+        "wrong",
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let r = remove(&mut c, &print, PASSWORD).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    lines.remove(2);
+    assert_eq!(
+        d.read("system/authorized_keys").unwrap(),
+        lines.join("\n") + "\n"
+    );
+    is(
+        &remove(&mut c, &print, PASSWORD).await,
+        StatusCode::NOT_FOUND,
+        "gone",
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_key_changes_nothing_and_is_not_repeated() {
+    let d = Device::new();
+    let mut c = d.server.owner().await;
+    d.root_is(Some(PASSWORD));
+    let (good, secret) = keygen(&d, "ed25519", None, "me");
+    let secret = fs::read_to_string(secret).unwrap();
+    let (weak, _) = keygen(&d, "rsa", Some("1024"), "old");
+    let (curve, _) = keygen(&d, "ecdsa", Some("256"), "me");
+    let r = add(&mut c, &good, PASSWORD).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    let before = d.read("system/authorized_keys").unwrap();
+    let many: String = (0..50u8)
+        .map(|n| {
+            let data = [&[0, 0, 0, 11][..], b"ssh-ed25519", &[0, 0, 0, 32], &[n; 32]].concat();
+            format!("ssh-ed25519 {}\n", BASE64.encode(data))
+        })
+        .collect();
+    let other = curve.replace("ecdsa-sha2-nistp256 ", "ssh-ed25519 ");
+    let ok = curve.as_str();
+    for (text, line, why) in [
+        (secret.clone(), 1, "private"),
+        (format!("{ok}\n{secret}"), 2, "private"),
+        (
+            "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n".into(),
+            1,
+            "private",
+        ),
+        (format!("{ok}\n\ncommand=\"/bin/sh\" {good}"), 3, "options"),
+        (format!("{ok}\n{}", &good[..60]), 2, "damaged"),
+        (other, 1, "damaged"),
+        (weak, 1, "weak"),
+        ("ssh-dss AAAAB3NzaC1kc3M= me".into(), 1, "dsa"),
+        (
+            "ssh-ed25519-cert-v01@openssh.com AAAA me".into(),
+            1,
+            "certificate",
+        ),
+        (format!("{ok}\u{1b}[2J"), 1, "sign"),
+        ("hello".into(), 1, "kind"),
+        (String::new(), 0, "none"),
+        ("\n# only this\n".into(), 0, "none"),
+        ("x".repeat(33 * 1024), 1, "long"),
+        (many, 0, "many"),
+    ] {
+        let r = add(&mut c, &text, PASSWORD).await;
+        assert_eq!(
+            r,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "key", "line": line, "why": why })
+            )
+        );
+        assert_eq!(d.read("system/authorized_keys").unwrap(), before, "{why}");
+    }
+    let r = add(&mut c, &"x".repeat(90 * 1024), PASSWORD).await;
+    assert_eq!(r.0, StatusCode::PAYLOAD_TOO_LARGE);
+    let log = d.server.output.text();
+    let inside: Vec<_> = secret.lines().collect();
+    assert!(inside.len() > 3 && inside.iter().all(|l| !log.contains(l)));
+    // A damaged file counts as nothing. The page says so, and a new key replaces it.
+    fs::write(
+        d.path("system/authorized_keys"),
+        format!("{before}rubbish\n"),
+    )
+    .unwrap();
+    assert_eq!(turn(&mut c, true, PASSWORD).await.0, StatusCode::OK);
+    let shown = ssh(&mut c).await;
+    assert_eq!(
+        (&shown["damaged"], &shown["keys"], &shown["list"]),
+        (&json!(true), &json!(false), &json!([]))
+    );
+    let r = add(&mut c, &curve, PASSWORD).await;
+    assert_eq!((r.0, &r.1["damaged"]), (StatusCode::OK, &json!(false)));
+    assert_eq!(
+        d.read("system/authorized_keys").unwrap(),
+        format!("{curve}\n")
+    );
+}
+
+#[tokio::test]
+async fn the_last_key_takes_ssh_with_it_when_root_has_no_password() {
+    let d = Device::new();
+    let mut c = d.server.owner().await;
+    d.root_is(Some(PASSWORD));
+    let (one, two) = (
+        keygen(&d, "ed25519", None, "one").0,
+        keygen(&d, "ecdsa", Some("256"), "two").0,
+    );
+    let r = add(&mut c, &format!("{one}\n{two}"), PASSWORD).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    assert_eq!(turn(&mut c, true, PASSWORD).await.0, StatusCode::OK);
+    let me = id(&mut c).await;
+    let mut anna = second_administrator(&mut c).await;
+    let body = json!({ "password": PASSWORD });
+    let path = format!("/api/users/{me}");
+    assert_eq!(
+        anna.call("DELETE", &path, Some(body)).await.0,
+        StatusCode::OK
+    );
+    d.root_is(None);
+    // With keys it stays on, and with one of them too.
+    let r = remove(&mut anna, &print_of(&d, &one), PASSWORD).await;
+    assert_eq!((r.0, &r.1["on"]), (StatusCode::OK, &json!(true)), "{}", r.1);
+    let r = remove(&mut anna, &print_of(&d, &two), PASSWORD).await;
+    assert_eq!(
+        (r.0, &r.1["on"]),
+        (StatusCode::OK, &json!(false)),
+        "{}",
+        r.1
+    );
+    assert_eq!(r.1["works"], true, "off came before the key was gone");
+    assert_eq!(d.read("system/ssh").unwrap(), "off\n");
+    assert_eq!(d.read("system/authorized_keys"), None);
+}
+
+#[tokio::test]
+async fn a_key_on_the_card_keeps_ssh_as_it_is() {
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
+    let d = Device::prepared(|dir| {
+        fs::create_dir(dir.join("system")).unwrap();
+        fs::write(
+            dir.join("system/authorized_keys"),
+            format!("# mine\n{key}\n"),
+        )
+        .unwrap();
+    });
+    let mut c = d.server.owner().await;
+    d.root_is(Some(PASSWORD));
+    let shown = ssh(&mut c).await;
+    assert_eq!(
+        (&shown["on"], &shown["list"][0]["name"]),
+        (&json!(true), &json!("me"))
+    );
+    // Root has a password, so somebody can still log in without the key.
+    let r = remove(&mut c, &print_of(&d, key), PASSWORD).await;
+    assert_eq!((r.0, &r.1["on"]), (StatusCode::OK, &json!(true)), "{}", r.1);
+    // A power cut before the file is stored, or a system that fails: nothing is half there.
+    d.mode("fail");
+    let r = add(&mut c, key, PASSWORD).await;
+    is(&r, StatusCode::BAD_GATEWAY, "system");
+    assert_eq!(
+        d.read("system/authorized_keys").unwrap(),
+        format!("{key}\n")
+    );
+}
+
+#[tokio::test]
+async fn keys_are_only_for_administrators_with_a_browser() {
+    let d = Device::new();
+    let mut c = d.server.owner().await;
+    let less: Vec<_> = Rights::NAMES
+        .iter()
+        .map(|(_, n)| *n)
+        .filter(|n| *n != "settings")
+        .collect();
+    let mut anna = user(&mut c, "Anna", &less).await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
+    let r = add(&mut anna, key, PASSWORD).await;
+    is(&r, StatusCode::FORBIDDEN, "rights");
+    let r = remove(&mut anna, "x", PASSWORD).await;
+    is(&r, StatusCode::FORBIDDEN, "rights");
+    assert_eq!(d.read("system/authorized_keys"), None);
+    // On a device that does not want this there is nothing.
+    let server = Server::start();
+    let mut c = server.owner().await;
+    is(
+        &add(&mut c, key, PASSWORD).await,
+        StatusCode::CONFLICT,
+        "no-ssh",
+    );
 }

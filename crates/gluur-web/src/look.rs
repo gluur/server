@@ -92,6 +92,10 @@ impl Look {
         Ok(())
     }
 
+    pub fn is_possible(&self) -> bool {
+        self.info.possible
+    }
+
     /// `false`: updates are not possible here.
     pub fn set(&self, on: bool) -> std::io::Result<bool> {
         if on && !self.info.possible {

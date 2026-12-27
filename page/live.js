@@ -15,10 +15,11 @@ const MEANWHILE = 1000;
 /** @typedef {"short" | "long" | "reset"} Press */
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean, button: boolean, reset: boolean }} Power */
-/** @typedef {{ mine: boolean, taken: boolean, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
+/** @typedef {{ program: boolean, own: boolean, name?: string, token?: string }} Who as far as this user may know */
+/** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, ready: false, power: null, usb: null, drive: null, quality: null };
+const NOBODY = { mine: false, taken: false, who: null, ready: false, power: null, usb: null, drive: null, quality: null };
 
 export class Live {
   /**

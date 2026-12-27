@@ -27,7 +27,7 @@ The same file once more is a new wish when the first one was removed: the owner 
 - The country for the radio is a file of its own, `net/country`. The version before does not know it, and must still be able to read the network settings after an update that failed.
 - A password hash must have the cost of our own. Another one would take another time to check, which would tell a stranger that the user exists.
 - `[ssh] enabled = true` needs a way to log in: a key, now or from before, or a password of root. That is `[admin]` with `password`, or one from before if there is no `[admin]`.
-- Keys for SSH may have no options, because these can start programs.
+- Keys for SSH follow the same rules as in the page, see `ssh.md`. They may have no options, because these can start programs.
 
 ## Without `[admin]`
 

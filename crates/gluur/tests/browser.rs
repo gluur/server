@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use common::{Dir, Output, PASSWORD, Server, code_of, eventually, lines};
+use common::{Dir, Output, PASSWORD, Server, a_moment, code_of, eventually, lines};
 use device::Device;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -234,6 +234,30 @@ impl Tab {
         self.call("Input.dispatchMouseEvent", p).await;
     }
 
+    /// Opens this page of the settings, as a person does: `video`, `account`, `users`, `agents`, `network`, `device` or `updates`.
+    async fn settings(&mut self, page: &str) {
+        // The page may still be loading.
+        self.until("document.querySelector('#settings') !== null")
+            .await;
+        if self.js("document.querySelector('#settings').open").await == false {
+            self.click("#settings-open").await;
+        }
+        // On a small screen the menu is a page of its own.
+        if self
+            .js("document.querySelector('#settings-back').checkVisibility()")
+            .await
+            == true
+        {
+            self.click("#settings-back").await;
+        }
+        self.click(&format!("#menu a[href='#settings/{page}']"))
+            .await;
+        self.until(&format!(
+            "document.querySelector('#page-{page}').checkVisibility()"
+        ))
+        .await;
+    }
+
     /// Opens a folded part of the settings, as a person does.
     async fn unfold(&mut self, inside: &str) {
         let s = json!(inside);
@@ -269,9 +293,10 @@ impl Tab {
     async fn key(&mut self, kind: &str, code: &str, key: &str, modifiers: u32) {
         self.call(
             "Input.dispatchKeyEvent",
-            // With its number, the browser also does what it does itself with Escape.
+            // With its number, the browser also does what it does itself with this key.
             json!({ "type": kind, "code": code, "key": key, "modifiers": modifiers,
-                "windowsVirtualKeyCode": if code == "Escape" { 27 } else { 0 } }),
+                "windowsVirtualKeyCode": match code { "Escape" => 27, "Enter" => 13, "Tab" => 9, _ => 0 },
+                "text": if code == "Enter" { "\r" } else { "" } }),
         )
         .await;
     }
@@ -296,6 +321,13 @@ impl Tab {
         self.sees("Set up this device").await;
         self.write("#setup-password", PASSWORD).await;
         self.write("#setup-again", PASSWORD).await;
+        if self
+            .js("document.querySelector('#setup-look')?.checkVisibility()")
+            .await
+            == true
+        {
+            self.click("#setup-look-no").await;
+        }
         self.click("#setup button").await;
         // Small screens do not show this text.
         self.until(&format!(
@@ -388,7 +420,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.picture("live").await;
 
     // Settings.
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.sees("this browser").await;
     t.picture("settings-light").await;
     // The system around this server does not want it.
@@ -406,7 +438,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.until("!document.querySelector('#settings').open").await;
     t.sees("1280 \u{d7} 720").await;
 
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees("This device runs version").await;
     t.click("#logout").await;
     t.until("document.querySelector('#login').checkVisibility()")
@@ -729,8 +761,9 @@ async fn a_person_manages_users() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.sees("You are admin.").await;
+    t.settings("users").await;
     t.sees("You. Administrator").await;
     t.click("#user-add").await;
     t.write("#user-name", "Anna").await;
@@ -763,14 +796,21 @@ async fn a_person_manages_users() {
     anna.click("#take-control").await;
     anna.until("!document.querySelector('#keys-open').disabled")
         .await;
-    anna.click("#settings-open").await;
+    anna.settings("account").await;
     anna.sees("You are Anna.").await;
-    let shown = "[...document.querySelectorAll('#settings h2')].filter(e => e.checkVisibility()).map(e => e.textContent)";
+    let shown = "[...document.querySelectorAll('#menu a, #pages h2, #pages h3')].filter(e => e.checkVisibility()).map(e => e.textContent)";
     assert_eq!(
         anna.js(shown).await,
-        json!(["Your logins", "Password", "Passkeys", "Codes from an app"])
+        json!([
+            "Your account",
+            "Your account",
+            "Password",
+            "Passkeys",
+            "Codes from an app",
+            "Your logins"
+        ])
     );
-    anna.click("#settings header button").await;
+    anna.click("#settings-close").await;
     anna.click("#drive-open").await;
     anna.sees("The drive is empty.").await;
     assert_eq!(
@@ -832,7 +872,7 @@ async fn a_person_logs_in_with_codes_from_an_app() {
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
     t.dark(false).await;
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.sees("Codes are off.").await;
     t.unfold("#codes-new").await;
     t.write("#codes-new-password", PASSWORD).await;
@@ -881,7 +921,7 @@ async fn a_person_logs_in_with_codes_from_an_app() {
     t.sees("1280 \u{d7} 720").await;
 
     // And without the phone. The field is not there before the password was right.
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.click("#logout").await;
     t.until("document.querySelector('#login').checkVisibility()")
         .await;
@@ -892,7 +932,7 @@ async fn a_person_logs_in_with_codes_from_an_app() {
         .await;
     code(&mut t, recovery.as_str().unwrap()).await;
     t.sees("1280 \u{d7} 720").await;
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.sees("You have 9 recovery codes left.").await;
     t.size(390, 844, true).await;
     t.unfold("#codes-end").await;
@@ -912,7 +952,7 @@ async fn a_person_lets_an_agent_in() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("agents").await;
     t.sees("so no program can use this device").await;
     assert_eq!(
         t.js("document.querySelector('#token-part').checkVisibility()")
@@ -966,14 +1006,45 @@ async fn a_person_lets_an_agent_in() {
     t.click("#token-done").await;
     t.until("!document.querySelector('#token-secret').textContent")
         .await;
-    t.click("#settings header button").await;
-    t.sees("Another browser or program controls the computer.")
+    t.click("#settings-close").await;
+    t.sees("A program controls the computer (token \u{201c}Claude on my laptop\u{201d}).")
         .await;
+    // The program says what it is. It can say anything, and that is only text.
+    let called = |name: &str| json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": name, "version": "1" } } });
+    for (name, shown) in [
+        (
+            "<b>\u{202e}you</b>",
+            "<b>you</b> controls the computer (token \u{201c}Claude on my laptop\u{201d}).",
+        ),
+        (
+            "claude-code",
+            "Claude controls the computer (token \u{201c}Claude on my laptop\u{201d}).",
+        ),
+    ] {
+        use_it(called(name)).await;
+        use_it(take.clone()).await;
+        t.sees(shown).await;
+    }
+    assert_eq!(
+        t.js("document.querySelector('#watching b')").await,
+        Value::Null
+    );
+    t.picture("agent-controls").await;
+    // When it lets go, this page has control again.
+    let release = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "release_control" } });
+    use_it(release).await;
+    t.sees("Claude is done. You control the computer again.")
+        .await;
+    t.picture("agent-done").await;
+    t.until("!document.querySelector('#keys-open').disabled && !document.querySelector('#watching').checkVisibility()")
+        .await;
+    use_it(take.clone()).await;
+    t.sees("Claude controls the computer").await;
     t.click("#take-control").await;
     t.until("!document.querySelector('#keys-open').disabled")
         .await;
 
-    t.click("#settings-open").await;
+    t.settings("agents").await;
     t.sees("in use").await;
     t.click("[aria-label=\"Remove the token Claude on my laptop\"]")
         .await;
@@ -995,8 +1066,7 @@ async fn a_person_chooses_the_quality() {
         format!("document.querySelector('#status').textContent.includes(', {fps} pictures')")
     };
     t.until(&shows(30)).await;
-    t.click("#settings-open").await;
-    t.sees("this browser").await;
+    t.settings("video").await;
     t.until("document.querySelector('#quality-sharp').checked")
         .await;
     t.picture("quality").await;
@@ -1033,7 +1103,7 @@ async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("device").await;
     t.sees("Turn it off after").await;
     t.until("document.querySelector('#panel-minutes').value === '5'")
         .await;
@@ -1066,8 +1136,8 @@ async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
     let server = Server::with(&["--screen", "off"]);
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
-    t.click("#settings-open").await;
-    t.sees("Network").await;
+    t.settings("device").await;
+    t.sees("Certificate").await;
     t.until("!document.querySelector('#panel').checkVisibility()")
         .await;
     t.no_errors(&[]);
@@ -1115,9 +1185,18 @@ async fn a_phone_fits_and_touch_works() {
     t.picture("phone-power-dark").await;
     t.js("document.querySelector('#power').hidePopover()").await;
     t.click("#settings-open").await;
-    t.sees("this browser").await;
+    t.sees("Log out").await;
+    t.until("!document.querySelector('#pages').checkVisibility()")
+        .await;
     t.fits(360).await;
     t.picture("phone-settings-dark").await;
+    for page in [
+        "video", "account", "users", "agents", "network", "device", "updates",
+    ] {
+        t.settings(page).await;
+        t.fits(360).await;
+        t.picture(&format!("phone-settings-{page}-dark")).await;
+    }
     t.no_errors(&[]);
 }
 
@@ -1184,8 +1263,7 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     page.send(Message::text(r#"{"type":"control"}"#))
         .await
         .unwrap();
-    t.sees("Another browser or program controls the computer.")
-        .await;
+    t.sees("You control the computer in another browser.").await;
     t.picture("watching").await;
     t.until("document.querySelector('#power-open').disabled && document.querySelector('#keys-open').disabled")
         .await;
@@ -1537,7 +1615,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     // With a number instead of a name there are no passkeys, and the page says why.
     t.go(&server.address.to_string()).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.sees("You opened this page with a number.").await;
     t.until("!document.querySelector('#passkey').checkVisibility()")
         .await;
@@ -1548,6 +1626,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     let (cert_file, key_file) = (folder.0.join("fullchain.pem"), folder.0.join("privkey.pem"));
     std::fs::write(&cert_file, cert).unwrap();
     std::fs::write(&key_file, key).unwrap();
+    t.settings("device").await;
     t.sees("so browsers show a warning").await;
     t.unfold("#certificate").await;
     t.choose("#certificate-files", &cert_file).await;
@@ -1572,8 +1651,9 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.write("#login-password", PASSWORD).await;
     t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
-    t.click("#settings-open").await;
+    t.settings("device").await;
     t.sees("the certificate that you gave it").await;
+    t.settings("account").await;
     t.unfold("#passkey").await;
     t.write("#passkey-name", "My phone").await;
     t.write("#passkey-password", "not my password").await;
@@ -1610,8 +1690,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.sees("1280 \u{d7} 720").await;
 
     // Without a finger, a face or a PIN there is no login.
-    t.click("#settings-open").await;
-    t.sees("This device runs version").await;
+    t.settings("account").await;
     t.click("#logout").await;
     let p = json!({ "authenticatorId": phone, "isUserVerified": false });
     t.call("WebAuthn.setUserVerified", p).await;
@@ -1623,7 +1702,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.sees("1280 \u{d7} 720").await;
 
     // Removing it ends the session that it opened.
-    t.click("#settings-open").await;
+    t.settings("account").await;
     t.click("#passkeys button").await;
     t.until("document.querySelector('#login').checkVisibility()")
         .await;
@@ -1645,7 +1724,7 @@ async fn a_board_without_power_control_does_not_speak_of_it() {
     let silent = "!/power|reset/i.test(document.body.innerText)";
     t.until(silent).await;
     t.picture("lite").await;
-    t.click("#settings-open").await;
+    t.settings("users").await;
     t.sees("Administrator").await;
     t.until(silent).await;
     t.click("#user-add").await;
@@ -1689,7 +1768,7 @@ async fn a_person_turns_ssh_on_and_off() {
     d.root_is(Some(PASSWORD));
     let top = "document.querySelector('#ssh').scrollIntoView()";
 
-    t.click("#settings-open").await;
+    t.settings("device").await;
     t.sees("SSH is off.").await;
     t.sees("The password of root is your password.").await;
     t.sees("SSH does not ask for a login code or a passkey")
@@ -1722,7 +1801,55 @@ async fn a_person_turns_ssh_on_and_off() {
     t.click("#ssh-off button").await;
     t.sees("SSH is off.").await;
 
+    // Keys. A secret does not even leave the browser.
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f Zo\u{eb} <b>at</b> home";
+    t.unfold("#ssh-key").await;
+    let secret = ["-----BEGIN OPENSSH", "PRIVATE KEY-----"].join(" ");
+    t.write("#ssh-key-text", &secret).await;
+    t.write("#ssh-key-password", PASSWORD).await;
+    t.click("#ssh-key button.main").await;
+    t.sees("This is a private key. Keep it to yourself and add the file that ends in .pub.")
+        .await;
+    t.until("document.querySelector('#ssh-key-text').value === ''")
+        .await;
+    t.write("#ssh-key-text", &format!("no-pty {key}")).await;
+    t.click("#ssh-key button.main").await;
+    t.sees("Line 1: There is something in front of the key.")
+        .await;
+    t.js("document.querySelector('#ssh-key-text').value = ''")
+        .await;
+    let folder = Dir::new();
+    let file = folder.0.join("id_ed25519.pub");
+    std::fs::write(&file, format!("{key}\r\n")).unwrap();
+    t.choose("#ssh-key-file", &file).await;
+    t.js(top).await;
+    t.picture("ssh-key-add").await;
+    t.click("#ssh-key button.main").await;
+    t.sees("The key was added.").await;
+    t.sees("Zo\u{eb} <b>at</b> home").await;
+    t.sees("Ed25519").await;
+    t.sees("SSH is off.").await;
+    t.js("document.querySelector('#ssh-keys').scrollIntoView()")
+        .await;
+    t.picture("ssh-keys").await;
+    t.unfold("#ssh-key").await;
+    t.write("#ssh-key-text", key).await;
+    t.write("#ssh-key-password", PASSWORD).await;
+    t.click("#ssh-key button.main").await;
+    t.sees("Nothing was added. Already there: \u{201c}Zo\u{eb} <b>at</b> home\u{201d}.")
+        .await;
+    t.click("#ssh-list button").await;
+    t.sees("A connection that is open now stays until it ends.")
+        .await;
+    t.picture("ssh-key-remove").await;
+    t.write("#ssh-gone-password", PASSWORD).await;
+    t.click("#ssh-key-gone button.main").await;
+    t.sees("The key was removed.").await;
+    t.until("!document.querySelector('#ssh-list').children.length")
+        .await;
+
     // With a passkey instead of the password.
+    t.settings("account").await;
     t.unfold("#passkey").await;
     t.write("#passkey-name", "My phone").await;
     t.write("#passkey-password", PASSWORD).await;
@@ -1731,7 +1858,7 @@ async fn a_person_turns_ssh_on_and_off() {
     t.js("location.reload()").await;
     t.until("document.querySelector('#status')?.textContent.startsWith('1280') === true")
         .await;
-    t.click("#settings-open").await;
+    t.settings("device").await;
     t.sees("SSH is off.").await;
     t.unfold("#ssh-password").await;
     t.click("#ssh-passkey").await;
@@ -1767,8 +1894,9 @@ async fn a_person_turns_ssh_on_and_off() {
         t.write("#login-password", PASSWORD).await;
         t.click("#login button").await;
         t.sees("1280 \u{d7} 720").await;
-        t.click("#settings-open").await;
+        t.settings("account").await;
         t.sees(&format!("You are {name}.")).await;
+        t.settings("device").await;
         if !sees {
             t.until("document.querySelector('#ssh').hidden").await;
             t.click("#logout").await;
@@ -1783,7 +1911,12 @@ async fn a_person_turns_ssh_on_and_off() {
     t.click("#ssh-take button").await;
     t.sees("The password of root is your password.").await;
     d.root_is(Some(PASSWORD));
-    t.no_errors(&["403 (Forbidden)", "401 (Unauthorized)", "502 (Bad Gateway)"]);
+    t.no_errors(&[
+        "403 (Forbidden)",
+        "401 (Unauthorized)",
+        "422 (Unprocessable",
+        "502 (Bad Gateway)",
+    ]);
 }
 
 #[tokio::test]
@@ -1793,7 +1926,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     let mut t = Tab::open(&d.server, &[]).await;
     t.dark(false).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees(&format!(
         "This device runs version {}.",
         gluur_update::this()
@@ -1845,7 +1978,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
     d.says("start: version 9.0.1 works and stays", 1);
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees("This device runs version 9.0.1.").await;
     t.unfold("#back").await;
     t.sees(&format!("Go back to version {}", gluur_update::this()))
@@ -1921,7 +2054,7 @@ async fn a_person_updates_the_whole_system() {
     };
     for version in ["1.1.0", "1.2.0"] {
         if version == "1.1.0" {
-            t.click("#settings-open").await;
+            t.settings("updates").await;
         }
         t.sees("This device runs system 1.0.0 with version").await;
         t.unfold("#update").await;
@@ -1951,12 +2084,12 @@ async fn a_person_updates_the_whole_system() {
             t.picture("system-failed-light").await;
             t.call("Page.reload", json!({})).await;
             t.sees("1280 \u{d7} 720").await;
-            t.click("#settings-open").await;
+            t.settings("updates").await;
         }
     }
     t.sees("1280 \u{d7} 720").await;
     d.says("start: this system works and stays", 1);
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees("This device runs system 1.2.0 with version").await;
     t.until("!document.querySelector('#update-failed').checkVisibility() && !document.querySelector('#update-trial').checkVisibility()").await;
     t.unfold("#system-back").await;
@@ -2030,9 +2163,8 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     t.go(&d.server.address.to_string()).await;
     t.dark(false).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees("This device runs system 1.0.0").await;
-    t.unfold("#look").await;
     assert_eq!(
         t.js("document.querySelector('#look-auto').checked").await,
         false
@@ -2056,22 +2188,22 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     t.answer(200, &list.to_string()).await;
     t.sees("There is something newer").await;
     let found = t
-        .js("[...document.querySelectorAll('#look-list a')].map((a) => `${a.textContent} ${a.href} ${a.rel}`)")
+        .js("[...document.querySelectorAll('#update-news a')].map((a) => `${a.textContent} ${a.href} ${a.rel}`)")
         .await;
     let link = |v: &str| format!("https://gluur.github.io/updates/#{v} noopener noreferrer");
     assert_eq!(
         found,
         json!([
-            format!(
-                "System 1.2.0 with version 9.0.0 of the server {}",
-                link("1.2.0")
-            ),
-            format!("Version 9.0.1 of the server {}", link("9.0.1"))
+            format!("1. Download the file {}", link("1.2.0")),
+            format!("version 9.0.1 of the server {}", link("9.0.1"))
         ])
     );
-    t.sees("Settings: update").await;
-    t.js("document.querySelector('#look-part').scrollIntoView()")
+    t.sees("Version 1.2.0 is available.").await;
+    t.sees("It is a new system, with version 9.0.0 of the server.")
         .await;
+    let dots = "[...document.querySelectorAll('#settings-news, #menu-news')].map((e) => e.checkVisibility())";
+    assert_eq!(t.js(dots).await, json!([true, true]));
+    t.js("document.querySelector('#pages').scrollTop = 0").await;
     t.picture("look-light").await;
 
     // Before the first release there is none.
@@ -2096,9 +2228,9 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
         t.answer(status, &body).await;
         t.sees("The list of updates cannot be read").await;
         assert_eq!(
-            t.js("document.querySelectorAll('#look-list li').length")
+            t.js("document.querySelector('#update-news').checkVisibility() || document.querySelector('#menu-news').checkVisibility()")
                 .await,
-            0
+            false
         );
     }
     t.click("#look").await;
@@ -2112,17 +2244,49 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     t.js("new Promise((done) => setTimeout(done, 12000))").await;
     t.call("Page.reload", json!({})).await;
     t.sees("1280 \u{d7} 720").await;
-    t.sees("Settings: update").await;
-    t.click("#settings-open").await;
-    t.unfold("#look").await;
-    t.sees("The device last read the list on").await;
-    t.sees("System 1.4.0 with version 9.0.0 of the server")
+    // The address led to the same page of the settings.
+    t.until("document.querySelector('#page-updates')?.checkVisibility()")
+        .await;
+    t.click("#settings-close").await;
+    // Under the bar, and not over the picture. The keys still go to the computer.
+    t.until("document.querySelector('#news').checkVisibility()")
+        .await;
+    t.sees("Version 1.4.0 is available.").await;
+    let below = "document.querySelector('#news').getBoundingClientRect().bottom <= document.querySelector('#stage').getBoundingClientRect().top && document.activeElement === document.querySelector('#stage')";
+    t.until(below).await;
+    t.picture("news").await;
+    t.click("#news a").await;
+    t.until("document.querySelector('#page-updates').checkVisibility() && location.hash === '#settings/updates'")
+        .await;
+    t.click("#settings-close").await;
+    t.until("location.hash === ''").await;
+    t.click("#news-later").await;
+    t.until("!document.querySelector('#news').checkVisibility() && document.querySelector('#settings-news').checkVisibility()")
+        .await;
+    t.call("Page.reload", json!({})).await;
+    t.sees("1280 \u{d7} 720").await;
+    t.until("document.querySelector('#settings-news').checkVisibility()")
+        .await;
+    assert_eq!(
+        t.js("document.querySelector('#news').checkVisibility()")
+            .await,
+        false
+    );
+    t.settings("updates").await;
+    t.sees("Last looked on").await;
+    t.sees("Version 1.4.0 is available.").await;
+    t.sees("It is a new system, with version 9.0.0 of the server.")
         .await;
     t.js("document.querySelector('#look-part').scrollIntoView()")
         .await;
     t.picture("look-device-light").await;
+    t.js("document.querySelector('#pages').scrollTop = 0").await;
+    t.picture("updates-light").await;
+    t.dark(true).await;
+    t.picture("updates-dark").await;
+    t.dark(false).await;
     t.click("#look-auto").await;
-    t.until("!document.body.innerText.includes('System 1.4.0')")
+    t.until("!document.body.innerText.includes('Version 1.4.0')")
         .await;
     assert_eq!(
         t.js("document.querySelector('#look-auto').checked").await,
@@ -2158,7 +2322,7 @@ async fn missing_storage_is_explained() {
     t.click("#drive-open").await;
     t.sees("The storage for images is missing or damaged").await;
     t.picture("drive-missing").await;
-    t.click("#settings-open").await;
+    t.settings("updates").await;
     t.sees("The storage for updates is missing or damaged")
         .await;
     t.no_errors(&["503 (Service Unavailable)"]);
@@ -2171,7 +2335,7 @@ async fn a_person_changes_the_network() {
     let mut t = Tab::open(&server, &[]).await;
     t.dark(false).await;
     t.setup().await;
-    t.click("#settings-open").await;
+    t.settings("network").await;
     t.sees("192.0.2.10. Hardware address 02:6b:76:6d:00:01")
         .await;
     t.unfold("#wifi").await;
@@ -2277,5 +2441,115 @@ async fn a_mistake_on_the_card_is_explained() {
     t.size(360, 740, true).await;
     t.fits(360).await;
     t.picture("phone-card-name").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn the_setup_asks_once_whether_to_look_for_updates() {
+    let d = updates::Device::start("60");
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.sees("Look for updates every day?").await;
+    t.write("#setup-password", PASSWORD).await;
+    t.write("#setup-again", PASSWORD).await;
+    t.picture("setup-look").await;
+    // Nothing is chosen before, and without an answer it does not go on.
+    let none = "!document.querySelector('#setup-look-yes').checked && !document.querySelector('#setup-look-no').checked";
+    assert_eq!(t.js(none).await, true);
+    t.click("#setup button").await;
+    t.until("document.querySelector('#setup').matches(':invalid')")
+        .await;
+    a_moment().await;
+    assert_eq!(
+        t.js("fetch('/api/state').then((r) => r.json()).then((s) => s.setup)")
+            .await,
+        true
+    );
+    t.click("#setup-look-yes").await;
+    t.click("#setup button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.settings("updates").await;
+    t.until("document.querySelector('#look-auto').checked")
+        .await;
+    t.click("#look-auto").await;
+    t.sees("The daily look is off.").await;
+    // Nobody is asked a second time.
+    t.call("Page.reload", json!({})).await;
+    t.sees("The daily look is off.").await;
+    assert_eq!(
+        t.js("document.querySelector('#setup-look')?.checkVisibility() ?? false")
+            .await,
+        false
+    );
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn the_settings_have_a_menu_for_mouse_keys_and_small_screens() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    let shown = "[...document.querySelectorAll('.page')].filter((e) => e.checkVisibility()).map((e) => e.id).join()";
+    let is = |page: &str| format!("{shown} === '{page}'");
+    let focus =
+        |link: &str| format!("document.activeElement?.getAttribute('href') === '#settings/{link}'");
+    t.click("#settings-open").await;
+    t.until(&is("page-video")).await;
+    t.until("document.querySelectorAll('#menu li').length && [...document.querySelectorAll('#menu li')].every((e) => e.checkVisibility())")
+        .await;
+    assert_eq!(
+        t.js("[...document.querySelectorAll('#menu li, #menu button')].filter((e) => e.checkVisibility()).map((e) => e.innerText.trim())").await,
+        json!(["Video", "Your account", "Users", "AI agents", "Network", "Device", "Updates", "Log out"])
+    );
+    for page in ["account", "users", "agents", "network", "device", "updates"] {
+        t.settings(page).await;
+        t.until(&is(&format!("page-{page}"))).await;
+        t.until(&format!("location.hash === '#settings/{page}'"))
+            .await;
+        // Exactly one is the current one, for a screen reader.
+        assert_eq!(
+            t.js("[...document.querySelectorAll('#menu [aria-current=page]')].map((e) => e.getAttribute('href'))").await,
+            json!([format!("#settings/{page}")])
+        );
+        t.picture(&format!("settings-{page}")).await;
+    }
+    // With keys alone.
+    t.js("document.querySelector('#menu a').focus()").await;
+    t.key("rawKeyDown", "Tab", "Tab", 0).await;
+    t.key("keyUp", "Tab", "Tab", 0).await;
+    t.until(&focus("account")).await;
+    t.key("keyDown", "Enter", "Enter", 0).await;
+    t.key("keyUp", "Enter", "Enter", 0).await;
+    t.until(&is("page-account")).await;
+    // The way back in the browser goes back, and out of the settings at the end.
+    t.js("history.back()").await;
+    t.until(&is("page-updates")).await;
+    t.click("#settings-close").await;
+    t.until("location.hash === '' && document.activeElement === document.querySelector('#stage')")
+        .await;
+    // An address leads to its page, and a wrong one to the first.
+    t.js("location.hash = '#settings/network'").await;
+    t.until(&is("page-network")).await;
+    t.js("location.hash = '#settings/nothing'").await;
+    t.until(&is("page-video")).await;
+    t.js("location.hash = ''").await;
+    t.until("!document.querySelector('#settings').open").await;
+
+    t.size(360, 740, true).await;
+    t.click("#settings-open").await;
+    t.until(&is("")).await;
+    t.picture("settings-phone-menu").await;
+    t.click("#menu a[href='#settings/device']").await;
+    t.until(&is("page-device")).await;
+    t.until("document.activeElement === document.querySelector('#page-device h2')")
+        .await;
+    t.fits(360).await;
+    t.picture("settings-phone-device").await;
+    t.click("#settings-back").await;
+    t.until(&is("")).await;
+    t.until(&focus("device")).await;
     t.no_errors(&[]);
 }

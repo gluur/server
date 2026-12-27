@@ -10,12 +10,14 @@ pub mod input;
 pub mod link;
 pub mod mark;
 pub mod media;
+pub mod names;
 pub mod net;
 pub mod power;
 #[doc(hidden)]
 pub mod random;
 pub mod screen;
 pub mod sizes;
+pub mod ssh;
 pub mod steps;
 pub mod stored;
 pub mod system;

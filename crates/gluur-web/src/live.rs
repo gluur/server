@@ -19,7 +19,7 @@ use tokio::time::{Instant, interval, sleep_until, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub};
+use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub, Who};
 use crate::rights::{Need, Rights};
 
 /// The largest message from a page. An offer is a few kilobytes.
@@ -146,6 +146,42 @@ impl From<Press> for PressName {
     }
 }
 
+/// Who controls the computer, for somebody else.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Other {
+    /// It is no person with a browser.
+    pub program: bool,
+    /// The same user as whoever sees this.
+    pub own: bool,
+    /// The name of the user, or what the program calls itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The name of its token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl Other {
+    /// Names of users and tokens are only for those who manage users, and for the user themself. That of a program is no secret.
+    pub fn new(who: &Who, sees: &SignedIn) -> Self {
+        let own = who.user == sees.user;
+        let knows = own || sees.rights.has(Rights::USERS);
+        let (name, token) = match &who.program {
+            None => (knows.then(|| who.person.clone()), None),
+            Some(p) => (
+                Some(p.name.clone()).filter(|n| !n.is_empty()),
+                knows.then(|| p.token.clone()),
+            ),
+        };
+        Other {
+            program: who.program.is_some(),
+            own,
+            name,
+            token,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Drive {
     /// The name of the image.
@@ -209,6 +245,8 @@ enum ToPage {
         mine: bool,
         /// Another page has it.
         taken: bool,
+        /// Who that is, as far as this user may know.
+        who: Option<Other>,
         /// Keyboard and mouse work.
         ready: bool,
         /// The page answers with `heard` when this is another one than before.
@@ -259,10 +297,15 @@ fn screen(s: Screen) -> Message {
     })
 }
 
-fn desk(d: &Desk, page: PageId, version: &str) -> Message {
+fn desk(d: &Desk, page: PageId, sees: &SignedIn, version: &str) -> Message {
     text(&ToPage::Control {
         mine: d.controller == Some(page),
         taken: d.controller.is_some_and(|c| c != page),
+        who: d
+            .who
+            .as_ref()
+            .filter(|_| d.controller != Some(page))
+            .map(|w| Other::new(w, sees)),
         // For all the others it only matters whether it is there.
         ready: d.ready && (d.heard || d.controller != Some(page)),
         role: d.role,
@@ -348,6 +391,11 @@ pub async fn run(
         page,
         session: who.id.clone(),
         user: who.name.clone(),
+        who: Who {
+            user: who.user.clone(),
+            person: who.person.clone(),
+            program: None,
+        },
         types: who.rights.has(Rights::INPUT),
         remote,
         pictures: pictures_in,
@@ -387,7 +435,7 @@ pub async fn run(
                         if told != d.role {
                             (told, until) = (d.role, Instant::now() + HEARD);
                         }
-                        desk(&d, page, &version)
+                        desk(&d, page, &who, &version)
                     }
                     // It may have answered since this began to wait.
                     () = sleep_until(until), if waits => {

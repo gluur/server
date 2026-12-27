@@ -12,11 +12,12 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 ## Features
 
 - **Video:** H.264 over WebRTC, with a WebSocket as the fallback. If a firewall is in between, open the [UDP port for WebRTC](notes/network.md#ports) too. You choose between sharp, smooth, and slow network.
-- **Control:** keyboard, mouse, touch, and the power and reset buttons. One person has control at a time, and others can watch.
+- **Control:** keyboard, mouse, touch, and the power and reset buttons. One person or program has control at a time, the page says who, and others can watch.
 - **Virtual drive:** upload a CD or disk image and start the computer from it.
 - **Users:** a password and permissions for each user, with optional passkeys and login codes from an app.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
 - **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button. It turns off after a time that you choose.
+- **Updates:** the page tells you about a new version. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 
 The server uses HTTPS only. Each part of it runs as a separate process with only the rights it needs.
@@ -173,9 +174,10 @@ The scripts in `tools` build the program for the device and run more tests in vi
 
 ## Further reading
 
+- [The settings in the page](notes/settings-page.md)
 - [First settings from the card](notes/import.md)
 - [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
-- [SSH and the password of root](notes/ssh.md)
+- [SSH, its keys, and the password of root](notes/ssh.md)
 - [Programs and AI agents](notes/mcp.md)
 - [Screen sizes](notes/sizes.md)
 - [Adding a board, and the Raspberry Pi](notes/boards.md)

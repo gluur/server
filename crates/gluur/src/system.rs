@@ -1,6 +1,6 @@
 //! The files for the system around the server, `ssh` and `root-password`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for four changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for six changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -11,11 +11,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gluur_core::handoff::ToRole;
+use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::{Around, import, sandbox};
+use crate::{Around, sandbox};
 
 /// Names in the folder.
 pub const SSH: &str = "ssh";
@@ -24,16 +25,12 @@ pub const KEYS: &str = "authorized_keys";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
-/// Far more than anybody has.
-const KEYS_MAX: u64 = 64 * 1024;
-
 /// So long the program may take.
 const LONGEST: Duration = Duration::from_secs(30);
 
-/// Whether somebody could log in with a key from this file. As for the system, one wrong line makes the whole file count as nothing.
-fn has_keys(path: &Path) -> bool {
-    let text = read(path, KEYS_MAX);
-    text.is_some_and(|t| import::has_keys(&t))
+/// The keys in this file. As for the system, one wrong line makes the whole file count as nothing.
+fn keys(path: &Path) -> Result<Vec<Key>, ssh::Wrong> {
+    ssh::read_stored(&read(path, ssh::FILE_MAX as u64).unwrap_or_default())
 }
 
 /// Reads a small file of the system. `None`: it is not there, or it is something else.
@@ -63,23 +60,27 @@ pub fn root(folder: &Path) -> Option<Mark> {
 
 /// `built_in`: a file with keys that the image has.
 fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
-    let keys = has_keys(&folder.join(KEYS)) || built_in.is_some_and(has_keys);
-    State {
+    let own = keys(&folder.join(KEYS));
+    let mut state = State {
         done,
-        ssh: match small(&folder.join(SSH)).as_deref() {
-            Some("on\n") => true,
-            None => keys,
-            Some(_) => false,
-        },
-        keys,
+        ssh: false,
+        damaged: own.is_err(),
+        keys: own.unwrap_or_default(),
+        built_in: built_in.is_some_and(|p| keys(p).is_ok_and(|k| !k.is_empty())),
         root: root(folder),
         works,
-    }
+    };
+    state.ssh = match small(&folder.join(SSH)).as_deref() {
+        Some("on\n") => true,
+        None => state.has_key(),
+        Some(_) => false,
+    };
+    state
 }
 
 /// Replaces a file as a whole. Without a change nothing is written.
 fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
-    if small(path).as_deref() == Some(text) {
+    if read(path, text.len() as u64 + 1).as_deref() == Some(text) {
         return Ok(());
     }
     let folder = path.parent().unwrap_or(Path::new("/"));
@@ -159,6 +160,22 @@ impl System {
 
     pub fn change(&mut self, change: &Change) {
         let file = |name, text: &str, mode| replace(&self.folder.join(name), text, mode);
+        let keys = |new: &dyn Fn(&str) -> io::Result<String>| {
+            let path = self.folder.join(KEYS);
+            let text = new(&read(&path, ssh::FILE_MAX as u64).unwrap_or_default())?;
+            // Without this file, whether SSH is on depends on the keys. A change of the keys must not turn it on or off.
+            if small(&self.folder.join(SSH)).is_none() {
+                let on = self.state().ssh;
+                file(SSH, if on { "on\n" } else { "off\n" }, 0o644)?;
+            }
+            if !text.is_empty() {
+                return file(KEYS, &text, 0o600);
+            }
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => File::open(&self.folder)?.sync_all(),
+            }
+        };
         let (what, written) = match change {
             Change::SshOn => ("SSH is on", file(SSH, "on\n", 0o644)),
             Change::SshOff => ("SSH is off", file(SSH, "off\n", 0o644)),
@@ -167,6 +184,14 @@ impl System {
                 ("root has a new password", file(ROOT, &text, 0o600))
             }
             Change::Locked => ("root has no password", file(ROOT, LOCKED, 0o600)),
+            Change::Add(new) => (
+                "there are new keys for SSH",
+                keys(&|old| ssh::add(old, new).ok_or_else(|| io::ErrorKind::FileTooLarge.into())),
+            ),
+            Change::Remove(key) => (
+                "a key for SSH is removed",
+                keys(&|old| Ok(ssh::remove(old, key))),
+            ),
         };
         match written {
             Ok(()) => gluur_core::log!("start: {what}"),
@@ -269,7 +294,10 @@ mod tests {
     fn a_missing_or_damaged_file_is_the_safe_choice() {
         let f = folder("damaged");
         let empty = state(&f.0, None, 0, true);
-        assert_eq!((empty.ssh, empty.keys, empty.root), (false, false, None));
+        assert_eq!(
+            (empty.ssh, empty.has_key(), empty.damaged, empty.root),
+            (false, false, false, None)
+        );
         fs::create_dir(&f.0).unwrap();
         let good = format!("{}\n", hash().text());
         fs::write(f.0.join(ROOT), &good).unwrap();
@@ -291,7 +319,7 @@ mod tests {
         let key =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
         fs::write(f.0.join(KEYS), format!("# mine\r\n\r\n{key}\r\n")).unwrap();
-        assert!(state(&f.0, None, 0, true).ssh && state(&f.0, None, 0, true).keys);
+        assert!(state(&f.0, None, 0, true).ssh && state(&f.0, None, 0, true).has_key());
         fs::remove_file(f.0.join(KEYS)).unwrap();
         // So has one with a key in the system itself.
         let built_in = f.0.join("built-in");
@@ -300,12 +328,12 @@ mod tests {
         for bad in ["", "# only this\n", "key\n", &wrong] {
             fs::write(&built_in, bad).unwrap();
             fs::write(f.0.join(KEYS), bad).unwrap();
-            assert!(!state(&f.0, Some(&built_in), 0, true).keys, "{bad:?}");
+            assert!(!state(&f.0, Some(&built_in), 0, true).has_key(), "{bad:?}");
         }
         fs::remove_file(f.0.join(KEYS)).unwrap();
         fs::write(&built_in, key).unwrap();
         let s = state(&f.0, Some(&built_in), 0, true);
-        assert!(s.ssh && s.keys && !state(&f.0, None, 0, true).ssh);
+        assert!(s.ssh && s.built_in && !state(&f.0, None, 0, true).ssh);
         for bad in ["", "on", "ON\n", "off\n", "on\non\n"] {
             fs::write(f.0.join(SSH), bad).unwrap();
             assert!(!state(&f.0, None, 0, true).ssh, "{bad:?}");

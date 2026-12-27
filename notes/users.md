@@ -11,7 +11,7 @@ There can be several users, each with selectable permissions.
 | `power` | the power and the reset button |
 | `drive` | insert and eject images |
 | `images` | upload and delete images |
-| `settings` | network, certificate and the choice of the video |
+| `settings` | network, certificate, the screen on the device, programs, and the choice of the video |
 | `updates` | install a version and go back |
 | `users` | add, change and delete users |
 
@@ -21,6 +21,10 @@ single permissions. The device knows no sets: an administrator is somebody who h
 - The first user comes from the setup and is an administrator.
 - The video choice needs `settings` and also control of the computer, because it is the same for all viewers. So an operator cannot change it.
 - A page gets control by itself only if its user has `input`. Others with `power`, `drive` or `settings` can take it. Whoever may only watch never has it.
+
+**Who sees the name of whoever controls the computer:** everybody who could take control sees that somebody has it. The name of a user is only for people with `users`, and for that user.
+Others read "Somebody else controls the computer", because the list of users is not for them either. What a program calls itself is no secret, so all of them see it. The name of its token,
+which a person chose, is again only for people with `users` and for its owner. The web role decides this, and the page never gets a name that it should not show.
 
 On a board without power control, `power` does not exist: the page does not offer it, a request with it is refused, and nobody can press anything. Whoever gets everything else is an
 administrator there, and is stored with all permissions, so the file means the same on another board. If the file comes from a board with buttons, all users keep their login, and only an

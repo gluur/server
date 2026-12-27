@@ -2,7 +2,7 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
@@ -20,14 +20,17 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{self, get};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD_NO_PAD;
 use futures_util::StreamExt;
 use gluur_core::net::{FromNet, Refused, ToNet};
+use gluur_core::ssh::{self, Key};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -368,6 +371,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
@@ -463,6 +467,9 @@ api! {
     post "/api/ssh" ADMINISTRATOR => switch_ssh;
     post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
     post "/api/ssh/root" ADMINISTRATOR => take_root;
+    // Text of these can have twice the length in JSON.
+    post "/api/ssh/keys" ADMINISTRATOR => add_keys.layer(DefaultBodyLimit::max(2 * ssh::TEXT_MAX + 8192));
+    post "/api/ssh/keys/remove" ADMINISTRATOR => remove_key;
     get "/api/update" UPDATES => version;
     put "/api/update" UPDATES => update;
     post "/api/update/permit" UPDATES => update_permit;
@@ -507,8 +514,11 @@ async fn state(
     who: Result<SignedIn, Refusal>,
     site: Result<Site, Refusal>,
 ) -> Response {
+    let new = app.auth.needs_setup();
     let state = json!({
-        "setup": app.auth.needs_setup(),
+        "setup": new,
+        // Whoever sets it up must choose.
+        "look": new && app.look.is_possible(),
         "card": app.auth.closed().map(crate::import::Closed::word),
         "signedIn": who.is_ok(),
         "user": who.ok().map(|w| json!({ "id": w.user, "name": w.name, "rights": w.shown(), "offered": w.offered })),
@@ -530,6 +540,9 @@ struct Setup {
     #[serde(default)]
     name: Option<String>,
     password: String,
+    /// The device looks for updates every day.
+    #[serde(default)]
+    look: bool,
 }
 
 async fn setup(
@@ -541,6 +554,14 @@ async fn setup(
     let (ip, name) = (ends.remote.ip(), b.name.as_deref().unwrap_or(FIRST));
     let c = app.auth.setup(ip, &browser, name, b.password).await?;
     crate::log(&format!("the setup is done, from {}", ip.to_canonical()));
+    // The user is there now, so a problem with this must not look like one with the setup. The page of the updates shows what is so.
+    if b.look
+        && let Err(e) = app.look.set(true)
+    {
+        crate::log(&format!(
+            "cannot store that the device looks for updates: {e}"
+        ));
+    }
     Ok(with_cookie(&c, true))
 }
 
@@ -1032,23 +1053,35 @@ fn no_system(_: system::Failed) -> Refusal {
     Refusal(StatusCode::BAD_GATEWAY, "system", None)
 }
 
-fn ssh(app: &App, who: &SignedIn, site: Option<&Site>) -> Result<Response, Refusal> {
+/// As `ssh-keygen -l` shows it.
+fn print(key: &Key) -> String {
+    let sum = BASE64_STANDARD_NO_PAD.encode(Sha256::digest(key.data()));
+    format!("SHA256:{sum}")
+}
+
+fn state_of(app: &App, who: &SignedIn, site: Option<&Site>) -> Result<Value, Refusal> {
     if !app.system.is_possible() {
-        return Ok(Json(json!({ "possible": false })).into_response());
+        return Ok(json!({ "possible": false }));
     }
     let state = app.system.state().ok_or(Denied::Busy)?;
     let first = app.auth.first();
     let passkeys = app.auth.passkeys(who);
-    let info = json!({
+    Ok(json!({
         "possible": true,
         "on": state.ssh,
-        "keys": state.keys,
+        "keys": state.has_key(),
+        "builtIn": state.built_in,
+        "damaged": state.damaged,
+        "list": state.keys.iter().map(|k| json!({ "name": k.name(), "kind": k.kind(), "print": print(k) })).collect::<Vec<_>>(),
         "root": state.root.is_some(),
         "works": state.works,
         "first": first.map(|(id, name)| json!({ "me": id == who.user, "name": name })),
         "passkey": site.is_some_and(|s| passkeys.iter().any(|p| p.site == s.name)),
-    });
-    Ok(Json(info).into_response())
+    }))
+}
+
+fn show_state(app: &App, who: &SignedIn, site: Option<&Site>) -> Result<Response, Refusal> {
+    Ok(Json(state_of(app, who, site)?).into_response())
 }
 
 async fn show_ssh(
@@ -1056,7 +1089,7 @@ async fn show_ssh(
     who: SignedIn,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
-    ssh(&app, &who, site(&headers).as_ref())
+    show_state(&app, &who, site(&headers).as_ref())
 }
 
 async fn confirm_question(
@@ -1081,6 +1114,153 @@ struct SwitchSsh {
     passkey: Option<Answer>,
 }
 
+/// The own password or an own passkey once more.
+async fn confirm(
+    app: &App,
+    ip: IpAddr,
+    who: &SignedIn,
+    site: Option<&Site>,
+    with: (Option<String>, Option<Answer>),
+) -> Result<(), Refusal> {
+    match with {
+        (Some(password), None) => {
+            app.auth.check(ip, who, password.clone()).await?;
+            // As at a login: this may be the first time that we see it.
+            app.auth.give_root(&who.user, password).await;
+        }
+        (None, Some(answer)) => {
+            let site = site.ok_or(Denied::Name)?;
+            app.auth.confirm(ip, who, &answer, site)?;
+        }
+        _ => return Err(Denied::Wrong.into()),
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewKeys {
+    /// Lines as in `authorized_keys`.
+    text: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    passkey: Option<Answer>,
+}
+
+/// A line of the text is wrong. It does not say what is in it.
+fn bad_key(line: usize, why: &str) -> Response {
+    let body = json!({ "error": "key", "line": line, "why": why });
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+}
+
+async fn add_keys(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    Given(b): Given<NewKeys>,
+) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Err(no_ssh());
+    }
+    // Before the password is checked, so that nobody has to type it twice for a mistake here.
+    let keys = match ssh::read_new(b.text.trim_start_matches('\u{feff}')) {
+        Ok(keys) => keys,
+        Err(w) => return Ok(bad_key(w.line, w.why.word())),
+    };
+    if keys.is_empty() {
+        return Ok(bad_key(0, "none"));
+    }
+    let site = site(&headers);
+    let how = (b.password, b.passkey);
+    confirm(&app, ends.remote.ip(), &who, site.as_ref(), how).await?;
+    let (a, w) = (app.clone(), who.clone());
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        w.still()?;
+        let there = a.system.state().ok_or(Denied::Busy)?.keys;
+        let known = |k: &Key| there.iter().find(|t| t.is_same(k));
+        // Those that are there already, by the names that they have in the list.
+        let old: Vec<_> = keys
+            .iter()
+            .filter_map(known)
+            .map(|k| json!({ "name": k.name(), "print": print(k) }))
+            .collect();
+        let mut new: Vec<Key> = Vec::new();
+        for k in keys {
+            if known(&k).is_none() && !new.iter().any(|n| n.is_same(&k)) {
+                new.push(k);
+            }
+        }
+        if there.len() + new.len() > ssh::KEYS_MAX {
+            return Ok(Err(bad_key(0, "many")));
+        }
+        let added = new.len();
+        if added > 0 {
+            for k in &new {
+                w.log(&format!("adds a key for SSH: {} {}", k.kind(), print(k)));
+            }
+            turn.ask(gluur_core::system::Change::Add(new))
+                .await
+                .map_err(no_system)?;
+        }
+        Ok::<_, Refusal>(Ok(json!({ "added": added, "old": old })))
+    };
+    match tokio::spawn(work).await.map_err(|_| Denied::Busy)?? {
+        Ok(done) => {
+            let mut r = state_of(&app, &who, site.as_ref())?;
+            r["done"] = done;
+            Ok(Json(r).into_response())
+        }
+        Err(refused) => Ok(refused),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldKey {
+    /// The fingerprint.
+    print: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    passkey: Option<Answer>,
+}
+
+async fn remove_key(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    Given(b): Given<OldKey>,
+) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Err(no_ssh());
+    }
+    let site = site(&headers);
+    let how = (b.password, b.passkey);
+    confirm(&app, ends.remote.ip(), &who, site.as_ref(), how).await?;
+    let (a, w) = (app.clone(), who.clone());
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        w.still()?;
+        // A password that came with this request counts too.
+        turn.settle(&a).await.map_err(no_system)?;
+        let keys = a.system.state().ok_or(Denied::Busy)?.keys;
+        let key = keys.into_iter().find(|k| print(k) == b.print);
+        let key = key.ok_or(Denied::Gone)?;
+        w.log(&format!(
+            "removes a key for SSH: {} {}",
+            key.kind(),
+            b.print
+        ));
+        turn.remove_key(key).await.map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    show_state(&app, &who, site.as_ref())
+}
+
 async fn switch_ssh(
     State(app): State<Arc<App>>,
     who: SignedIn,
@@ -1093,18 +1273,7 @@ async fn switch_ssh(
     }
     let (ip, site) = (ends.remote.ip(), site(&headers));
     if b.on {
-        match (b.password, b.passkey) {
-            (Some(password), None) => {
-                app.auth.check(ip, &who, password.clone()).await?;
-                // As at a login: this may be the first time that we see it.
-                app.auth.give_root(&who.user, password).await;
-            }
-            (None, Some(answer)) => {
-                let site = site.as_ref().ok_or(Denied::Name)?;
-                app.auth.confirm(ip, &who, &answer, site)?;
-            }
-            _ => return Err(Denied::Wrong.into()),
-        }
+        confirm(&app, ip, &who, site.as_ref(), (b.password, b.passkey)).await?;
     }
     // It goes on when the browser does not wait for it.
     let (a, w) = (app.clone(), who.clone());
@@ -1114,7 +1283,7 @@ async fn switch_ssh(
         if b.on {
             turn.settle(&a).await.map_err(no_system)?;
             let state = a.system.state().ok_or(Denied::Busy)?;
-            if state.root.is_none() && !state.keys {
+            if state.root.is_none() && !state.has_key() {
                 return Err(Refusal(StatusCode::CONFLICT, "ssh-nobody", None));
             }
             w.still()?;
@@ -1127,7 +1296,7 @@ async fn switch_ssh(
         turn.ssh(b.on).await.map_err(no_system)
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
-    ssh(&app, &who, site.as_ref())
+    show_state(&app, &who, site.as_ref())
 }
 
 /// Whoever asks becomes the first administrator, because there is none any more.
@@ -1151,7 +1320,7 @@ async fn take_root(
         .settle(&app)
         .await
         .map_err(no_system)?;
-    ssh(&app, &who, site(&headers).as_ref())
+    show_state(&app, &who, site(&headers).as_ref())
 }
 
 /// Asks the net role and shows its answer.

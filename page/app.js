@@ -13,8 +13,9 @@ import { Live } from "./live.js";
 import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
-import { explain, goBack, hasFailed, install, lookNow, refreshNews, restarted, setLook, showVersion } from "./update.js";
-import { showSsh, sshOff, sshOn, sshTake } from "./ssh.js";
+import { openSettings, route, setSettings } from "./settings.js";
+import { explain, goBack, hasFailed, install, later, lookNow, refreshNews, restarted, setLook, setReader, showVersion } from "./update.js";
+import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
 const door = get("door", HTMLElement);
@@ -63,11 +64,16 @@ async function start() {
     for (const why of ["mistake", "name", "unreadable"]) get(`card-${why}`, HTMLElement).hidden = r.data.card !== why;
     return show(card);
   }
-  if (r.data.setup) return show(setup);
+  if (r.data.setup) {
+    const look = get("setup-look", HTMLFieldSetElement);
+    look.hidden = look.disabled = !r.data.look;
+    return show(setup);
+  }
   get("passkey-login", HTMLElement).hidden = !r.data.passkeys || Boolean(obstacle());
   if (!r.data.signedIn) return show(login);
   enter(r.data.user);
   openLive();
+  route();
   if (may("updates")) aboutUpdates();
 }
 
@@ -81,6 +87,7 @@ const may = (right) => me.rights.includes(right);
 function enter(who) {
   me = who;
   setMe(me);
+  setReader(me.id);
   for (const e of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-needs]"))) {
     e.classList.toggle("forbidden", !(e.dataset.needs ?? "").split(" ").some(may));
   }
@@ -114,7 +121,11 @@ function onSubmit(form, send) {
 
 onSubmit(setup, async () => {
   if (value("setup-password") !== value("setup-again")) return "The passwords are not the same.";
-  const r = await call("POST", "/api/setup", { name: value("setup-name"), password: value("setup-password") });
+  const r = await call("POST", "/api/setup", {
+    name: value("setup-name"),
+    password: value("setup-password"),
+    look: get("setup-look-yes", HTMLInputElement).checked,
+  });
   if (r.error === "state") return "Somebody else has just set up this device. If you do not know who, make your own administrator with gluur.toml on its card.";
   if (!r.ok) return problem(r, "");
   await start();
@@ -335,24 +346,75 @@ typing.addEventListener("focus", resetTyping);
 
 // ---- Who controls the computer, and its power ----
 
+/** So long the page says that a program is done. */
+const DONE = 8000;
+/** The program that controls the computer now, or did until a moment ago. */
+let program = "";
+let isDone = false;
+let doneTimer = 0;
+
+/** @param {import("./live.js").Who | null} who */
+const called = (who) => who?.name || "The program";
+
+/** Remembers for a moment that a program let go. @param {import("./live.js").Control} control */
+function noteDone({ taken, who }) {
+  if (taken) {
+    // When another person has control now, that says more.
+    program = who?.program ? called(who) : "";
+    isDone = false;
+    clearTimeout(doneTimer);
+  } else if (program && !isDone) {
+    isDone = true;
+    doneTimer = setTimeout(() => {
+      program = "";
+      isDone = false;
+      showControl(live.control);
+    }, DONE);
+  }
+}
+
+/** Names are text of strangers. Each has its own element, so that it cannot change the direction of ours. @param {string} name @param {string} text @param {string} [token] */
+function sayControl(name, text, token = "") {
+  const parts = { "watching-name": name, "watching-text": token ? `${text} (token \u201c` : text, "watching-token": token, "watching-end": token ? "\u201d)." : "." };
+  for (const [id, part] of Object.entries(parts)) {
+    const e = get(id, HTMLElement);
+    if (e.textContent !== part) e.textContent = part;
+  }
+}
+
+/** @param {import("./live.js").Who | null} who */
+function sayWho(who) {
+  if (who?.program && who.token && !who.name) sayControl("", "A program controls the computer", who.token);
+  else if (who?.program) sayControl(who.name ?? "A program", " controls the computer", who.token);
+  else if (who?.own) sayControl("", "You control the computer in another browser");
+  else sayControl(who?.name ?? "Somebody else", " controls the computer");
+}
+
 /** @param {import("./live.js").Control} control */
-function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }) {
+function showControl(control) {
+  const { mine, taken, who, ready, power, usb, drive: inDrive, quality } = control;
   showQuality(quality, mine);
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
   const works = mine && ready;
   const controls = ["input", "power", "drive", "settings"].some(may);
   if (!mine) input.forget();
-  get("watching", HTMLElement).hidden = works || !connected || !controls;
-  get("watching-text", HTMLElement).textContent = mine
-    ? "Keyboard and mouse do not work at the moment, so what you type is lost. Gluur is starting them again."
-    : taken ? "Another browser or program controls the computer." : "Nobody controls the computer.";
-  get("take-control", HTMLButtonElement).hidden = mine;
+  if (connected) noteDone(control);
+  const watching = get("watching", HTMLElement);
+  watching.hidden = (works && !isDone) || !connected || !controls;
+  watching.classList.toggle("program", Boolean(taken && who?.program));
+  if (mine && !ready) sayControl("", "Keyboard and mouse do not work at the moment, so what you type is lost. Gluur is starting them again");
+  else if (taken) sayWho(who);
+  else if (isDone) sayControl(program, mine ? " is done. You control the computer again" : " is done. Nobody controls the computer");
+  else sayControl("", "Nobody controls the computer");
+  const take = get("take-control", HTMLButtonElement);
+  take.hidden = mine;
+  take.textContent = taken && who?.program ? "Take control back" : "Take control";
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
   for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
   for (const id of ["keyboard", "keys-open"]) get(id, HTMLButtonElement).hidden = !usb;
   const usbTexts = {
-    none: "This device has no keyboard and mouse for the computer.",
+    none: "Keyboard and mouse for the computer are not set up on this device.",
     unplugged: "The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.",
     asleep: "The computer sleeps. Press a key to wake it.",
     ready: "",
@@ -392,6 +454,8 @@ function showControl({ mine, taken, ready, power, usb, drive: inDrive, quality }
   for (const id of ["power-short", "power-reset", "power-long", "power-yes"]) get(id, HTMLButtonElement).disabled = Boolean(busy);
 }
 get("take-control", HTMLButtonElement).addEventListener("click", () => {
+  // Then the program is not done: somebody has stopped it.
+  program = "";
   live.takeControl();
   backToScreen();
 });
@@ -488,8 +552,9 @@ if (!("requestPointerLock" in stage)) get("capture-part", HTMLElement).hidden = 
 
 // ---- Settings ----
 
-function openSettings() {
-  settings.showModal();
+setSettings({ ready: () => !livePage.hidden, load: loadSettings });
+
+function loadSettings() {
   listSessions();
   listPasskeys();
   closeCodes();
@@ -507,20 +572,18 @@ function openSettings() {
   }
   for (const d of settings.querySelectorAll("details")) d.open = false;
 }
-get("settings-open", HTMLButtonElement).addEventListener("click", openSettings);
+get("settings-open", HTMLButtonElement).addEventListener("click", () => openSettings());
 
 /** Somebody who comes with new network settings must confirm them, so show that at once. */
 async function confirmNetwork() {
   if (!may("settings") || (await showNetwork()) !== "trial" || settings.open || livePage.hidden) return;
-  openSettings();
-  get("network", HTMLElement).scrollIntoView();
+  openSettings("network");
 }
 
 /** An update that did not stay is shown once, because nobody would look for that. */
 async function aboutUpdates() {
   if ((await hasFailed()) && !settings.open && !livePage.hidden) {
-    openSettings();
-    get("version", HTMLElement).scrollIntoView();
+    openSettings("updates");
   }
 }
 
@@ -707,6 +770,15 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
   await lookNow();
   button.disabled = false;
 });
+get("news-install", HTMLButtonElement).addEventListener("click", () => {
+  get("update-part", HTMLDetailsElement).open = true;
+  get("update-part", HTMLElement).scrollIntoView();
+  get("update-file", HTMLInputElement).click();
+});
+get("news-later", HTMLButtonElement).addEventListener("click", () => {
+  later();
+  backToScreen();
+});
 get("look-auto", HTMLInputElement).addEventListener("change", async () => {
   const box = get("look-auto", HTMLInputElement);
   box.disabled = true;
@@ -730,6 +802,8 @@ onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
 onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
 onSubmit(get("ssh-off", HTMLFormElement), sshOff);
+onSubmit(get("ssh-key", HTMLFormElement), () => sshAddKeys(value("ssh-key-password")));
+onSubmit(get("ssh-key-gone", HTMLFormElement), () => sshRemoveKey(value("ssh-gone-password")));
 onSubmit(get("ssh-take", HTMLFormElement), () => sshTake(value("ssh-take-password")));
 // Another user may be the first administrator now, or none.
 changed.addEventListener("change", () => showSsh(isAdministrator()));

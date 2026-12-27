@@ -26,6 +26,12 @@
     <p id="setup-hint" class="hint">At least 10 characters. A few words work well.</p>
     <label for="setup-again">Password again</label>
     <input id="setup-again" type="password" autocomplete="new-password" maxlength="200" required>
+    <fieldset id="setup-look" class="choice" aria-describedby="setup-look-hint" hidden disabled>
+      <legend>Look for updates every day?</legend>
+      <label><input type="radio" name="setup-look" id="setup-look-yes" required><span>Yes</span></label>
+      <label><input type="radio" name="setup-look" id="setup-look-no" required><span>No</span></label>
+      <p id="setup-look-hint" class="hint">The device then asks a site at GitHub, which sees your internet address. It installs nothing.</p>
+    </fieldset>
     <p class="problem" role="alert"></p>
     <button class="main">Set up</button>
   </form>
@@ -79,9 +85,14 @@
       <button id="power-open" type="button" data-needs="power" popovertarget="power" hidden>Power</button>
       <button id="drive-open" type="button" data-needs="drive images" popovertarget="drive" hidden>Disk</button>
       <button id="fullscreen" type="button" data-needs="watch">Full screen</button>
-      <button id="settings-open" type="button">Settings<span id="settings-news" hidden>: update</span></button>
+      <button id="settings-open" type="button">Settings<span id="settings-news" class="dot" data-needs="updates" hidden><span class="said">: there is a new version</span></span></button>
     </div>
   </header>
+  <div id="news" class="news" role="status" data-needs="updates" hidden>
+    <p id="news-text"></p>
+    <a href="#settings/updates">See what is new</a>
+    <button id="news-later" type="button">Later</button>
+  </div>
   <div id="stage" class="stage" tabindex="0" role="application" aria-label="Screen of the computer. Keys go to the computer. Press Ctrl, Alt, Shift and K to return to this page.">
     <video id="video" muted playsinline autoplay disablepictureinpicture hidden></video>
     <canvas id="canvas" hidden></canvas>
@@ -108,7 +119,7 @@
     </div>
     <div id="notice" class="notice"><p id="notice-text"></p><button id="notice-button" type="button" class="main" hidden>Try again</button></div>
     <p id="usb" class="usb" role="status" hidden></p>
-    <div id="watching" class="watching" role="status" hidden><p id="watching-text"></p><button id="take-control" type="button" class="main">Take control</button></div>
+    <div id="watching" class="watching" role="status" hidden><p><bdi id="watching-name"></bdi><span id="watching-text"></span><bdi id="watching-token"></bdi><span id="watching-end"></span></p><button id="take-control" type="button" class="main">Take control</button></div>
   </div>
   <textarea id="typing" class="typing" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
 </div>
@@ -160,10 +171,28 @@
 </div>
 
 <dialog id="settings" aria-labelledby="settings-title">
-  <header><h1 id="settings-title">Settings</h1><form method="dialog"><button>Close</button></form></header>
-
+  <header>
+    <button id="settings-back" type="button">All settings</button>
+    <h1 id="settings-title">Settings</h1>
+    <form method="dialog"><button id="settings-close">Close</button></form>
+  </header>
+  <div class="settings">
+    <nav id="menu" class="menu" aria-label="Settings">
+      <ul>
+        <li><a href="#settings/video">Video</a></li>
+        <li><a href="#settings/account">Your account</a></li>
+        <li><a href="#settings/users">Users</a></li>
+        <li><a href="#settings/agents">AI agents</a></li>
+        <li><a href="#settings/network">Network</a></li>
+        <li><a href="#settings/device">Device</a></li>
+        <li><a href="#settings/updates">Updates<span id="menu-news" class="dot" data-needs="updates" hidden><span class="said">: there is a new version</span></span></a></li>
+      </ul>
+      <button id="logout" type="button">Log out</button>
+    </nav>
+    <div id="pages" class="pages">
+  <div id="page-video" class="page" hidden>
   <section id="quality" data-needs="settings" hidden>
-    <h2 id="quality-title">Video</h2>
+    <h2 tabindex="-1" id="quality-title">Video</h2>
     <p>This is the same for everybody who watches. After a change the picture stops for a moment.</p>
     <fieldset id="quality-choice" class="choice" aria-labelledby="quality-title">
       <label><input type="radio" name="quality" id="quality-sharp"><span>Sharp<small>30 pictures per second, 3&nbsp;Mbit/s</small></span></label>
@@ -172,16 +201,12 @@
     </fieldset>
     <p id="quality-watching" class="hint" hidden>Only the browser that controls the computer can change this.</p>
   </section>
+  </div>
 
+  <div id="page-account" class="page" hidden>
+  <h2 tabindex="-1">Your account</h2>
   <section>
-    <h2>Your logins</h2>
-    <p id="me"></p>
-    <ul id="sessions" class="sessions"></ul>
-    <p id="sessions-problem" class="problem" role="alert"></p>
-  </section>
-
-  <section>
-    <h2>Password</h2>
+    <h3>Password</h3>
     <details>
     <summary>Change password</summary>
     <p>All other browsers will have to log in again.</p>
@@ -199,9 +224,8 @@
     </form>
     </details>
   </section>
-
   <section>
-    <h2>Passkeys</h2>
+    <h3>Passkeys</h3>
     <p>Log in with your fingerprint, face or PIN. The password keeps working.</p>
     <ul id="passkeys" class="sessions"></ul>
     <p id="passkeys-problem" class="problem" role="alert"></p>
@@ -219,9 +243,8 @@
     </form>
     </details>
   </section>
-
   <section id="codes">
-    <h2>Codes from an app</h2>
+    <h3>Codes from an app</h3>
     <p id="codes-state" role="status"></p>
     <p id="codes-clock" class="hint" hidden></p>
     <div id="codes-fresh" class="trial" hidden>
@@ -279,9 +302,54 @@
     </details>
     </div>
   </section>
+  <section>
+    <h3>Your logins</h3>
+    <p id="me"></p>
+    <ul id="sessions" class="sessions"></ul>
+    <p id="sessions-problem" class="problem" role="alert"></p>
+  </section>
+  </div>
 
+  <div id="page-users" class="page" hidden>
+  <section id="users" data-needs="users">
+    <h2 tabindex="-1">Users</h2>
+    <ul id="users-list" class="sessions"></ul>
+    <p id="users-problem" class="problem" role="alert"></p>
+    <button id="user-add" type="button">Add a user</button>
+    <div id="user-part" hidden>
+    <h3 id="user-title"></h3>
+    <form id="user" aria-labelledby="user-title">
+      <label for="user-name">Name</label>
+      <input id="user-name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
+      <fieldset class="choice">
+        <legend>May do</legend>
+        <label><input type="radio" name="set" id="set-viewer"><span>Viewer<small>Only watch the screen</small></span></label>
+        <label><input type="radio" name="set" id="set-operator"><span>Operator<small>Use the computer: keyboard, mouse<span data-offered="power">, power</span> and virtual drive</small></span></label>
+        <label><input type="radio" name="set" id="set-admin"><span>Administrator<small>Everything, also users and updates</small></span></label>
+        <label><input type="radio" name="set" id="set-custom"><span>Custom</span></label>
+      </fieldset>
+      <fieldset id="user-custom" class="choice inner" aria-label="Permissions" hidden></fieldset>
+      <div id="user-enabled-part" class="choice" hidden>
+        <label><input type="checkbox" id="user-enabled"><span>May log in</span></label>
+        <label id="user-codes-part"><input type="checkbox" id="user-codes"><span>Needs a code from an app<small>Turn it off when this user lost the phone</small></span></label>
+      </div>
+      <label id="user-secret-label" for="user-secret"></label>
+      <input id="user-secret" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="user-secret-hint">
+      <p id="user-secret-hint" class="hint"></p>
+      <label for="user-password">Your own password</label>
+      <input id="user-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Save</button>
+      <button id="user-cancel" type="button">Cancel</button>
+      <button id="user-delete" type="button" hidden></button>
+    </form>
+    </div>
+  </section>
+  </div>
+
+  <div id="page-agents" class="page" hidden>
   <section id="agents" hidden>
-    <h2>AI agents</h2>
+    <h2 tabindex="-1">AI agents</h2>
     <p>A program such as Claude can see the screen and use the keyboard, mouse<span data-offered="power">, power button</span> and drive, through the Model Context Protocol (MCP). It needs a token.</p>
     <p id="agents-state" role="status"></p>
     <div id="agents-switch" hidden>
@@ -333,61 +401,11 @@
     </form>
     </details>
   </section>
+  </div>
 
-  <section id="users" data-needs="users">
-    <h2>Users</h2>
-    <ul id="users-list" class="sessions"></ul>
-    <p id="users-problem" class="problem" role="alert"></p>
-    <button id="user-add" type="button">Add a user</button>
-    <div id="user-part" hidden>
-    <h3 id="user-title"></h3>
-    <form id="user" aria-labelledby="user-title">
-      <label for="user-name">Name</label>
-      <input id="user-name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
-      <fieldset class="choice">
-        <legend>May do</legend>
-        <label><input type="radio" name="set" id="set-viewer"><span>Viewer<small>Only watch the screen</small></span></label>
-        <label><input type="radio" name="set" id="set-operator"><span>Operator<small>Use the computer: keyboard, mouse<span data-offered="power">, power</span> and virtual drive</small></span></label>
-        <label><input type="radio" name="set" id="set-admin"><span>Administrator<small>Everything, also users and updates</small></span></label>
-        <label><input type="radio" name="set" id="set-custom"><span>Custom</span></label>
-      </fieldset>
-      <fieldset id="user-custom" class="choice inner" aria-label="Permissions" hidden></fieldset>
-      <div id="user-enabled-part" class="choice" hidden>
-        <label><input type="checkbox" id="user-enabled"><span>May log in</span></label>
-        <label id="user-codes-part"><input type="checkbox" id="user-codes"><span>Needs a code from an app<small>Turn it off when this user lost the phone</small></span></label>
-      </div>
-      <label id="user-secret-label" for="user-secret"></label>
-      <input id="user-secret" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="user-secret-hint">
-      <p id="user-secret-hint" class="hint"></p>
-      <label for="user-password">Your own password</label>
-      <input id="user-password" type="password" autocomplete="current-password" maxlength="200" required>
-      <p class="problem" role="alert"></p>
-      <button class="main">Save</button>
-      <button id="user-cancel" type="button">Cancel</button>
-      <button id="user-delete" type="button" hidden></button>
-    </form>
-    </div>
-  </section>
-
-  <section id="panel" hidden>
-    <h2>Screen on the device</h2>
-    <label for="panel-minutes">Turn it off after</label>
-    <select id="panel-minutes" aria-describedby="panel-button panel-alone">
-      <option value="1">1 minute</option>
-      <option value="5">5 minutes</option>
-      <option value="15">15 minutes</option>
-      <option value="60">1 hour</option>
-      <option value="0">Never</option>
-    </select>
-    <p id="panel-button" class="hint">The button on the device turns it on again, and then shows the next page. It never presses a button of the computer.</p>
-    <p id="panel-alone" class="hint" hidden>This device has no button for it. The screen turns on again when the address changes, when somebody takes control, and when the device restarts.</p>
-    <p id="panel-burn" class="hint" role="status" hidden>A picture that stays for a long time burns into this kind of screen (OLED).</p>
-    <p id="panel-state" role="status"></p>
-    <p id="panel-problem" class="problem" role="alert"></p>
-  </section>
-
+  <div id="page-network" class="page" hidden>
   <section id="network" data-needs="settings" hidden>
-    <h2>Network</h2>
+    <h2 tabindex="-1">Network</h2>
     <ul id="network-links" class="sessions"></ul>
     <p id="network-back" hidden>The last new settings were not confirmed in time or did not work, so the ones before are back.</p>
     <div id="network-trial" class="trial" hidden>
@@ -470,9 +488,28 @@
     </form>
     </details>
   </section>
+  </div>
 
+  <div id="page-device" class="page" hidden>
+  <h2 tabindex="-1">Device</h2>
+  <section id="panel" hidden>
+    <h3>Screen on the device</h3>
+    <label for="panel-minutes">Turn it off after</label>
+    <select id="panel-minutes" aria-describedby="panel-button panel-alone">
+      <option value="1">1 minute</option>
+      <option value="5">5 minutes</option>
+      <option value="15">15 minutes</option>
+      <option value="60">1 hour</option>
+      <option value="0">Never</option>
+    </select>
+    <p id="panel-button" class="hint">The button on the device turns it on again, and then shows the next page. It never presses a button of the computer.</p>
+    <p id="panel-alone" class="hint" hidden>This device has no button for it. The screen turns on again when the address changes, when somebody takes control, and when the device restarts.</p>
+    <p id="panel-burn" class="hint" role="status" hidden>A picture that stays for a long time burns into this kind of screen (OLED).</p>
+    <p id="panel-state" role="status"></p>
+    <p id="panel-problem" class="problem" role="alert"></p>
+  </section>
   <section id="ssh" hidden>
-    <h2>SSH</h2>
+    <h3>SSH</h3>
     <p id="ssh-state" role="status"></p>
     <p id="ssh-command-part" class="command" hidden><code id="ssh-command" class="print"></code></p>
     <p id="ssh-root" hidden></p>
@@ -501,7 +538,7 @@
       <input id="ssh-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
       <button class="main">Turn on</button>
-      <button id="ssh-passkey" type="button" hidden>Use a passkey instead</button>
+      <button id="ssh-passkey" class="by-passkey" type="button">Use a passkey instead</button>
     </form>
     </details>
     <form id="ssh-off" hidden>
@@ -509,10 +546,46 @@
       <p class="problem" role="alert"></p>
       <button>Turn SSH off</button>
     </form>
+    <div id="ssh-keys">
+      <h4>Keys</h4>
+      <p>With a key you log in without a password. Only the public half is here. <span id="ssh-built-in">The system of this device has a key of its own too, which cannot be removed here.</span></p>
+      <p id="ssh-damaged" class="problem">The file with the keys is damaged, so none of them counts. When you add a key, a new file replaces it.</p>
+      <p id="ssh-key-said" role="status"></p>
+      <ul id="ssh-list" class="sessions"></ul>
+      <form id="ssh-key-gone" class="trial" hidden>
+        <input type="text" name="username" autocomplete="username" hidden>
+        <p>Remove the key <bdi id="ssh-gone-name"></bdi>? Nobody can log in with it any more. A connection that is open now stays until it ends.</p>
+        <p id="ssh-last"><strong>This is the last key, and root has no password. So nobody could log in, and SSH goes off.</strong></p>
+        <label for="ssh-gone-password">Password</label>
+        <input id="ssh-gone-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <div class="buttons">
+          <button class="main">Remove this key</button>
+          <button class="by-passkey" type="button">Use a passkey instead</button>
+          <button id="ssh-gone-cancel" type="button">Cancel</button>
+        </div>
+      </form>
+      <details id="ssh-key-part">
+      <summary>Add a key</summary>
+      <form id="ssh-key">
+        <input type="text" name="username" autocomplete="username" hidden>
+        <label for="ssh-key-text">Public key</label>
+        <textarea id="ssh-key-text" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ssh-ed25519 AAAA… me@laptop" aria-describedby="ssh-key-hint"></textarea>
+        <p id="ssh-key-hint" class="hint">One key in each line. This does not turn SSH on.</p>
+        <label for="ssh-key-file">Or choose a file</label>
+        <input id="ssh-key-file" type="file" aria-describedby="ssh-file-hint">
+        <p id="ssh-file-hint" class="hint">It ends in .pub, or is called authorized_keys.</p>
+        <label for="ssh-key-password">Password</label>
+        <input id="ssh-key-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <button class="main">Add</button>
+        <button class="by-passkey" type="button">Use a passkey instead</button>
+      </form>
+      </details>
+    </div>
   </section>
-
   <section data-needs="settings">
-    <h2>Certificate</h2>
+    <h3>Certificate</h3>
     <p id="certificate-state"></p>
     <p class="hint">SHA-256 <span id="certificate-print" class="print"></span></p>
     <details>
@@ -539,16 +612,27 @@
     </form>
     </details>
   </section>
+  </div>
 
+  <div id="page-updates" class="page" hidden>
   <section id="version" data-needs="updates">
-    <h2>Version</h2>
+    <h2 tabindex="-1">Updates</h2>
+    <div id="update-news" class="trial" hidden>
+      <p><strong id="news-title"></strong></p>
+      <p id="news-about"></p>
+      <div class="buttons">
+        <a id="news-get" class="button main" target="_blank" rel="noopener noreferrer">1. Download the file</a>
+        <button id="news-install" type="button">2. Choose the file and install</button>
+      </div>
+      <p id="news-more" hidden>Or take only <a id="news-server" target="_blank" rel="noopener noreferrer"></a>.</p>
+    </div>
     <p id="update-version"></p>
     <p id="update-test-keys" class="problem" hidden>This is a build for tests. It accepts updates that are signed with test keys, and none of a release. Do not use it for real work.</p>
     <p id="update-failed" hidden></p>
     <p id="update-trial" hidden>This is still a trial. It stays as soon as the page has a connection to the picture and the keyboard.</p>
     <p id="update-never" class="hint" hidden>Updates are not set up on this device.</p>
     <details id="update-part" hidden>
-      <summary>Install an update</summary>
+      <summary>Install an update from a file</summary>
       <form id="update">
         <input type="text" name="username" autocomplete="username" hidden>
         <label for="update-file">Update file</label>
@@ -562,8 +646,19 @@
         <button class="main">Install</button>
       </form>
     </details>
+    <div id="look-part" hidden>
+      <h3>Look for updates</h3>
+      <div class="choice">
+        <label><input id="look-auto" type="checkbox"><span>Look for updates every day<small>The device asks gluur.github.io itself, also when no page is open. GitHub then sees your internet address, and nothing about the device. It only looks, and installs nothing. While this is off, the server on the device connects to nothing on the internet.</small></span></label>
+      </div>
+      <p id="look-error" role="alert"></p>
+      <p id="look-worked"></p>
+      <button id="look" type="button" aria-describedby="look-hint">Look now</button>
+      <p id="look-text" role="status"></p>
+      <p class="hint" id="look-hint">Your browser then asks gluur.github.io for the list of updates, and GitHub, which runs that site, sees the address of your browser. Nothing is installed by this.</p>
+    </div>
     <details id="back-part" hidden>
-      <summary>Go back to the version before</summary>
+      <summary>Go back to the version before<span id="back-version"></span></summary>
       <form id="back">
         <input type="text" name="username" autocomplete="username" hidden>
         <label for="back-password">Password</label>
@@ -573,7 +668,7 @@
       </form>
     </details>
     <details id="system-back-part" hidden>
-      <summary>Go back to the system before</summary>
+      <summary>Go back to the system before<span id="system-back-version"></span></summary>
       <form id="system-back">
         <input type="text" name="username" autocomplete="username" hidden>
         <p class="hint">The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. Log in within 10 minutes afterwards.</p>
@@ -583,23 +678,10 @@
         <button id="system-back-button" class="main"></button>
       </form>
     </details>
-    <details id="look-part" hidden>
-      <summary>Look for updates</summary>
-      <p class="hint" id="look-hint">Your browser asks gluur.github.io for the list of updates. GitHub, which runs that site, sees the address of your browser. Nothing is installed by this.</p>
-      <button id="look" type="button" aria-describedby="look-hint">Look now</button>
-      <p id="look-text" role="status"></p>
-      <ul id="look-list"></ul>
-      <div class="choice">
-        <label><input id="look-auto" type="checkbox"><span>The device looks once a day<small>It asks gluur.github.io itself, also when no page is open. GitHub then sees the internet address of your network, and nothing about the device. It only looks, and installs nothing. While this is off, the server on the device connects to nothing on the internet.</small></span></label>
-      </div>
-      <p class="hint" id="look-worked" hidden></p>
-      <p id="look-error" role="alert"></p>
-    </details>
   </section>
-
-  <section>
-    <button id="logout" type="button">Log out</button>
-  </section>
+  </div>
+    </div>
+  </div>
 </dialog>
 </body>
 </html>

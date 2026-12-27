@@ -1,6 +1,6 @@
-# SSH and the password of root
+# SSH, its keys, and the password of root
 
-An administrator turns SSH on and off in the settings of the page. The user `root` of the system has the password of the first administrator. Both are only there
+An administrator turns SSH on and off, and adds and removes keys, in the settings of the page under "Device". The user `root` of the system has the password of the first administrator. Both are only there
 when the system around the server asks for it with the first and the last of these options:
 
 | Option | What it is |
@@ -18,14 +18,14 @@ Without them the page shows nothing, and root's password is left alone. That is 
 | `ssh` | `on` or `off` | on if there is a key for root: a file `authorized_keys` in the folder, or the one of `--system-keys`. Otherwise off |
 | `root-password` | `$6$rounds=N$SALT$HASH`, or `!` for no password; mode 0600 | no password |
 
-A file with keys counts if it has at least one public key and no wrong line. Empty lines and comments are fine. Options before a key are wrong, as in the import.
+`authorized_keys` has mode 0600. It counts if it has at least one public key and no wrong line. Empty lines and comments are fine. See "Keys" for what is wrong.
 
 `ssh` and `root-password` have one line with a line end. Anything else in `root-password` counts as `!`, and the server replaces it by that when it starts. For the program such a file is an error, and so is `on` with neither a key nor a password of root. Its longest run is about 27 seconds. In `ssh` anything else counts as off. N has six digits, the salt 16 characters and
 the hash 86. A file is replaced in one step: written beside the old one, synced, renamed.
 
 ## Who does what
 
-The web role hears passwords and has no other rights. It makes the hash, and can send exactly four messages: SSH on, SSH off, root has this hash, root has no password.
+The web role hears passwords and has no other rights. It makes the hash, and can send exactly six messages: SSH on, SSH off, root has this hash, root has no password, these keys are new, this key goes.
 The starting process runs as root. It checks the form, writes the file, starts the program and says how it went. The password itself never leaves the web role. Neither
 it nor the hash is in the log, on a command line or in an environment.
 
@@ -64,6 +64,30 @@ disk does not take anything, the old one stays until it can: the server tries ag
 - Tokens for programs and MCP cannot reach it.
 - SSH does not ask for a login code or a passkey. Whoever has the password of the first administrator and reaches the SSH port can change everything.
 
+## Keys
+
+`gluur-core/src/ssh.rs` is the only check. The page, the import and the starting process use it, so the web role cannot put anything else into the file.
+
+| Kind | Accepted |
+|---|---|
+| `ssh-ed25519`, `sk-ssh-ed25519@openssh.com` | yes |
+| `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `sk-ecdsa-sha2-nistp256@openssh.com` | yes |
+| `ssh-rsa` | from 2048 to 16384 bits. A file that is there already may have keys from 1024 bits, which is what OpenSSH takes |
+| DSA, certificates, anything else | no |
+
+- The whole key must be there: the inside names the same kind, every length is right, a point has the size of its curve, and nothing is left over.
+- Options in front of a key are refused, in the page and in the import, because they can start programs.
+- A private key is refused before anything else. The page does not even send it, and neither the log nor an answer has anything of a wrong line, only its number and the reason.
+- All or nothing: one wrong line, and no key is added. A key that is there already is named and not added twice.
+- At most 50 keys and 32 KiB. A name keeps only what people can see.
+- Adding and removing need what turning SSH on needs: an administrator in a browser, and the own password or passkey again.
+- A change of the keys never turns SSH on. If the file `ssh` is missing, the starting process first writes down what counts now, because the default depends on the keys.
+- When the last key goes and root has no password, SSH goes off first. The page says that before.
+- **A removed key does not end an open connection**, and the page says so. The program of the system would have to find out which connection used which key.
+- If the file is damaged, none of its keys count, for the system neither. The page says so, and the next added key replaces the file. A good line in it does not come back to life by that.
+
+The page shows the fingerprint as `ssh-keygen -l` does.
+
 ## The cost of the hash
 
 The system can only check hashes that its C library knows, so this is SHA-512-crypt and not Argon2id. N is 100,000. The aim is about one second on the SG2002, but nobody
@@ -78,7 +102,8 @@ SHA-512-crypt needs little memory, so guessing with graphics cards is much faste
   a version in between that knows nothing of root. `openssl passwd -6` makes the same hashes.
 - `crates/gluur/src/import_tests.rs`: a power cut before each step of an import leaves root with the new password.
 - `crates/gluur/tests/users.rs`: no single permission is enough, and neither are all but one.
-- `tools/test-root.sh`: as root in a virtual machine: owners and modes, and what the program sees.
-- In a browser: turning on with the password and with a passkey, off, a system that fails, and taking the place.
+- Keys: every kind that `ssh-keygen` makes, those of security keys in its form, each with the fingerprint of `ssh-keygen -l`; cut and changed keys, a wrong kind in front, secrets, options, too many.
+- `tools/test-root.sh`: as root in a virtual machine: owners and modes, what the program sees, and a real SSH server: a login with a key from the page, and none after it was removed.
+- In a browser: turning on with the password and with a passkey, off, a system that fails, taking the place, and adding and removing a key.
 
-Not tested: a real SSH server, the image and a board.
+Not tested: the image and a board.
