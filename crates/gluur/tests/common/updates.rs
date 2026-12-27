@@ -2,9 +2,11 @@
 
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{LazyLock, OnceLock};
 
+use board_sim::systems;
 use gluur_client::Client;
 use gluur_update::package::{PublicKey, finish, to_sign};
 use ring::rand::SystemRandom;
@@ -40,7 +42,7 @@ pub fn retiring(
     let files = [("gluur".to_owned(), program.to_vec())];
     let retires: Vec<_> = retires.iter().map(|n| public(*n)).collect();
     let version = version.parse().unwrap();
-    let list = to_sign(version, &[board.to_owned()], &files, &retires).unwrap();
+    let list = to_sign(version, None, &[board.to_owned()], &files, &retires).unwrap();
     let signature = KEYS[by].sign(&SystemRandom::new(), &list).unwrap();
     finish(&list, signature.as_ref().try_into().unwrap(), &files).unwrap()
 }
@@ -62,24 +64,53 @@ pub fn update(version: &str) -> Vec<u8> {
     signed(version, "sim", program(), 0)
 }
 
+/// An update with a whole system. Its server is this program, which says that it has the version `server`.
+pub fn system(version: &str, server: &str, board: &str, parts: [Vec<u8>; 2], by: usize) -> Vec<u8> {
+    let [kernel, image] = parts;
+    let files = [("kernel".to_owned(), kernel), ("system".to_owned(), image)];
+    let (version, server) = (version.parse().unwrap(), server.parse().unwrap());
+    let list = to_sign(server, Some(version), &[board.to_owned()], &files, &[]).unwrap();
+    let signature = KEYS[by].sign(&SystemRandom::new(), &list).unwrap();
+    finish(&list, signature.as_ref().try_into().unwrap(), &files).unwrap()
+}
+
+/// A good one, of which the server is this program.
+pub fn parts(version: &str, program: &[u8]) -> [Vec<u8>; 2] {
+    [systems::kernel(), systems::image(version, program)]
+}
+
 pub struct Device {
     pub server: Server,
     pub versions: Dir,
+    /// The simulated card, if it has two systems.
+    pub card: Option<Dir>,
+    options: Vec<String>,
 }
 
 impl Device {
     pub fn start(trial: &str) -> Self {
+        Self::new(trial, None)
+    }
+
+    /// With two systems. The version of the first is 1.0.0.
+    pub fn with_systems(trial: &str) -> Self {
+        let card = Dir::new();
+        systems::make(&card.0, "1.0.0", program()).unwrap();
+        systems::boot(&card.0).unwrap();
+        Self::new(trial, Some(card))
+    }
+
+    fn new(trial: &str, card: Option<Dir>) -> Self {
         let versions = Dir::new();
         let public =
             [0, 1].map(|n| -> String { public(n).iter().map(|b| format!("{b:02x}")).collect() });
-        let folder = versions.0.to_str().unwrap();
         // A fixed port, because the browser must find the next version too.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let listen = port.local_addr().unwrap().to_string();
         drop(port);
-        let server = Server::with(&[
+        let mut options = vec![
             "--versions",
-            folder,
+            versions.0.to_str().unwrap(),
             "--update-key",
             &public[0],
             "--update-key",
@@ -88,8 +119,49 @@ impl Device {
             trial,
             "--listen",
             &listen,
-        ]);
-        Device { server, versions }
+        ];
+        let mut program = PathBuf::from(PROGRAM);
+        if let Some(c) = &card {
+            options.extend(["--systems", c.0.to_str().unwrap()]);
+            program = systems::program_file(&c.0);
+        }
+        let server = Server::with_program(&program, &options);
+        let options = options.into_iter().map(str::to_owned).collect();
+        Device {
+            server,
+            versions,
+            card,
+            options,
+        }
+    }
+
+    /// Waits until the server has asked for a restart of the device, and does it. From now on only the new output counts.
+    pub fn restarts(&mut self) {
+        let card = &self.card.as_ref().unwrap().0;
+        let options: Vec<_> = self.options.iter().map(String::as_str).collect();
+        self.server
+            .next(&systems::program_file(card), &options, || {
+                assert!(systems::restart_file(card).exists());
+                systems::boot(card).unwrap();
+            });
+    }
+
+    /// The power is gone, and comes back. The program for the next start is another one if the boot loader takes another system.
+    pub fn power_cut(&mut self) {
+        let card = self.card.as_ref().unwrap().0.clone();
+        self.server.kill();
+        systems::boot(&card).unwrap();
+        let options: Vec<_> = self.options.iter().map(String::as_str).collect();
+        self.server
+            .start_again(&systems::program_file(&card), &options);
+    }
+
+    /// Only the server is killed, and starts again.
+    pub fn server_cut(&mut self) {
+        let program = systems::program_file(&self.card.as_ref().unwrap().0);
+        self.server.kill();
+        let options: Vec<_> = self.options.iter().map(String::as_str).collect();
+        self.server.start_again(&program, &options);
     }
 
     /// Waits until this line was printed so often.

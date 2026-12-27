@@ -1,10 +1,11 @@
 //! Signed updates of the Gluur server, with a way back.
 //!
 //! [`package`] is the file that the owner downloads, and what must be true before anything of it is used. [`versions`] is the folder with
-//! the installed versions, and which of them runs. [`link`] connects a running version with the process that started it.
+//! the installed versions, and which of them runs. [`systems`] does the same for the whole system, where the card has two of them. [`link`] connects a running version with the process that started it.
 
 pub mod link;
 pub mod package;
+pub mod systems;
 pub mod versions;
 
 use std::cmp::Ordering;
@@ -147,8 +148,30 @@ pub fn this() -> Version {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::io;
+
+    thread_local! {
+        /// How many more times something can be stored before the power goes.
+        static POWER: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    pub fn cut_power_after(steps: Option<u32>) {
+        POWER.set(steps);
+    }
+
+    /// Called before each step that stores something.
+    pub fn power() -> io::Result<()> {
+        match POWER.get() {
+            Some(0) => Err(io::Error::other("no power")),
+            n => {
+                POWER.set(n.map(|n| n - 1));
+                Ok(())
+            }
+        }
+    }
 
     #[test]
     fn versions_have_one_spelling_and_an_order() {

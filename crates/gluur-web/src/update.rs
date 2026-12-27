@@ -8,9 +8,8 @@ use std::time::Duration;
 use axum::body::Body;
 use futures_util::StreamExt;
 use gluur_core::handoff::{self, FromWeb};
-use gluur_update::Version;
 use gluur_update::link::Info;
-use gluur_update::package::{Problem, SIZE_MAX};
+use gluur_update::package::{Installed, Problem, SIZE_MAX};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{oneshot, watch};
@@ -20,10 +19,12 @@ use tokio::time::timeout;
 const QUIET: Duration = Duration::from_secs(20);
 /// For the start of the role.
 const START: Duration = Duration::from_secs(10);
-/// For the role to store what it has. A slow memory card may need a while.
-const LAST: Duration = Duration::from_secs(60);
+/// For the role to store what it has, and to read a whole system back. A slow memory card may need a while.
+const LAST: Duration = Duration::from_secs(300);
 
 pub struct Updates {
+    /// The name of the board, for which an update must be.
+    pub board: String,
     pub info: Info,
     control: Arc<UnixStream>,
     one: tokio::sync::Mutex<()>,
@@ -42,8 +43,9 @@ pub enum Failed {
 }
 
 impl Updates {
-    pub fn new(info: Info, control: Arc<UnixStream>) -> Self {
+    pub fn new(board: String, info: Info, control: Arc<UnixStream>) -> Self {
         Updates {
+            board,
             info,
             control,
             one: tokio::sync::Mutex::new(()),
@@ -58,7 +60,8 @@ impl Updates {
 
     /// Somebody who is logged in has the page open, so this version works.
     pub fn used(&self) {
-        if self.info.trial && !self.used.swap(true, Ordering::Relaxed) {
+        let trial = self.info.trial || self.info.system_trial;
+        if trial && !self.used.swap(true, Ordering::Relaxed) {
             crate::log("somebody uses this version, so it stays");
             let _ = self.tell(&FromWeb::Keep);
         }
@@ -70,6 +73,20 @@ impl Updates {
             return Err(Failed::Never);
         }
         self.tell(&FromWeb::Back).map_err(|_| Failed::Busy)
+    }
+
+    /// Whether this version or this system goes away again if nobody uses it.
+    pub fn is_on_trial(&self) -> bool {
+        let trial = self.info.trial || self.info.system_trial;
+        trial && !self.used.load(Ordering::Relaxed)
+    }
+
+    /// Goes back to the system before. The device restarts a moment later.
+    pub fn system_back(&self) -> Result<(), Failed> {
+        if self.info.system_before.is_none() {
+            return Err(Failed::Never);
+        }
+        self.tell(&FromWeb::BackSystem).map_err(|_| Failed::Busy)
     }
 
     /// The connection to the role that we asked for.
@@ -91,12 +108,12 @@ impl Updates {
         timeout(START, rx).await.ok()?.ok()
     }
 
-    /// Installs an update. It runs a moment later, and then everything here ends.
+    /// Installs an update. It starts a moment later, and then everything here ends.
     pub async fn install(
         &self,
         body: Body,
         mut alive: watch::Receiver<()>,
-    ) -> Result<Version, Failed> {
+    ) -> Result<Installed, Failed> {
         let one = self.one.try_lock();
         let mut role = match one {
             Ok(_) if self.info.possible => self.role().await,
@@ -134,17 +151,24 @@ impl Updates {
         let mut role = role.ok_or(Failed::Busy)?;
         let _ = role.shutdown().await;
         let mut answer = Vec::new();
-        let _ = timeout(LAST, role.take(32).read_to_end(&mut answer)).await;
+        let _ = timeout(LAST, role.take(64).read_to_end(&mut answer)).await;
         match answer.split_first() {
-            Some((0, v)) => {
-                let v = std::str::from_utf8(v).ok().and_then(|v| v.parse().ok());
-                v.ok_or(Failed::Busy)
-            }
+            Some((0, what)) => installed(what).ok_or(Failed::Busy),
             Some((n, _)) => {
                 let p = Problem::ALL.into_iter().find(|p| *p as u8 == *n);
                 Err(p.map_or(Failed::Busy, Failed::Problem))
             }
             None => Err(Failed::Busy),
         }
+    }
+}
+
+fn installed(answer: &[u8]) -> Option<Installed> {
+    let (what, version) = std::str::from_utf8(answer).ok()?.split_once(' ')?;
+    let version = version.parse().ok()?;
+    match what {
+        "server" => Some(Installed::Server(version)),
+        "system" => Some(Installed::System(version)),
+        _ => None,
     }
 }

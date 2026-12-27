@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use gluur_core::board::PowerButtons;
 use gluur_core::handoff::{self, FromVideoRole, FromWeb, ToRole};
 use gluur_core::sizes::Next;
-use gluur_update::link::{self, Info, Wish};
+use gluur_update::link::{self, Info, Report, Wish};
+use gluur_update::package::Problem;
+use gluur_update::systems::Systems;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::Options;
@@ -453,7 +455,12 @@ impl Stuck {
 /// The process that installs an update, and what follows from that.
 struct Updating<'a> {
     launcher: Option<&'a OwnedFd>,
+    systems: Option<Systems>,
     role: Option<(Child, OwnedFd)>,
+    /// The role got the places for a new system.
+    opened: bool,
+    /// What it installed.
+    done: Option<Wish>,
     /// What to tell the launcher, and when: the browser should hear first how it went.
     wish: Option<(Wish, Instant)>,
 }
@@ -470,7 +477,42 @@ impl Updating<'_> {
         handoff::send_to_role(&role.1, ToRole::Update(a))?;
         web.give(ToRole::Update(b));
         self.role = Some(role);
+        (self.opened, self.done) = (false, None);
         Ok(())
+    }
+
+    /// What the role has said so far. It says two things at most, and one that says more must not keep us busy.
+    fn listen(&mut self) {
+        for _ in 0..4 {
+            let Some((_, control)) = &self.role else {
+                return;
+            };
+            // Nothing yet, or it is gone.
+            let Ok(Some(text)) = link::receive_now(control) else {
+                return;
+            };
+            match Report::read(&text) {
+                Some(Report::Open(sizes)) if !self.opened => {
+                    self.opened = true;
+                    let result = match &mut self.systems {
+                        Some(s) => s.open_other(sizes),
+                        None => Err(Problem::Systems),
+                    };
+                    // If this fails, the role has just ended.
+                    let _ = match result {
+                        Ok([kernel, system]) => {
+                            handoff::send_to_role(control, ToRole::Part(kernel.into())).and_then(
+                                |()| handoff::send_to_role(control, ToRole::Part(system.into())),
+                            )
+                        }
+                        Err(p) => handoff::send_to_role(control, ToRole::NoParts(p as u8)),
+                    };
+                }
+                Some(Report::Server(v)) => self.done = Some(Wish::Try(v)),
+                Some(Report::System(v)) if self.opened => self.done = Some(Wish::TrySystem(v)),
+                _ => gluur_core::log!("start: refused a message from the update role"),
+            }
+        }
     }
 
     fn soon(&mut self, wish: Wish) {
@@ -478,16 +520,17 @@ impl Updating<'_> {
     }
 
     fn work(&mut self) -> io::Result<()> {
-        if let Some((child, control)) = &mut self.role
-            && child.try_wait()?.is_some()
-        {
-            // Only this role says that something is installed, and never the web role.
-            if let Ok(Some(text)) = link::receive(control)
-                && let Some(Wish::Try(v)) = Wish::read(&text)
-            {
-                self.soon(Wish::Try(v));
-            }
+        let ended = match &mut self.role {
+            Some((child, _)) => child.try_wait()?.is_some(),
+            None => false,
+        };
+        // Only this role says that something is installed, and never the web role.
+        self.listen();
+        if ended {
             self.role = None;
+            if let Some(wish) = self.done.take() {
+                self.soon(wish);
+            }
         }
         if let Some((wish, at)) = self.wish
             && Instant::now() >= at
@@ -561,7 +604,10 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),
+        systems: crate::boards::systems(options),
         role: None,
+        opened: false,
+        done: None,
         wish: None,
     };
     let mut stuck = Stuck::default();
@@ -693,6 +739,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             }
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),
             Ok(Some(FromWeb::Back)) => updating.soon(Wish::Back),
+            Ok(Some(FromWeb::BackSystem)) => updating.soon(Wish::BackSystem),
             // It ended; `check` sees that next time.
             Ok(None) => std::thread::sleep(wait),
             Err(e) => {

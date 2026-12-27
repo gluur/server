@@ -55,6 +55,8 @@ pub struct Config {
     pub images: Option<PathBuf>,
     /// The link to the process that started us.
     pub control: OwnedFd,
+    /// The name of the board, as in an update.
+    pub board: String,
     /// What the starting process says about this version.
     pub info: gluur_update::link::Info,
     /// There is a role for the network settings.
@@ -219,7 +221,7 @@ async fn web(
         screen,
         desk,
         used,
-        updates: update::Updates::new(config.info, control.clone()),
+        updates: update::Updates::new(config.board, config.info, control.clone()),
         images,
         network: network::Net::new(config.network),
         panel,
@@ -268,7 +270,9 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 continue;
             }
             // Not for this role.
-            Some(ToRole::Buttons(_) | ToRole::Place(_)) => continue,
+            Some(ToRole::Buttons(_) | ToRole::Place(_) | ToRole::Part(_) | ToRole::NoParts(_)) => {
+                continue;
+            }
         };
         hub.send(command).await.map_err(io::Error::other)?;
     }

@@ -45,6 +45,7 @@ use crate::rights::{Need, Rights};
 use crate::update::Failed;
 use crate::{App, files, live, mcp};
 use gluur_core::screen::Dark;
+use gluur_update::package::Installed;
 
 /// Open connections, over all browsers.
 const CONNECTIONS: usize = 64;
@@ -114,6 +115,10 @@ impl From<Failed> for Refusal {
                 P::Cut => "cut",
                 P::Full => "no-room",
                 P::Storage => return Denied::Storage.into(),
+                P::Systems => "no-systems",
+                P::Large => "too-large",
+                P::Trial => "trial",
+                P::Written => "written",
             },
         };
         Refusal(StatusCode::CONFLICT, word, None)
@@ -300,7 +305,8 @@ async fn guard(request: Request, next: Next) -> Response {
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+            // The browser can read the list of updates, when somebody asks for that. The device never connects to it. See `updates.js`.
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://gluur.github.io/updates.json; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
              trusted-types 'none'",
         ),
@@ -852,7 +858,8 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
     if !who.rights.has(Rights::WATCH) {
         app.updates.used();
     }
-    let i = &app.updates.info;
+    let u = &app.updates;
+    let i = &u.info;
     let name = |v: Option<gluur_update::Version>| v.map(|v| v.to_string());
     let info = json!({
         "version": i.version.to_string(),
@@ -860,6 +867,13 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "failed": name(i.failed),
         "possible": i.possible,
         "damaged": i.damaged,
+        "board": u.board,
+        // Until somebody opens the page, and it connects.
+        "trial": u.is_on_trial(),
+        "system": name(i.system),
+        "system_before": name(i.system_before),
+        "system_failed": name(i.system_failed.map(|f| f.version)),
+        "why": i.system_failed.map(|f| f.why.name()),
     });
     Json(info).into_response()
 }
@@ -885,18 +899,43 @@ async fn update(
     if !permit.is_some_and(|p| app.auth.is_permitted(p, &who.id)) {
         return Err(Denied::Wrong.into());
     }
-    let version = app.updates.install(body, who.alive.clone()).await?;
-    who.log(&format!("installed version {version}, which starts now"));
-    Ok(Json(json!({ "version": version.to_string() })).into_response())
+    let (version, system) = match app.updates.install(body, who.alive.clone()).await? {
+        Installed::Server(v) => {
+            who.log(&format!("installed version {v}, which starts now"));
+            (v, false)
+        }
+        Installed::System(v) => {
+            who.log(&format!(
+                "installed system {v}, and the device restarts now"
+            ));
+            (v, true)
+        }
+    };
+    let answer = json!({ "version": version.to_string(), "system": system });
+    Ok(Json(answer).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Back {
+    password: String,
+    /// The whole system, and not only the server.
+    #[serde(default)]
+    system: bool,
 }
 
 async fn go_back(
     State(app): State<Arc<App>>,
     who: SignedIn,
     ends: Ends,
-    Given(b): Given<Password>,
+    Given(b): Given<Back>,
 ) -> Result<Response, Refusal> {
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    if b.system {
+        app.updates.system_back()?;
+        who.log("goes back to the system before, and the device restarts now");
+        return Ok(Json(json!({})).into_response());
+    }
     app.updates.back()?;
     who.log("goes back to the version before");
     Ok(Json(json!({})).into_response())

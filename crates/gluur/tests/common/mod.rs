@@ -97,8 +97,13 @@ impl Server {
 
     /// With more options.
     pub fn with(options: &[&str]) -> Self {
+        Self::with_program(Path::new(PROGRAM), options)
+    }
+
+    /// Another program than the one under test.
+    pub fn with_program(program: &Path, options: &[&str]) -> Self {
         let dir = Dir::new();
-        let (child, output, address) = Self::begin(&dir, options);
+        let (child, output, address) = Self::begin(program, &dir, options);
         Server {
             child,
             dir,
@@ -111,7 +116,26 @@ impl Server {
     pub fn restart(&mut self, options: &[&str]) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        (self.child, self.output, self.address) = Self::begin(&self.dir, options);
+        (self.child, self.output, self.address) = Self::begin(PROGRAM.as_ref(), &self.dir, options);
+    }
+
+    /// Waits until the server ends by itself, does `between`, and starts this program with the same state.
+    pub fn next(&mut self, program: &Path, options: &[&str], between: impl FnOnce()) {
+        let done = eventually("the server ends", || self.child.try_wait().unwrap());
+        assert!(done.success(), "{done}");
+        between();
+        (self.child, self.output, self.address) = Self::begin(program, &self.dir, options);
+    }
+
+    /// Starts it after [`Self::kill`].
+    pub fn start_again(&mut self, program: &Path, options: &[&str]) {
+        (self.child, self.output, self.address) = Self::begin(program, &self.dir, options);
+    }
+
+    /// The power is gone.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// What the image does before the server starts, with this gluur.toml on the card or none. The exit code.
@@ -130,8 +154,8 @@ impl Server {
         c.output().unwrap().status.code()
     }
 
-    fn begin(dir: &Dir, options: &[&str]) -> (Child, Output, SocketAddr) {
-        let mut child = Command::new(PROGRAM)
+    fn begin(program: &Path, dir: &Dir, options: &[&str]) -> (Child, Output, SocketAddr) {
+        let mut child = Command::new(program)
             .args([
                 "run",
                 "--board",

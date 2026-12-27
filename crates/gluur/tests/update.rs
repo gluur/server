@@ -12,7 +12,7 @@ use gluur_client::Client;
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
 use serde_json::{Value, json};
-use updates::{Device, program, retiring, signed, update};
+use updates::{Device, parts, program, retiring, signed, system, update};
 
 /// The version of the program under test.
 fn this() -> String {
@@ -60,12 +60,18 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
     let i = info(&mut c).await;
     assert_eq!(
         i,
-        json!({ "version": this(), "before": null, "failed": null, "possible": true, "damaged": false })
+        json!({
+            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": false,
+            "system": null, "system_before": null, "system_failed": null, "why": null
+        })
     );
     let (status, body) = install(&mut c, update("9.0.1")).await;
     assert_eq!(
         (status, body),
-        (StatusCode::OK, json!({ "version": "9.0.1" }))
+        (
+            StatusCode::OK,
+            json!({ "version": "9.0.1", "system": false })
+        )
     );
 
     // It runs, but is still on trial. The password is the same, and all sessions ended.
@@ -76,7 +82,8 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         StatusCode::UNAUTHORIZED
     );
     let mut c = d.login().await;
-    assert_eq!(info(&mut c).await["before"], this());
+    let i = info(&mut c).await;
+    assert_eq!((&i["before"], &i["trial"]), (&json!(this()), &json!(true)));
     assert!(!d.server.output.text().contains("works and stays"));
     let mut page = c.page().await;
     common::has_control(&mut page).await;
@@ -172,6 +179,11 @@ async fn only_our_updates_with_the_password() {
         (good[..good.len() / 2].to_vec(), "cut"),
         (vec![7; 3_000_000], "form"),
         (Vec::new(), "cut"),
+        // This device has only one system.
+        (
+            system("9.0.1", "9.0.1", "sim", parts("9.0.1", program), 0),
+            "no-systems",
+        ),
     ] {
         let (status, body) = install(&mut c, data).await;
         assert_eq!(
@@ -303,4 +315,214 @@ async fn without_the_storage_for_data_the_server_starts() {
     }
     let mut page = c.page().await;
     common::has_control(&mut page).await;
+}
+
+/// What the updates with a system say about their server. It is the program under test, but only tagged versions can be in an update.
+const SERVER: &str = "9.0.0";
+
+async fn put_system(c: &mut Client, version: &str) -> (StatusCode, Value) {
+    let parts = parts(version, program());
+    install(c, system(version, SERVER, "sim", parts, 0)).await
+}
+
+async fn back(c: &mut Client, system: bool) {
+    let what = json!({ "password": PASSWORD, "system": system });
+    let (status, body) = c.call("POST", "/api/update/back", Some(what)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Both kinds of updates together: each system comes back with the server that it had, and all of them use the same settings.
+#[tokio::test]
+async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["system"], &i["system_before"]),
+        (&json!("1.0.0"), &Value::Null)
+    );
+    assert_eq!(install(&mut c, update("9.0.1")).await.0, StatusCode::OK);
+    d.runs(2);
+    let mut c = d.login().await;
+    drop(c.page().await);
+    d.says("start: version 9.0.1 works and stays", 1);
+
+    // Its server would be older than the one that runs.
+    assert_eq!(put_system(&mut c, "1.1.0").await.1["error"], "old");
+    let new = system("1.1.0", "9.0.1", "sim", parts("1.1.0", program()), 0);
+    assert_eq!(
+        install(&mut c, new).await,
+        (
+            StatusCode::OK,
+            json!({ "version": "1.1.0", "system": true })
+        )
+    );
+    d.restarts();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    // It begins with its own server. The way back to an older version of that is only for the other system.
+    assert_eq!(
+        i,
+        json!({
+            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": true,
+            "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null
+        })
+    );
+    assert_eq!(put_system(&mut c, "1.2.0").await.1["error"], "trial");
+    drop(c.page().await);
+    d.says("start: the new system works and stays", 1);
+    assert_eq!(info(&mut c).await["trial"], false);
+    d.power_cut();
+    let mut c = d.login().await;
+    assert_eq!(info(&mut c).await["system"], "1.1.0");
+
+    back(&mut c, true).await;
+    d.restarts();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["system"], &i["version"], &i["before"]),
+        (&json!("1.0.0"), &json!("9.0.1"), &json!(this()))
+    );
+    drop(c.page().await);
+    d.says("start: the new system works and stays", 1);
+}
+
+/// Nobody can open the page, or the power goes before somebody did.
+#[tokio::test]
+async fn a_new_system_that_nobody_uses_goes_away() {
+    let mut d = Device::with_systems("5");
+    let mut c = d.server.owner().await;
+    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+    d.restarts();
+    d.restarts();
+    let mut c = d.login().await;
+    let failed = |i: &Value| {
+        let get = |n: &str| i[n].as_str().unwrap_or("").to_owned();
+        [get("system"), get("system_failed"), get("why")]
+    };
+    assert_eq!(failed(&info(&mut c).await), ["1.0.0", "1.1.0", "unused"]);
+
+    assert_eq!(put_system(&mut c, "1.1.1").await.0, StatusCode::OK);
+    d.restarts();
+    d.power_cut();
+    let mut c = d.login().await;
+    assert_eq!(failed(&info(&mut c).await), ["1.0.0", "1.1.1", "restart"]);
+}
+
+/// The new server ends at once, or the new system does not start at all.
+#[tokio::test]
+async fn a_new_system_that_does_not_work_goes_away() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    let [kernel, image] = parts("1.1.0", program());
+    let mut broken = image.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    for (version, parts) in [
+        ("1.1.0", [vec![0; 100], image]),
+        ("1.1.1", [kernel, broken]),
+    ] {
+        let new = system(version, SERVER, "sim", parts, 0);
+        assert_eq!(install(&mut c, new).await.0, StatusCode::OK);
+        d.restarts();
+        c = d.login().await;
+        let i = info(&mut c).await;
+        assert_eq!(
+            (&i["system"], &i["system_failed"], &i["why"]),
+            (&json!("1.0.0"), &json!(version), &json!("start"))
+        );
+    }
+}
+
+/// The processes that have this in their command line.
+fn processes(what: &str) -> Vec<u32> {
+    let all = std::fs::read_dir("/proc").unwrap().flatten();
+    let all = all.filter(|e| {
+        let args = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&args)
+            .replace('\0', " ")
+            .contains(what)
+    });
+    all.filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_system_goes_away_when_its_server_ends() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+    d.restarts();
+    let program = d.card.as_ref().unwrap().0.join("program");
+    let server = processes(&format!("{} serve ", program.display()));
+    let [server] = server[..] else {
+        panic!("{server:?}")
+    };
+    let pid = rustix::process::Pid::from_raw(server.cast_signed()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    d.restarts();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["system"], &i["system_failed"], &i["why"]),
+        (&json!("1.0.0"), &json!("1.1.0"), &json!("ended"))
+    );
+}
+
+/// The starting process is killed during the trial and starts again. The trial goes on, and does not begin anew.
+#[tokio::test]
+async fn a_restart_of_the_server_is_not_the_end_of_the_trial() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+    d.restarts();
+    d.server_cut();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!((&i["system"], &i["trial"]), (&json!("1.1.0"), &json!(true)));
+    drop(c.page().await);
+    d.says("start: the new system works and stays", 1);
+    assert_eq!(put_system(&mut c, "1.1.0").await.1["error"], "old");
+}
+
+#[tokio::test]
+async fn a_bad_system_changes_nothing() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    let card = d.card.as_ref().unwrap().0.clone();
+    let there = || std::fs::read(card.join("b.kernel")).unwrap();
+    let empty = there();
+    let good = system("1.1.0", SERVER, "sim", parts("1.1.0", program()), 0);
+    let make = |board, parts, by| system("1.1.0", SERVER, board, parts, by);
+    let large = [vec![1; (1 << 20) + 1], vec![1]];
+    for (data, word) in [
+        (make("sim", parts("1.1.0", b"x"), 2), "signature"),
+        (make("nanokvm-cube", parts("1.1.0", b"x"), 0), "board"),
+        (make("sim", large, 0), "too-large"),
+        (
+            system("1.0.0", SERVER, "sim", parts("1.0.0", b"x"), 0),
+            "old",
+        ),
+        (good[..1000].to_vec(), "cut"),
+    ] {
+        let (status, body) = install(&mut c, data).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::CONFLICT, &json!(word))
+        );
+    }
+    let mut changed = good.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert_eq!(install(&mut c, changed).await.1["error"], "damaged");
+    assert_ne!(there(), empty, "this one was written");
+    // It was not whole, so nothing starts it. The system that runs is as before.
+    d.power_cut();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["system"], &i["system_before"]),
+        (&json!("1.0.0"), &Value::Null)
+    );
+    assert_eq!(install(&mut c, good).await.0, StatusCode::OK);
+    d.restarts();
 }

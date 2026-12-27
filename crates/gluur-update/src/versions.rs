@@ -3,6 +3,8 @@
 //! A new version is on trial until somebody uses it. If that does not happen in time, or if it ends or the device restarts too often, the one
 //! before comes back. The version in the system image is always there as the last resort.
 //!
+//! On a device with two systems each one has such a folder of its own, see [`crate::systems`].
+//!
 //! Only the process that starts the versions writes here, apart from the update role, which adds folders.
 
 use std::fs::{self, File};
@@ -60,6 +62,19 @@ pub struct Versions {
 
 const STATE: &str = "state.toml";
 
+/// Replaces a file in one step that also survives a power cut.
+pub(crate) fn save(folder: &Path, name: &str, data: &impl Serialize) -> io::Result<()> {
+    #[cfg(test)]
+    crate::tests::power()?;
+    let new = folder.join(name).with_extension("new");
+    let mut f = File::create(&new)?;
+    let text = toml::to_string(data).map_err(io::Error::other)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(&new, folder.join(name))?;
+    File::open(folder)?.sync_all()
+}
+
 impl Versions {
     /// Without a state, or with one that nobody can read, the version of the system image counts. A folder that cannot be used must not keep
     /// the server from starting.
@@ -80,22 +95,26 @@ impl Versions {
                 State::default()
             }
         };
-        Versions {
+        let mut versions = Versions {
             folder: folder.to_owned(),
             state,
             damaged,
+        };
+        versions.forget_old();
+        versions
+    }
+
+    /// The program in the system can become newer in another way than ours, for example with a package. Then it counts.
+    fn forget_old(&mut self) {
+        let old = |v: Version| v <= this();
+        if self.state.kept.is_some_and(old) || self.state.trial.is_some_and(|t| old(t.version)) {
+            gluur_core::log!("start: the system has a newer version than the installed one");
+            self.must_change(State::default());
         }
     }
 
-    /// Replaces the state in one step that also survives a power cut.
     fn save(&self, state: &State) -> io::Result<()> {
-        let new = self.folder.join("state.new");
-        let mut f = File::create(&new)?;
-        let text = toml::to_string(state).map_err(io::Error::other)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&new, self.folder.join(STATE))?;
-        File::open(&self.folder)?.sync_all()
+        save(&self.folder, STATE, state)
     }
 
     /// Only if it can be stored.
@@ -169,6 +188,7 @@ impl Versions {
                 trial,
                 possible: !self.damaged,
                 damaged: self.damaged,
+                ..Info::default()
             },
         }
     }

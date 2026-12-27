@@ -169,3 +169,68 @@ pub trait Network {
     /// Called at least every few seconds.
     fn work(&mut self, _now: Instant) {}
 }
+
+/// One of the two complete systems that some devices have. Each has a kernel and everything else that the device needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    pub fn other(self) -> Self {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Slot::A => "a",
+            Slot::B => "b",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Slot::A, Slot::B].into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// How the device started. This comes from the boot loader and does not change before the next start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    pub running: Slot,
+    /// It started this one because of [`Mark::once`].
+    pub trial: bool,
+}
+
+/// What the boot loader reads to choose a system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// Starts normally. If its kernel cannot be loaded, the other one starts.
+    pub kept: Slot,
+    /// The next start uses the other one. The boot loader clears this **before** it starts it.
+    pub once: bool,
+}
+
+/// A device with two systems, of which one runs. This is only the access to the hardware: what to do when is in `gluur_update::systems`.
+pub trait TwoSystems {
+    fn start(&self) -> Start;
+
+    /// The version of the system that runs, from a file in it.
+    fn version(&self) -> io::Result<String>;
+
+    /// `InvalidData`: it is damaged. Then the boot loader starts A, and B only if that kernel cannot be loaded.
+    fn mark(&self) -> io::Result<Mark>;
+
+    /// Replaces the mark in one step. After a power cut it is the old one, the new one, or damaged. It is on the card when this returns.
+    fn set_mark(&mut self, mark: Mark) -> io::Result<()>;
+
+    /// The places for the kernel and for the rest of the system that does **not** run, to write and to read back. The size of a place is
+    /// the size of the open file. This must be an error when anything uses that system.
+    fn open_other(&self) -> io::Result<[File; 2]>;
+
+    /// Restarts the device in order. Our own processes have ended before.
+    fn restart(&mut self) -> io::Result<()>;
+}

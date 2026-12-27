@@ -82,6 +82,7 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   For tests:
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
+  --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep device` makes one
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
   --screen-minute <ms>       a minute of the time until the tiny screen turns off; normally 60000
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
@@ -102,7 +103,8 @@ Usage: gluur run --board <name> --state <folder> [options]
   --groups          `off`: hand each video packet to the kernel on its own
 
 As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105, screen 8106. The one that installs an update stays root, but
-without the special rights of root, and sees only the folder of the versions.
+without the special rights of root, and sees only the folder of the versions. For a new system it also gets the two places of the one that does
+not run, as open files.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
 system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. When gluur.toml has a mistake and
@@ -155,6 +157,8 @@ pub struct Options {
     pub software_encoder: bool,
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
+    /// The simulated card with two systems.
+    pub systems: Option<PathBuf>,
     /// Whose signatures count for updates.
     pub update_keys: Vec<PublicKey>,
     pub trial_time: Duration,
@@ -202,7 +206,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut model_file = None;
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
-    let mut no_images = false;
+    let (mut no_images, mut systems) = (false, None);
     let (mut video_input, mut software_encoder) = (None, false);
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
@@ -281,6 +285,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--video-input" => video_input = Some(PathBuf::from(value)),
             "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
+            "--systems" => systems = Some(PathBuf::from(value)),
             // Only builds for tests know this, so that nobody can make a released program accept a test key.
             "--update-key" if TEST_KEYS => {
                 let key = gluur_update::package::public_key(value);
@@ -318,6 +323,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     }
     if (atx_board || serial_line.is_some()) && board != "jetkvm" {
         return Err("--atx-board and --serial-line are only for the jetkvm".into());
+    }
+    if systems.is_some() && (!hardware.is_simulated() || versions.is_none()) {
+        return Err("--systems is only for `sim`, and needs --versions".into());
     }
     let screen = hardware.screen(&board, &display)?;
     // The first bus of the header is on these pins.
@@ -357,6 +365,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         video_input,
         software_encoder,
         versions,
+        systems,
         update_keys: keys,
         trial_time,
         info,
@@ -560,6 +569,8 @@ mod tests {
             "--board pikvm-v4-plus --state x --screen-address 0x3d",
             "--board pikvm-v4 --state x",
             "--x y",
+            "--board sim --state x --systems y",
+            "--board nanokvm-pcie --state x --versions z --systems y",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

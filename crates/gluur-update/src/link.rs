@@ -8,9 +8,12 @@ use std::os::fd::AsFd;
 
 use rustix::net::{RecvFlags, SendFlags};
 
-use crate::Version;
+use gluur_core::board::Slot;
 
-const MAX: usize = 256;
+use crate::Version;
+use crate::systems::{Failed, Why};
+
+const MAX: usize = 1024;
 
 /// What a version hears when it starts, and what it shows to the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +29,15 @@ pub struct Info {
     pub possible: bool,
     /// There should be one, but it cannot be used. So the version of the system image runs.
     pub damaged: bool,
+    /// Which of two systems runs, on a device that has them.
+    pub slot: Option<Slot>,
+    /// The version of that system. Without it no system can be installed.
+    pub system: Option<Version>,
+    /// The system to which the owner can go back.
+    pub system_before: Option<Version>,
+    pub system_failed: Option<Failed>,
+    /// The trial is about the system, not about the server.
+    pub system_trial: bool,
 }
 
 impl Default for Info {
@@ -37,6 +49,11 @@ impl Default for Info {
             trial: false,
             possible: false,
             damaged: false,
+            slot: None,
+            system: None,
+            system_before: None,
+            system_failed: None,
+            system_trial: false,
         }
     }
 }
@@ -44,14 +61,21 @@ impl Default for Info {
 impl Info {
     pub fn text(&self) -> String {
         let v = |v: Option<Version>| v.map_or(String::new(), |v| v.to_string());
+        let failed = self.system_failed;
         format!(
-            "version={},before={},failed={},trial={},possible={},damaged={}",
+            "version={},before={},failed={},trial={},possible={},damaged={},slot={},system={},system-before={},system-failed={},why={},system-trial={}",
             self.version,
             v(self.before),
             v(self.failed),
             u8::from(self.trial),
             u8::from(self.possible),
-            u8::from(self.damaged)
+            u8::from(self.damaged),
+            self.slot.map_or("", Slot::name),
+            v(self.system),
+            v(self.system_before),
+            v(failed.map(|f| f.version)),
+            failed.map_or("", |f| f.why.name()),
+            u8::from(self.system_trial),
         )
     }
 
@@ -62,6 +86,7 @@ impl Info {
             all.find(|(n, _)| *n == name).map(|(_, v)| v)
         };
         let version = |name| get(name).and_then(|v| v.parse().ok());
+        let why = get("why").and_then(|n| Why::ALL.into_iter().find(|w| w.name() == n));
         Some(Info {
             version: version("version")?,
             before: version("before"),
@@ -69,6 +94,13 @@ impl Info {
             trial: get("trial") == Some("1"),
             possible: get("possible") == Some("1"),
             damaged: get("damaged") == Some("1"),
+            slot: get("slot").and_then(Slot::from_name),
+            system: version("system"),
+            system_before: version("system-before"),
+            system_failed: version("system-failed")
+                .zip(why)
+                .map(|(version, why)| Failed { version, why }),
+            system_trial: get("system-trial") == Some("1"),
         })
     }
 }
@@ -82,6 +114,10 @@ pub enum Wish {
     Try(Version),
     /// Go back to the one before.
     Back,
+    /// Restart the device with the system that was just installed.
+    TrySystem(Version),
+    /// Restart the device with the system before.
+    BackSystem,
 }
 
 impl Wish {
@@ -90,6 +126,8 @@ impl Wish {
             Wish::Keep => "keep".into(),
             Wish::Try(v) => format!("try {v}"),
             Wish::Back => "back".into(),
+            Wish::TrySystem(v) => format!("try-system {v}"),
+            Wish::BackSystem => "back-system".into(),
         }
     }
 
@@ -97,7 +135,47 @@ impl Wish {
         match text {
             "keep" => Some(Wish::Keep),
             "back" => Some(Wish::Back),
-            t => Some(Wish::Try(t.strip_prefix("try ")?.parse().ok()?)),
+            "back-system" => Some(Wish::BackSystem),
+            t => {
+                let (what, v) = t.split_once(' ')?;
+                let v = v.parse().ok()?;
+                match what {
+                    "try" => Some(Wish::Try(v)),
+                    "try-system" => Some(Wish::TrySystem(v)),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// From the update role to the starting process of the same version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Report {
+    /// The signature is right. Open the places for a kernel and a system of these sizes.
+    Open([u64; 2]),
+    /// This version of the server is installed.
+    Server(Version),
+    /// This system is written and checked.
+    System(Version),
+}
+
+impl Report {
+    pub fn text(self) -> String {
+        match self {
+            Report::Open([k, s]) => format!("open {k} {s}"),
+            Report::Server(v) => format!("server {v}"),
+            Report::System(v) => format!("system {v}"),
+        }
+    }
+
+    pub fn read(text: &str) -> Option<Self> {
+        let words: Vec<&str> = text.split(' ').collect();
+        match words[..] {
+            ["open", k, s] => Some(Report::Open([k.parse().ok()?, s.parse().ok()?])),
+            ["server", v] => Some(Report::Server(v.parse().ok()?)),
+            ["system", v] => Some(Report::System(v.parse().ok()?)),
+            _ => None,
         }
     }
 }
@@ -109,8 +187,17 @@ pub fn send(to: impl AsFd, text: &str) -> io::Result<()> {
 
 /// Waits for the next text. `None` when the other side is gone.
 pub fn receive(from: impl AsFd) -> io::Result<Option<String>> {
+    receive_with(from, RecvFlags::empty())
+}
+
+/// The same without waiting. `WouldBlock`: there is nothing yet.
+pub fn receive_now(from: impl AsFd) -> io::Result<Option<String>> {
+    receive_with(from, RecvFlags::DONTWAIT)
+}
+
+fn receive_with(from: impl AsFd, flags: RecvFlags) -> io::Result<Option<String>> {
     let mut data = [0; MAX];
-    let (n, _) = rustix::net::recv(from, &mut data, RecvFlags::empty())?;
+    let (n, _) = rustix::net::recv(from, &mut data, flags)?;
     Ok((n > 0).then(|| String::from_utf8_lossy(&data[..n]).into_owned()))
 }
 
@@ -128,19 +215,53 @@ mod tests {
             trial: true,
             possible: true,
             damaged: true,
+            slot: Some(Slot::B),
+            system: Some(v("1.3.0")),
+            system_before: Some(v("1.2.0")),
+            system_failed: Some(Failed {
+                version: v("1.4.0"),
+                why: Why::Unused,
+            }),
+            system_trial: true,
         };
-        for i in [info, Info::default()] {
+        // The longest one arrives completely.
+        let long = v(&format!("1.2.3-{}", "x".repeat(42)));
+        let longest = Info {
+            version: long,
+            before: Some(long),
+            failed: Some(long),
+            system: Some(long),
+            system_before: Some(long),
+            system_failed: info.system_failed.map(|f| Failed { version: long, ..f }),
+            ..info
+        };
+        assert!(longest.text().len() < MAX);
+        for i in [info, longest, Info::default()] {
             assert_eq!(Info::read(&i.text()), Some(i));
         }
         // From a newer or an older one.
         let i = Info::read("new=1,version=1.2.3,trial=2").unwrap();
         assert_eq!((i.version, i.trial, i.before), (v("1.2.3"), false, None));
         assert_eq!(Info::read("before=1.2.3"), None);
-        for w in [Wish::Keep, Wish::Back, Wish::Try(v("1.2.3"))] {
+        let new = v("1.2.3");
+        for w in [
+            Wish::Keep,
+            Wish::Back,
+            Wish::BackSystem,
+            Wish::Try(new),
+            Wish::TrySystem(new),
+        ] {
             assert_eq!(Wish::read(&w.text()), Some(w));
         }
-        for bad in ["", "try", "try ", "try ..", "keep it"] {
+        for bad in ["", "try", "try ", "try ..", "keep it", "back 1.2.3"] {
             assert_eq!(Wish::read(bad), None);
+        }
+        let open = Report::Open([1, u64::MAX]);
+        for r in [open, Report::Server(new), Report::System(new)] {
+            assert_eq!(Report::read(&r.text()), Some(r));
+        }
+        for bad in ["", "open", "open 1", "open 1 -1", "open 1 2 3", "system x"] {
+            assert_eq!(Report::read(bad), None);
         }
     }
 }

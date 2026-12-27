@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
+board-sim.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 gluur-core.workspace = true
 gluur-rtc.workspace = true

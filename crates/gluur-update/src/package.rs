@@ -8,6 +8,10 @@
 //! the files             one after another, in the order of the list
 //! ```
 //!
+//! There are two kinds. One has a server: the file `gluur`, and others if it needs them. The other one has a whole system: the list has the
+//! version of the system as `system`, and the files are `kernel` and `system`, both and nothing else. The server is inside of that system, and
+//! `version` is still the one of the server.
+//!
 //! Before the signature is checked, we look at nothing but the length. Everything afterwards comes from whoever has the key.
 //!
 //! There are two keys, one for daily use and one that is kept offline, and each of them is enough. An update can retire the other key, never
@@ -15,7 +19,7 @@
 //! still on the device.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -28,8 +32,15 @@ use crate::Version;
 const START: &[u8; 15] = b"GLUUR UPDATE 1\n";
 const LIST_MAX: usize = 16 * 1024;
 const FILES_MAX: usize = 16;
-/// The largest update, with everything.
-pub const SIZE_MAX: u64 = 64 * 1024 * 1024;
+/// The largest update of the server, with everything.
+const SERVER_MAX: u64 = 64 * 1024 * 1024;
+/// The largest update of a system. The places on the card are smaller.
+pub const SIZE_MAX: u64 = 512 * 1024 * 1024;
+/// The files of a whole system, in this order.
+pub const SYSTEM: [&str; 2] = ["kernel", "system"];
+/// What was written goes to the card after so many bytes, so that it does not fill the memory.
+const TOGETHER: u64 = 4 << 20;
+const BLOCK: usize = 128 * 1024;
 
 /// The program in each version.
 pub const PROGRAM: &str = "gluur";
@@ -97,7 +108,11 @@ pub fn fingerprint(key: &PublicKey) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct List {
+    /// The version of the server.
     pub version: Version,
+    /// The version of the whole system, if that is what it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Version>,
     /// The boards for which it is.
     pub boards: Vec<String>,
     pub files: Vec<Entry>,
@@ -131,10 +146,18 @@ pub enum Problem {
     Cut,
     Full,
     Storage,
+    /// It has a system, and this device can only get a new server.
+    Systems,
+    /// The kernel or the system is larger than its place.
+    Large,
+    /// The system that runs is still on trial, so the other one must stay as it is.
+    Trial,
+    /// It could not be read back as it was written.
+    Written,
 }
 
 impl Problem {
-    pub const ALL: [Problem; 8] = [
+    pub const ALL: [Problem; 12] = [
         Problem::Form,
         Problem::Signature,
         Problem::Board,
@@ -143,6 +166,10 @@ impl Problem {
         Problem::Cut,
         Problem::Full,
         Problem::Storage,
+        Problem::Systems,
+        Problem::Large,
+        Problem::Trial,
+        Problem::Written,
     ];
 
     fn reading(e: io::Error) -> Self {
@@ -161,7 +188,7 @@ impl Problem {
 }
 
 impl List {
-    /// Names that stay in the folder, one program, and a size with an end.
+    /// Names that stay in the folder, one program or one whole system, and a size with an end.
     fn is_sound(&self) -> bool {
         let good = |n: &str| {
             let letters = |c: u8| c.is_ascii_alphanumeric() || b"._-".contains(&c);
@@ -175,15 +202,29 @@ impl List {
             .files
             .iter()
             .try_fold(0u64, |n, f| n.checked_add(f.size));
+        let is_part = |f: &Entry| SYSTEM.contains(&f.name.as_str());
+        let complete = match self.system {
+            None => {
+                self.files.iter().any(|f| f.name == PROGRAM)
+                    // Somebody forgot to say that it is a system.
+                    && !self.files.iter().any(is_part)
+            }
+            Some(_) => {
+                self.files.iter().map(|f| f.name.as_str()).eq(SYSTEM)
+                    && self.files.iter().all(|f| f.size > 0)
+            }
+        };
+        let most = self.system.map_or(SERVER_MAX, |_| SIZE_MAX);
         // What is between two tags is not for others.
         self.version.is_tagged()
+            && self.system.is_none_or(|s| s.is_tagged())
             && self.retires.iter().all(|f| is_fingerprint(f))
             && self.retires.len() <= KEYS_MAX
             && self.files.iter().all(|f| good(&f.name))
             && names.len() == self.files.len()
             && self.files.len() <= FILES_MAX
-            && self.files.iter().any(|f| f.name == PROGRAM)
-            && size.is_some_and(|s| s <= SIZE_MAX)
+            && complete
+            && size.is_some_and(|s| s <= most)
     }
 }
 
@@ -228,25 +269,110 @@ fn retire(versions: &Path, new: &[String]) -> Result<(), Problem> {
     store().map_err(Problem::writing)
 }
 
-/// Reads an update and puts it into its folder in `versions`. Nothing of it is there before all of it is right.
+/// The device that gets an update.
+pub struct Device<'a> {
+    pub keys: &'a [PublicKey],
+    pub board: &'a str,
+    /// The version of the server that runs.
+    pub server: Version,
+    /// The version of the system that runs, if the device has two of them.
+    pub system: Option<Version>,
+    /// The folder with the versions of the server. With two systems it is the one of the system that runs.
+    pub versions: &'a Path,
+    /// Where it is written down which keys no longer count. It is the same folder for both systems.
+    pub common: &'a Path,
+}
+
+/// Opens the places for a kernel and a system of these sizes.
+pub type Open<'a> = &'a mut dyn FnMut([u64; 2]) -> Result<[File; 2], Problem>;
+
+/// What was installed. It does not run yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    Server(Version),
+    System(Version),
+}
+
+/// Reads an update and installs it. A new server is not there before all of it is right. A new system replaces the one that does not run, and
+/// it is on the card and right when this returns.
 pub fn install(
     from: &mut impl Read,
-    keys: &[PublicKey],
-    board: &str,
-    running: Version,
-    versions: &Path,
-) -> Result<Version, Problem> {
-    let gone = retired(versions)?;
-    let mut keys = keys.to_vec();
+    device: &Device<'_>,
+    open: Open<'_>,
+) -> Result<Installed, Problem> {
+    let gone = retired(device.common)?;
+    let mut keys = device.keys.to_vec();
     keys.retain(|k| !gone.contains(&fingerprint(k)));
     let (list, text) = read_list(from, &keys)?;
-    if !list.boards.iter().any(|b| b == board) {
+    if !list.boards.iter().any(|b| b == device.board) {
         return Err(Problem::Board);
     }
     // An old version with a known hole must not come back this way.
-    if list.version <= running {
+    if let Some(new) = list.system {
+        let running = device.system.ok_or(Problem::Systems)?;
+        // Perhaps only the system is new, and its server is the same.
+        if new <= running || list.version < device.server {
+            return Err(Problem::Old);
+        }
+        write_system(from, &list, open)?;
+        retire(device.common, &list.retires)?;
+        return Ok(Installed::System(new));
+    }
+    if list.version <= device.server {
         return Err(Problem::Old);
     }
+    install_server(from, &list, &text, device)?;
+    Ok(Installed::Server(list.version))
+}
+
+/// Writes both parts to their places, and reads them back afterwards. The places are opened after everything else was checked.
+fn write_system(from: &mut impl Read, list: &List, open: Open<'_>) -> Result<(), Problem> {
+    let [kernel, system] = &list.files[..] else {
+        return Err(Problem::Form);
+    };
+    let mut places = open([kernel.size, system.size])?;
+    let parts = || [kernel, system].into_iter();
+    for (part, to) in parts().zip(&mut places) {
+        copy(from, part, to)?;
+    }
+    end(from)?;
+    for (part, place) in parts().zip(&mut places) {
+        read_back(place, part)?;
+    }
+    Ok(())
+}
+
+/// Whether the card has what we wrote to it. What the memory still has of it says nothing about that.
+fn read_back(place: &mut File, part: &Entry) -> Result<(), Problem> {
+    let mut check = || -> io::Result<bool> {
+        rustix::fs::fadvise(&*place, 0, None, rustix::fs::Advice::DontNeed)?;
+        place.seek(SeekFrom::Start(0))?;
+        let (mut data, mut left, mut hash) = (vec![0; BLOCK], part.size, Sha256::new());
+        while left > 0 {
+            let part = &mut data[..left.min(BLOCK as u64) as usize];
+            place.read_exact(part)?;
+            hash.update(&*part);
+            left -= part.len() as u64;
+        }
+        Ok(hex(&hash.finalize()) == part.sha256)
+    };
+    match check() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Problem::Written),
+        Err(e) => {
+            gluur_core::log!("update: cannot read back the {}: {e}", part.name);
+            Err(Problem::Written)
+        }
+    }
+}
+
+fn install_server(
+    from: &mut impl Read,
+    list: &List,
+    text: &[u8],
+    device: &Device<'_>,
+) -> Result<(), Problem> {
+    let (versions, running) = (device.versions, device.server);
     // Before anything is removed: an update that does not fit must not cost the way back.
     let size = list.files.iter().map(|f| f.size).sum::<u64>();
     if !fits(size, room(versions, running).map_err(Problem::writing)?) {
@@ -255,9 +381,9 @@ pub fn install(
     // Make room. The versions before this one are gone then, but what runs stays.
     tidy(versions, running).map_err(Problem::writing)?;
     let folder = versions.join(UNFINISHED);
-    let result = fill(from, &list, &text, &folder).and_then(|()| {
+    let result = fill(from, list, text, &folder).and_then(|()| {
         // Before the new version can run: also if that does not work, the key must not count any more.
-        retire(versions, &list.retires)?;
+        retire(device.common, &list.retires)?;
         let place = versions.join(list.version.to_string());
         let done = fs::rename(&folder, place).and_then(|()| File::open(versions)?.sync_all());
         done.map_err(Problem::writing)
@@ -265,7 +391,7 @@ pub fn install(
     if result.is_err() {
         let _ = fs::remove_dir_all(&folder);
     }
-    result.map(|()| list.version)
+    result
 }
 
 fn read_list(from: &mut impl Read, keys: &[PublicKey]) -> Result<(List, Vec<u8>), Problem> {
@@ -337,6 +463,36 @@ fn tidy(versions: &Path, keep: Version) -> io::Result<()> {
     old(versions, keep)?.iter().try_for_each(fs::remove_dir_all)
 }
 
+/// Copies one file of an update and checks it. All of it is on the card afterwards.
+fn copy(from: &mut impl Read, part: &Entry, to: &mut File) -> Result<(), Problem> {
+    let mut data = vec![0; BLOCK];
+    let (mut left, mut waiting, mut hash) = (part.size, 0, Sha256::new());
+    while left > 0 {
+        let block = &mut data[..left.min(BLOCK as u64) as usize];
+        from.read_exact(block).map_err(Problem::reading)?;
+        hash.update(&*block);
+        to.write_all(block).map_err(Problem::writing)?;
+        left -= block.len() as u64;
+        waiting += block.len() as u64;
+        if waiting >= TOGETHER {
+            to.sync_data().map_err(Problem::writing)?;
+            waiting = 0;
+        }
+    }
+    if hex(&hash.finalize()) != part.sha256 {
+        return Err(Problem::Damaged);
+    }
+    to.sync_all().map_err(Problem::writing)
+}
+
+/// Nothing may follow after the last file.
+fn end(from: &mut impl Read) -> Result<(), Problem> {
+    match from.read(&mut [0]).map_err(Problem::reading)? {
+        0 => Ok(()),
+        _ => Err(Problem::Damaged),
+    }
+}
+
 fn fill(from: &mut impl Read, list: &List, text: &[u8], folder: &Path) -> Result<(), Problem> {
     let mut make = fs::DirBuilder::new();
     make.mode(0o755).create(folder).map_err(Problem::writing)?;
@@ -345,25 +501,11 @@ fn fill(from: &mut impl Read, list: &List, text: &[u8], folder: &Path) -> Result
         let o = o.write(true).create_new(true).mode(mode);
         o.open(folder.join(name)).map_err(Problem::writing)
     };
-    let mut data = vec![0; 128 * 1024];
     for f in &list.files {
         let mut to = new(&f.name, if f.name == PROGRAM { 0o755 } else { 0o644 })?;
-        let (mut left, mut hash) = (f.size, Sha256::new());
-        while left > 0 {
-            let part = &mut data[..left.min(128 * 1024) as usize];
-            from.read_exact(part).map_err(Problem::reading)?;
-            hash.update(&*part);
-            to.write_all(part).map_err(Problem::writing)?;
-            left -= part.len() as u64;
-        }
-        if hex(&hash.finalize()) != f.sha256 {
-            return Err(Problem::Damaged);
-        }
-        to.sync_all().map_err(Problem::writing)?;
+        copy(from, f, &mut to)?;
     }
-    if from.read(&mut [0]).map_err(Problem::reading)? != 0 {
-        return Err(Problem::Damaged);
-    }
+    end(from)?;
     let mut to = new(LIST, 0o644)?;
     to.write_all(text).map_err(Problem::writing)?;
     to.sync_all().map_err(Problem::writing)?;
@@ -381,7 +523,7 @@ pub fn is_whole(folder: &Path, version: Version) -> bool {
     let whole = || -> io::Result<bool> {
         let list = fs::read_to_string(folder.join(LIST))?;
         let list: List = toml::from_str(&list).map_err(io::Error::other)?;
-        let mut data = vec![0; 128 * 1024];
+        let mut data = vec![0; BLOCK];
         for f in &list.files {
             let mut file = File::open(folder.join(&f.name))?;
             let mut hash = Sha256::new();
@@ -396,14 +538,16 @@ pub fn is_whole(folder: &Path, version: Version) -> bool {
                 return Ok(false);
             }
         }
-        Ok(list.version == version && list.is_sound())
+        Ok(list.version == version && list.system.is_none() && list.is_sound())
     };
     whole().unwrap_or(false)
 }
 
-/// What must be signed for an update with these files. Only for the tool that makes releases, and for tests.
+/// What must be signed for an update with these files. Only for the tool that makes releases, and for tests. With the version of a
+/// system the files are its two parts.
 pub fn to_sign(
     version: Version,
+    system: Option<Version>,
     boards: &[String],
     files: &[(String, Vec<u8>)],
     retires: &[PublicKey],
@@ -415,13 +559,14 @@ pub fn to_sign(
     };
     let list = List {
         version,
+        system,
         boards: boards.to_vec(),
         files: files.iter().map(entry).collect(),
         retires: retires.iter().map(fingerprint).collect(),
     };
     if !list.is_sound() || boards.is_empty() {
         return Err(io::Error::other(
-            "an update needs a board, a file `gluur`, plain names and at most 64 MB",
+            "an update needs a board and versions of tags. One of a server also needs a file `gluur`, plain names and at most 64 MB; one of a system has only `kernel` and `system`, with at most 512 MB",
         ));
     }
     let text = toml::to_string(&list).map_err(io::Error::other)?;
@@ -521,13 +666,55 @@ pub(crate) mod tests {
 
     type Files<'a> = [(&'a str, &'a [u8])];
 
+    /// On a device with one system.
+    fn install(
+        from: &mut impl Read,
+        keys: &[PublicKey],
+        board: &str,
+        server: Version,
+        versions: &Path,
+    ) -> Result<Version, Problem> {
+        let device = Device {
+            keys,
+            board,
+            server,
+            system: None,
+            versions,
+            common: versions,
+        };
+        match super::install(from, &device, &mut |_| panic!("it has no systems"))? {
+            Installed::Server(v) => Ok(v),
+            i => panic!("{i:?}"),
+        }
+    }
+
     fn update_by(n: usize, version: &str, files: &Files<'_>, retires: &[usize]) -> Vec<u8> {
+        make(n, version, None, files, retires)
+    }
+
+    /// An update with a system.
+    pub fn system(system: &str, server: &str, kernel: &[u8], image: &[u8]) -> Vec<u8> {
+        let files = [("kernel", kernel), ("system", image)];
+        make(1, server, Some(v(system)), &files, &[])
+    }
+
+    pub fn our_key() -> PublicKey {
+        key(1).1
+    }
+
+    fn make(
+        n: usize,
+        version: &str,
+        system: Option<Version>,
+        files: &Files<'_>,
+        retires: &[usize],
+    ) -> Vec<u8> {
         let files: Vec<_> = files
             .iter()
             .map(|(n, d)| (n.to_string(), d.to_vec()))
             .collect();
         let retires: Vec<_> = retires.iter().map(|n| key(*n).1).collect();
-        let list = to_sign(v(version), &["sim".into()], &files, &retires).unwrap();
+        let list = to_sign(v(version), system, &["sim".into()], &files, &retires).unwrap();
         finish(&list, &sign(n, &list), &files).unwrap()
     }
 
@@ -646,13 +833,17 @@ pub(crate) mod tests {
         let ok = ("gluur".to_owned(), b"x".to_vec());
         let sim = ["sim".to_owned()];
         for name in [
-            "", ".", "..", "../x", "/x", "a/b", ".x", LIST, "gluur", "a b", "\u{e9}",
+            "", ".", "..", "../x", "/x", "a/b", ".x", LIST, "gluur", "a b", "\u{e9}", "kernel",
+            "system",
         ] {
             let files = [ok.clone(), (name.to_owned(), Vec::new())];
-            assert!(to_sign(v("1.0.0"), &sim, &files, &[]).is_err(), "{name}");
+            assert!(
+                to_sign(v("1.0.0"), None, &sim, &files, &[]).is_err(),
+                "{name}"
+            );
         }
-        assert!(to_sign(v("1.0.0"), &sim, &[("x".into(), Vec::new())], &[]).is_err());
-        assert!(to_sign(v("1.0.0"), &[], &[ok], &[]).is_err());
+        assert!(to_sign(v("1.0.0"), None, &sim, &[("x".into(), Vec::new())], &[]).is_err());
+        assert!(to_sign(v("1.0.0"), None, &[], &[ok], &[]).is_err());
         // The same for one that was signed by another tool.
         for list in [
             "version = \"1.0.0\"\nboards = [\"sim\"]\nfiles = [{ name = \"../gluur\", size = 0, sha256 = \"\" }]",
@@ -678,6 +869,170 @@ pub(crate) mod tests {
             Path::new("/nowhere"),
         );
         assert_eq!(r, Err(Problem::Form));
+    }
+
+    /// What a device with two systems does with this, and what was written to its places of 3000 and 5000 bytes.
+    fn into_places(
+        u: &[u8],
+        server: &str,
+        system: Option<&str>,
+    ) -> (Result<Installed, Problem>, Option<[Vec<u8>; 2]>) {
+        let dir = Dir::new();
+        let paths = SYSTEM.map(|n| dir.0.join(n));
+        for (p, size) in paths.iter().zip([3000, 5000]) {
+            fs::write(p, vec![0xee; size]).unwrap();
+        }
+        let mut opened = false;
+        let mut open = |sizes: [u64; 2]| {
+            if sizes[0] > 3000 || sizes[1] > 5000 {
+                return Err(Problem::Large);
+            }
+            opened = true;
+            let open = |p| OpenOptions::new().read(true).write(true).open(p).unwrap();
+            Ok([open(&paths[0]), open(&paths[1])])
+        };
+        let device = Device {
+            keys: &[key(1).1],
+            board: "sim",
+            server: v(server),
+            system: system.map(v),
+            versions: &dir.0.join("a"),
+            common: &dir.0,
+        };
+        let r = super::install(&mut &u[..], &device, &mut open);
+        let there = [&paths[0], &paths[1]].map(|p| fs::read(p).unwrap());
+        (r, opened.then_some(there))
+    }
+
+    #[test]
+    fn a_system_goes_to_its_two_places() {
+        let (kernel, image) = (vec![1; 3000], vec![2; 4000]);
+        let u = system("2.0.0", "1.5.0", &kernel, &image);
+        // The same server is fine, an older one is not.
+        for server in ["1.4.0", "1.5.0"] {
+            let (r, there) = into_places(&u, server, Some("1.9.0"));
+            assert_eq!(r, Ok(Installed::System(v("2.0.0"))));
+            let [k, i] = there.unwrap();
+            assert_eq!(
+                (k, &i[..4000], &i[4000..]),
+                (kernel.clone(), &image[..], &[0xee; 1000][..])
+            );
+        }
+        // Nothing is opened before everything is right, also the sizes.
+        let large = system("2.0.0", "1.5.0", &[1; 3001], &image);
+        let larger = system("2.0.0", "1.5.0", &kernel, &[1; 5001]);
+        for (u, server, running, problem) in [
+            (&u, "1.5.0", Some("2.0.0"), Problem::Old),
+            (&u, "1.5.0", Some("2.0.1"), Problem::Old),
+            (&u, "1.5.1", Some("1.9.0"), Problem::Old),
+            (&u, "1.5.0", None, Problem::Systems),
+            (&large, "1.5.0", Some("1.9.0"), Problem::Large),
+            (&larger, "1.5.0", Some("1.9.0"), Problem::Large),
+        ] {
+            assert_eq!(into_places(u, server, running), (Err(problem), None));
+        }
+    }
+
+    /// Each byte matters here too. After the list is right, damage is noticed only when the places were written.
+    #[test]
+    fn a_changed_or_cut_system_is_refused() {
+        let u = system("2.0.0", "1.5.0", &[1; 50], &[2; 70]);
+        let head = u.len() - 120;
+        let ask = |u: &[u8]| into_places(u, "1.5.0", Some("1.9.0"));
+        for i in 0..u.len() {
+            let mut bad = u.clone();
+            bad[i] ^= 1;
+            let (r, there) = ask(&bad);
+            assert!(r.is_err(), "byte {i}");
+            assert_eq!(there.is_some(), i >= head, "byte {i}");
+            assert_eq!(ask(&u[..i]).0, Err(Problem::Cut), "cut at {i}");
+        }
+        assert_eq!(ask(&[&u[..], b"x"].concat()).0, Err(Problem::Damaged));
+    }
+
+    /// The card takes everything and gives something else back.
+    #[test]
+    fn what_the_card_does_not_keep_is_noticed() {
+        let dir = Dir::new();
+        let path = dir.0.join("place");
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        fs::write(&path, vec![3; 300_000]).unwrap();
+        let part = |size: u64| Entry {
+            name: "system".into(),
+            size,
+            sha256: hex(&Sha256::digest(vec![3; 300_000])),
+        };
+        assert_eq!(read_back(&mut open(), &part(300_000)), Ok(()));
+        // Something behind it does not count, something missing does.
+        assert_eq!(
+            read_back(&mut open(), &part(299_999)),
+            Err(Problem::Written)
+        );
+        assert_eq!(
+            read_back(&mut open(), &part(300_001)),
+            Err(Problem::Written)
+        );
+        use std::os::unix::fs::FileExt;
+        open().write_all_at(&[4], 299_999).unwrap();
+        assert_eq!(
+            read_back(&mut open(), &part(300_000)),
+            Err(Problem::Written)
+        );
+        // A real write to a device that is full.
+        let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let data = vec![3; 300_000];
+        assert_eq!(
+            copy(&mut &data[..], &part(300_000), &mut full),
+            Err(Problem::Full)
+        );
+    }
+
+    #[test]
+    fn a_system_is_complete_or_nothing() {
+        let sim = ["sim".to_owned()];
+        let file = |name: &str| (name.to_owned(), b"x".to_vec());
+        let ask = |system: Option<&str>, names: &[&str]| {
+            let files: Vec<_> = names.iter().map(|n| file(n)).collect();
+            to_sign(v("1.0.0"), system.map(v), &sim, &files, &[]).is_ok()
+        };
+        assert!(ask(Some("2.0.0"), &["kernel", "system"]) && ask(None, &["gluur", "x"]));
+        for names in [
+            &["kernel"][..],
+            &["system"],
+            &["system", "kernel"],
+            &["kernel", "system", "gluur"],
+            &["kernel", "kernel"],
+            &["gluur"],
+            &[],
+        ] {
+            assert!(!ask(Some("2.0.0"), names), "{names:?}");
+        }
+        assert!(!ask(Some("2.0.0+1.gabc"), &["kernel", "system"]));
+        let empty = [("kernel".to_owned(), Vec::new()), file("system")];
+        assert!(to_sign(v("1.0.0"), Some(v("2.0.0")), &sim, &empty, &[]).is_err());
+        // An update of the server has no word about systems, so its form is the one of before.
+        let text = to_sign(v("1.0.0"), None, &sim, &[file("gluur")], &[]).unwrap();
+        assert!(!String::from_utf8(text).unwrap().contains("system"));
+        // The one of a system is no folder with a server.
+        let dir = Dir::new();
+        let list = to_sign(
+            v("1.0.0"),
+            Some(v("1.0.0")),
+            &sim,
+            &[file("kernel"), file("system")],
+            &[],
+        );
+        fs::write(dir.0.join(LIST), &list.unwrap()[START.len()..]).unwrap();
+        for n in SYSTEM {
+            fs::write(dir.0.join(n), "x").unwrap();
+        }
+        assert!(!is_whole(&dir.0, v("1.0.0")));
     }
 
     /// One key is lost or stolen: the other one ends it, on this device for good.

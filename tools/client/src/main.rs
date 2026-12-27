@@ -11,6 +11,7 @@ mod hands;
 mod moving;
 mod poor;
 mod sizes;
+mod systems;
 mod update;
 mod writes;
 
@@ -40,6 +41,9 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> sizes <size,size,...> [folder]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
        gluur-peep <address:port> screenshots <name> [watch]
+       gluur-peep card make <folder> <version> <gluur program>
+       gluur-peep card start <folder>
+       gluur-peep card parts <version> <gluur program> <new kernel> <new system>
        gluur-peep look <vendor:product>
        gluur-peep writes <seconds> [wake]
        gluur-peep atx <folder>
@@ -57,6 +61,9 @@ others are steps of tools/card-hands.sh and tools/test-gpio.sh.
 
 With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api`, `screenshots` and `sizes` these keep the random
 password of the setup in the file gluur-peep.password, and log in with it when the server has a user.
+
+With `card` it makes a simulated card with two systems for `gluur run --board sim --systems`, does what the boot loader does, or makes the two
+files for an update of the system. After `start` the program of the system that runs is <folder>/program.
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
 4 at once if no number is given.
@@ -547,6 +554,16 @@ fn main() -> ExitCode {
         && what == "atx"
     {
         return match atx::run(folder.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                println!("FAIL  {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.first().is_some_and(|a| a == "card") {
+        let rest: Vec<_> = args[1..].iter().map(String::as_str).collect();
+        return match systems::run(&rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 println!("FAIL  {e}");

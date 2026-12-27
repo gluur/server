@@ -9,23 +9,26 @@ use std::process::ExitCode;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use gluur_update::Version;
 use gluur_update::package::{
-    KEYS, PROGRAM, PublicKey, Signature, check, fingerprint, finish, public_key, to_sign,
+    KEYS, PROGRAM, PublicKey, SYSTEM, Signature, check, fingerprint, finish, public_key, to_sign,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
 const HELP: &str = "\
 Usage: gluur-sign prepare [--retire <public key>] <version> <board>[,<board>...] <new file to sign> <gluur program> [more files]
-       gluur-sign finish <file to sign> <signature> <public key> <new update> <gluur program> [more files]
+       gluur-sign prepare [--retire <public key>] --system <version> <version of its server> <board>[,<board>...] <new file to sign> <kernel> <system>
+       gluur-sign finish <file to sign> <signature> <public key> <new update> <the same files>
        gluur-sign check <update> [<public key>...]
        gluur-sign public <public key>
        gluur-sign test-key <new file>
-       gluur-sign test-pack <test key> <version> <board>[,<board>...] <new update> <gluur program> [more files]
+       gluur-sign test-pack <test key> [--system <version>] <version> <board>[,<board>...] <new update> <the files>
 
 `prepare` writes what must be signed, with ECDSA, P-384 and SHA-384. Sign that file elsewhere, for example:
     openssl dgst -sha384 -sign daily.pem -out update.sig update.tosign
 `finish` puts the signature and the same files together, and checks the result. `check` without a key uses the keys that are built in.
+An update has a server, or with `--system` a whole system: the file for the boot loader and the image of the rest, with the server in it.
 `--retire` ends the other key on each device that installs the update. `public` shows a key as text for the source of the server.
 A public key is a file from `openssl pkey -pubout`, or its 194 digits. This program reads no private keys, except those that `test-key` makes.
 ";
@@ -105,7 +108,31 @@ fn signature(data: &[u8]) -> Option<Signature> {
     rest.is_empty().then_some(out)
 }
 
-fn files(program: &str, more: &[String]) -> io::Result<Files> {
+fn version(text: &str) -> io::Result<Version> {
+    let v = text.parse();
+    v.map_err(|()| wrong("a version looks like 1.2.3 or 1.2.3-dev.4"))
+}
+
+/// Takes `--system <version>` from the front.
+fn system(args: &[String]) -> io::Result<(Option<Version>, &[String])> {
+    match args {
+        [option, v, rest @ ..] if option == "--system" => Ok((Some(version(v)?), rest)),
+        _ => Ok((None, args)),
+    }
+}
+
+/// The files get their names in the update here.
+fn files(system: bool, all: &[String]) -> io::Result<Files> {
+    if system {
+        let [kernel, image] = all else {
+            return Err(wrong("a system is two files, the kernel and the rest"));
+        };
+        let [k, i] = SYSTEM.map(str::to_owned);
+        return Ok(vec![(k, read(kernel)?), (i, read(image)?)]);
+    }
+    let [program, more @ ..] = all else {
+        return Err(wrong(HELP));
+    };
     let mut files = vec![(PROGRAM.to_owned(), read(program)?)];
     for f in more {
         let name = Path::new(f).file_name().unwrap_or_default();
@@ -115,19 +142,25 @@ fn files(program: &str, more: &[String]) -> io::Result<Files> {
 }
 
 /// What must be signed, and the files.
-fn list(version: &str, boards: &str, files: &Files, retires: &[PublicKey]) -> io::Result<Vec<u8>> {
-    let version = version.parse();
-    let version = version.map_err(|()| wrong("a version looks like 1.2.3 or 1.2.3-dev.4"))?;
+fn list(
+    server: &str,
+    system: Option<Version>,
+    boards: &str,
+    files: &Files,
+    retires: &[PublicKey],
+) -> io::Result<Vec<u8>> {
     let boards: Vec<String> = boards.split(',').map(str::to_owned).collect();
-    to_sign(version, &boards, files, retires)
+    to_sign(version(server)?, system, &boards, files, retires)
 }
 
 /// Says what an update is, if one of the keys signed it.
 fn show(name: &str, update: &[u8], keys: &[PublicKey]) -> io::Result<()> {
     let list =
         check(update, keys).map_err(|p| wrong(format!("{name}: no device takes this: {p:?}")))?;
+    let system = list.system.map(|s| format!("system {s} with "));
     println!(
-        "{name}: version {} for {}, {} bytes",
+        "{name}: {}version {} for {}, {} bytes",
+        system.unwrap_or_default(),
         list.version,
         list.boards.join(", "),
         update.len()
@@ -146,23 +179,33 @@ fn prepare(args: &[String]) -> io::Result<()> {
         [option, key, rest @ ..] if option == "--retire" => (vec![public(key)?], rest),
         _ => (Vec::new(), args),
     };
-    let [version, boards, out, program, more @ ..] = args else {
+    let (system, args) = system(args)?;
+    let [version, boards, out, all @ ..] = args else {
         return Err(wrong(HELP));
     };
-    let signed = list(version, boards, &files(program, more)?, &retires)?;
+    let files = files(system.is_some(), all)?;
+    let signed = list(version, system, boards, &files, &retires)?;
     new_file(out, 0o644, &signed)?;
     println!("{out} must be signed. This is in it:");
     println!("{}", String::from_utf8_lossy(&signed));
     Ok(())
 }
 
+/// Whether the file to sign is for a system. If somebody changed it, the check at the end says so.
+fn is_system(signed: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(signed);
+    text.lines().any(|l| l.starts_with("system = "))
+}
+
 fn finish_it(args: &[String]) -> io::Result<()> {
-    let [signed, sig, key, out, program, more @ ..] = args else {
+    let [signed, sig, key, out, all @ ..] = args else {
         return Err(wrong(HELP));
     };
     let sig = signature(&read(sig)?)
         .ok_or_else(|| wrong(format!("{sig} is no signature with ECDSA and P-384")))?;
-    let update = finish(&read(signed)?, &sig, &files(program, more)?)?;
+    let signed = read(signed)?;
+    let files = files(is_system(&signed), all)?;
+    let update = finish(&signed, &sig, &files)?;
     // Before it is written, so that a wrong one never lies around.
     show(out, &update, &[public(key)?])?;
     new_file(out, 0o644, &update)?;
@@ -202,12 +245,16 @@ fn test_pair(file: &str) -> io::Result<EcdsaKeyPair> {
 }
 
 fn test_pack(args: &[String]) -> io::Result<()> {
-    let [key, version, boards, out, program, more @ ..] = args else {
+    let [key, args @ ..] = args else {
+        return Err(wrong(HELP));
+    };
+    let (system, args) = system(args)?;
+    let [version, boards, out, all @ ..] = args else {
         return Err(wrong(HELP));
     };
     let pair = test_pair(key)?;
-    let files = files(program, more)?;
-    let signed = list(version, boards, &files, &[])?;
+    let files = files(system.is_some(), all)?;
+    let signed = list(version, system, boards, &files, &[])?;
     let sig = pair.sign(&SystemRandom::new(), &signed);
     let sig = sig.map_err(|_| wrong("cannot sign"))?;
     let sig = sig.as_ref().try_into().map_err(io::Error::other)?;

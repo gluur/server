@@ -472,8 +472,13 @@ const DRIVE_CALLS: Calls = &[
     libc::SYS_statx,
 ];
 
-/// Files in its own folder.
+/// Files in its own folder, and the two open ones for a new system: written, and read back from the card itself.
 const UPDATE: Calls = &[
+    #[cfg(not(target_arch = "arm"))]
+    libc::SYS_fadvise64,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_arm_fadvise64_64,
+    libc::SYS_fdatasync,
     libc::SYS_fstat,
     #[cfg(target_arch = "arm")]
     libc::SYS_fstat64,

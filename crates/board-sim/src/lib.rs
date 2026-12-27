@@ -7,6 +7,7 @@ mod input;
 mod mit;
 mod network;
 mod screen;
+pub mod systems;
 mod video;
 
 use std::io;

@@ -6,9 +6,11 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use gluur_core::board::{
-    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, VideoSource, VirtualDrive,
+    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, TwoSystems, VideoSource,
+    VirtualDrive,
 };
 
+use gluur_update::systems::Systems;
 use tiny_screen::{Controller, I2c, Paged, Panel};
 
 use crate::Options;
@@ -121,6 +123,11 @@ pub trait Board: Sync {
         at.open(&HEADER, options.gpio_chip.as_deref())
     }
 
+    /// The two systems on the card, of which one runs. `None`: only the server can be updated.
+    fn systems(&self, _options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
+        None
+    }
+
     /// Whether everything is simulated: no USB port, no network and no hardware is touched.
     fn is_simulated(&self) -> bool {
         false
@@ -138,6 +145,18 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
         "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
         _ => None,
+    }
+}
+
+/// The two systems, if this device has them and there is a folder for updates.
+pub fn systems(options: &Options) -> Option<Systems> {
+    let folder = options.versions.as_deref()?;
+    match options.hardware().systems(options)? {
+        Ok(s) => Some(Systems::new(s, folder)),
+        Err(e) => {
+            gluur_core::log!("start: the systems on the card cannot be used: {e}");
+            None
+        }
     }
 }
 
@@ -160,6 +179,12 @@ impl Board for Sim {
 
     fn is_simulated(&self) -> bool {
         true
+    }
+
+    fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
+        let card = options.systems.as_deref()?;
+        let open = board_sim::systems::SimSystems::open(card);
+        Some(open.map(|s| -> Box<dyn TwoSystems> { Box::new(s) }))
     }
 
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {

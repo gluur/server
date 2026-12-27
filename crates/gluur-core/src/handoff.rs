@@ -37,6 +37,10 @@ pub enum ToRole {
     Place(Place),
     /// For the web role: whether the video hardware does not answer, so that only a restart of the device helps.
     VideoStuck(bool),
+    /// For the update role: the place for the kernel, and then in another message the one for the rest of the system.
+    Part(OwnedFd),
+    /// For the update role: there are no places, and the number of the reason.
+    NoParts(u8),
 }
 
 /// From the web role.
@@ -48,6 +52,8 @@ pub enum FromWeb {
     Keep,
     /// Go back to the version before.
     Back,
+    /// Go back to the system before. The device restarts.
+    BackSystem,
 }
 
 /// Two connected sockets for this link.
@@ -84,6 +90,11 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             // A display that hangs must not stop us too. Then the message is lost, and the caller tries again.
             let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
             rustix::net::send(to, &data, flags)?;
+            return Ok(());
+        }
+        ToRole::Part(fd) => (10, fd),
+        ToRole::NoParts(why) => {
+            rustix::net::send(to, &[11, *why], SendFlags::NOSIGNAL)?;
             return Ok(());
         }
         ToRole::Buttons(None) => {
@@ -135,7 +146,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     });
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
     let fits = match data[0] {
-        5 => got.bytes == 2,
+        5 | 11 => got.bytes == 2,
         9 => (7..=7 + Place::NAME_MAX).contains(&got.bytes),
         _ => got.bytes == 1,
     };
@@ -155,6 +166,8 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (6, Some(fd)) => Ok(Some(ToRole::Net(fd))),
         (7, fd) => Ok(Some(ToRole::Buttons(fd))),
         (8, Some(fd)) => Ok(Some(ToRole::Screen(fd))),
+        (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
+        (11, None) => Ok(Some(ToRole::NoParts(data[1]))),
         (9, None) => {
             let name = std::str::from_utf8(&data[7..got.bytes]).unwrap_or("\n");
             if !Place::is_name(name) || data[1] > 1 || data[2] > 1 {
@@ -177,6 +190,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
         FromWeb::Update => data.push(3),
         FromWeb::Keep => data.push(4),
         FromWeb::Back => data.push(5),
+        FromWeb::BackSystem => data.push(6),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -249,6 +263,7 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
         [3] => Ok(Some(FromWeb::Update)),
         [4] => Ok(Some(FromWeb::Keep)),
         [5] => Ok(Some(FromWeb::Back)),
+        [6] => Ok(Some(FromWeb::BackSystem)),
         _ => Err(bad()),
     }
 }
@@ -284,6 +299,22 @@ mod tests {
             send_to_role(&starter, ToRole::Buttons(lines)).unwrap();
             let got = receive_in_role(&role).unwrap();
             assert!(matches!(got, Some(ToRole::Buttons(l)) if l.is_some() == there));
+        }
+    }
+
+    #[test]
+    fn the_places_for_a_system_come_one_by_one_or_not_at_all() {
+        let (starter, role) = pair().unwrap();
+        let (a, _b) = stream_pair().unwrap();
+        send_to_role(&starter, ToRole::Part(a)).unwrap();
+        send_to_role(&starter, ToRole::NoParts(9)).unwrap();
+        let got = receive_in_role(&role).unwrap();
+        assert!(matches!(got, Some(ToRole::Part(_))));
+        let got = receive_in_role(&role).unwrap();
+        assert!(matches!(got, Some(ToRole::NoParts(9))));
+        for bad in [&[10][..], &[11], &[11, 1, 1]] {
+            rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
+            assert!(receive_in_role(&role).is_err(), "{bad:?}");
         }
     }
 
@@ -324,11 +355,16 @@ mod tests {
     #[test]
     fn only_known_messages_arrive() {
         let (starter, web) = pair().unwrap();
-        for m in [FromWeb::Update, FromWeb::Keep, FromWeb::Back] {
+        for m in [
+            FromWeb::Update,
+            FromWeb::Keep,
+            FromWeb::Back,
+            FromWeb::BackSystem,
+        ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
         }
-        for bad in [&b"\x01"[..], b"\x02", b"\x06", b"\x03x", &[1; 200]] {
+        for bad in [&b"\x01"[..], b"\x02", b"\x07", b"\x03x", &[1; 200]] {
             rustix::net::send(&web, bad, SendFlags::empty()).unwrap();
             assert!(receive_from_web(&starter).is_err(), "{bad:?}");
         }

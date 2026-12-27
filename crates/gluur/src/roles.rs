@@ -55,6 +55,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                     _ => Some(place.inside.join("images")),
                 },
                 control,
+                board: options.board.clone(),
                 info: options.info,
                 network: options.network,
                 screen: options.screen.is_some(),
@@ -194,25 +195,63 @@ impl io::Read for Patient {
 
 /// Checks and installs one update.
 fn update(control: &OwnedFd, options: &Options, place: &Place) -> io::Result<()> {
-    use gluur_update::link::{self, Wish};
+    use gluur_update::link::{self, Report};
+    use gluur_update::package::{Device, Installed, Problem, install};
     let Some(ToRole::Update(from)) = handoff::receive_in_role(control)? else {
         return Ok(());
     };
     let mut from = Patient(from.into());
-    let running = options.info.version;
-    let keys = &options.update_keys;
-    let done =
-        gluur_update::package::install(&mut from, keys, &options.board, running, &place.inside);
+    let info = &options.info;
+    let versions = match info.slot {
+        Some(slot) => place.inside.join(slot.name()),
+        None => place.inside.clone(),
+    };
+    let device = Device {
+        keys: &options.update_keys,
+        board: &options.board,
+        server: info.version,
+        system: info.system,
+        versions: &versions,
+        common: &place.inside,
+    };
+    // The starting process gives us the places of the system that does not run, and nothing before the signature was right.
+    let mut open = |sizes| {
+        let ask = || -> io::Result<Result<[File; 2], Problem>> {
+            link::send(control, &Report::Open(sizes).text())?;
+            let part = || match handoff::receive_in_role(control)? {
+                Some(ToRole::Part(fd)) => Ok(Ok(File::from(fd))),
+                Some(ToRole::NoParts(why)) => {
+                    let why = Problem::ALL.into_iter().find(|p| *p as u8 == why);
+                    Ok(Err(why.unwrap_or(Problem::Storage)))
+                }
+                _ => Err(io::Error::other("no places for a system")),
+            };
+            Ok(match part()? {
+                Ok(kernel) => part()?.map(|system| [kernel, system]),
+                Err(p) => Err(p),
+            })
+        };
+        ask().unwrap_or_else(|e| {
+            gluur_core::log!("update: {e}");
+            Err(Problem::Storage)
+        })
+    };
+    let done = install(&mut from, &device, &mut open);
     let answer = match done {
-        Ok(v) => [&[0], v.to_string().as_bytes()].concat(),
+        Ok(Installed::Server(v)) => [b"\0server ", v.to_string().as_bytes()].concat(),
+        Ok(Installed::System(v)) => [b"\0system ", v.to_string().as_bytes()].concat(),
         Err(p) => vec![p as u8],
     };
     // The browser may be gone. That changes nothing.
     let _ = rustix::net::send(&from.0, &answer, SendFlags::NOSIGNAL);
     match done {
-        Ok(v) => {
+        Ok(Installed::Server(v)) => {
             gluur_core::log!("update: version {v} is installed");
-            link::send(control, &Wish::Try(v).text())
+            link::send(control, &Report::Server(v).text())
+        }
+        Ok(Installed::System(v)) => {
+            gluur_core::log!("update: system {v} is written and checked");
+            link::send(control, &Report::System(v).text())
         }
         Err(p) => {
             gluur_core::log!("update: refused: {p:?}");
@@ -372,7 +411,9 @@ fn wait<M: Message>(
                 | ToRole::VideoStuck(_)
                 | ToRole::Buttons(_)
                 | ToRole::Screen(_)
-                | ToRole::Place(_),
+                | ToRole::Place(_)
+                | ToRole::Part(_)
+                | ToRole::NoParts(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {
