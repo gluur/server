@@ -19,7 +19,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub use watch::{
-    Pictures, Way, direct, direct_slowly, parts, text, watch, watch_slowly, watch_through,
+    Pictures, Way, direct, direct_slowly, heard, parts, text, watch, watch_slowly, watch_through,
     watch_without_room,
 };
 

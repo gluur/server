@@ -249,9 +249,8 @@ async fn nothing_is_left_running() {
     tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
-/// Without the launcher too, nobody waits for ever for a role that hangs.
-#[test]
-fn a_role_that_hangs_does_not_outlive_the_server() {
+/// A stopped input role of which the launcher is gone. `None`: it did not stay stopped.
+fn a_role_that_hangs() -> Option<(Device, rustix::process::Pid)> {
     let mut d = Device::start("60");
     d.runs(1);
     let role = common::signal(&d.server, "input", Signal::STOP);
@@ -266,10 +265,22 @@ fn a_role_that_hangs_does_not_outlive_the_server() {
     d.server.child.kill().unwrap();
     d.server.child.wait().unwrap();
     again.join().unwrap();
-    let there = || std::path::Path::new(&format!("/proc/{role}")).exists();
-    assert!(there(), "it does not hang, so this shows nothing");
+    is_there(pid).then_some((d, pid))
+}
+
+fn is_there(pid: rustix::process::Pid) -> bool {
+    std::path::Path::new(&format!("/proc/{}", pid.as_raw_nonzero())).exists()
+}
+
+/// Without the launcher too, nobody waits for ever for a role that hangs.
+#[test]
+fn a_role_that_hangs_does_not_outlive_the_server() {
+    // On a busy computer it sometimes ends before it is stopped again.
+    let (_d, pid) = (0..10)
+        .find_map(|_| a_role_that_hangs())
+        .expect("it does not hang, so this shows nothing");
     let start = Instant::now();
-    while there() {
+    while is_there(pid) {
         if start.elapsed() > Duration::from_secs(40) {
             let _ = rustix::process::kill_process(pid, Signal::KILL);
             panic!("it is still there");
@@ -521,10 +532,13 @@ async fn a_new_system_goes_away_when_its_server_ends() {
     assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
     d.restarts();
     let program = d.card.as_ref().unwrap().0.join("program");
-    let server = processes(&format!("{} serve ", program.display()));
-    let [server] = server[..] else {
-        panic!("{server:?}")
-    };
+    // A role that starts looks like its parent for a moment.
+    let server = eventually("one server", || {
+        match processes(&format!("{} serve ", program.display()))[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    });
     let pid = rustix::process::Pid::from_raw(server.cast_signed()).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
     d.restarts();

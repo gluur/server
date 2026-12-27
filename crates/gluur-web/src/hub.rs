@@ -74,6 +74,10 @@ pub struct Desk {
     /// The input role is there and has let go of everything: it says so with its first message. Not while it is so slow that input
     /// gets lost.
     pub ready: bool,
+    /// Counts the input roles. After a new one the page with control says that it knows, see [`ToHub::Heard`].
+    pub role: u32,
+    /// It has said so for this role.
+    pub heard: bool,
     /// `None`: there are no power buttons.
     pub power: Option<PowerState>,
     /// `None`: the computer sees no keyboard and mouse.
@@ -82,6 +86,13 @@ pub struct Desk {
     pub drive: Option<DriveState>,
     /// `None`: nobody can choose it.
     pub quality: Option<Quality>,
+}
+
+impl Desk {
+    /// What the page with control sends now reaches the computer.
+    pub fn works(&self) -> bool {
+        self.ready && self.heard
+    }
 }
 
 /// Who uses the device, for its tiny screen. No names.
@@ -114,7 +125,8 @@ pub enum ToHub {
         types: bool,
         remote: IpAddr,
         pictures: mpsc::Sender<Direct>,
-        accepted: oneshot::Sender<bool>,
+        /// `None`: there are too many. Otherwise the number of the input role that is there now.
+        accepted: oneshot::Sender<Option<u32>>,
     },
     Leave {
         page: PageId,
@@ -139,6 +151,12 @@ pub enum ToHub {
         page: PageId,
         /// It had control before its connection was lost, and must not take it from somebody else.
         again: bool,
+    },
+    /// The page knows of this input role. Everything that it sent before this was meant for the one before, and may have waited long in the
+    /// connection. It must not reach the new one: that would be the end of a text whose middle is lost, or a mouse button.
+    Heard {
+        page: PageId,
+        role: u32,
     },
     /// Keys or mouse. They count only from the page that has control.
     Input {
@@ -179,6 +197,8 @@ struct Page {
     pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
     direct: bool,
+    /// The last input role that it knows of.
+    heard: u32,
     /// The direct connection lost a picture and waits for a complete one.
     need_complete: bool,
     /// When it last asked for a complete picture and did not have to wait.
@@ -513,12 +533,15 @@ impl Hub {
                         pictures,
                         viewer: None,
                         direct: false,
+                        // Whatever it sends is newer than this role.
+                        heard: self.desk.borrow().role,
                         need_complete: true,
                         asked: None,
                     };
                     self.pages.insert(page, p);
                 }
-                let _ = accepted.send(ok);
+                let role = self.desk.borrow().role;
+                let _ = accepted.send(ok.then_some(role));
                 if ok && types && self.controller().is_none() {
                     self.give_control(Some(page));
                 }
@@ -573,6 +596,13 @@ impl Hub {
                     self.give_control(Some(page));
                 }
             }
+            ToHub::Heard { page, role } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.heard = role;
+                }
+                let heard = self.has_heard(self.controller());
+                self.show_desk(|d| d.heard = heard);
+            }
             // The page may not know yet that it has lost control, so this is no reason to close it.
             ToHub::Input { page, .. }
             | ToHub::Press { page, .. }
@@ -580,6 +610,7 @@ impl Hub {
             | ToHub::Eject { page, .. }
             | ToHub::Quality { page, .. }
                 if self.controller() != Some(page) => {}
+            ToHub::Input { .. } if !self.desk.borrow().heard => {}
             ToHub::Input { event, .. } => {
                 if self.input.as_mut().is_some_and(|i| i.refuses(&event, now)) {
                     return;
@@ -592,7 +623,9 @@ impl Hub {
                     p.log(&format!("asks for a {press:?} press"));
                 }
                 let press = ToInput::Press(press);
-                if !self.input.as_mut().is_some_and(|i| i.refuses(&press, now)) {
+                if self.desk.borrow().heard
+                    && !self.input.as_mut().is_some_and(|i| i.refuses(&press, now))
+                {
                     self.pass_on(press);
                 }
             }
@@ -649,6 +682,10 @@ impl Hub {
                 });
                 // A new role has nothing down. The page repeats what is still held.
                 self.held = Held::default();
+                self.show_desk(|d| {
+                    d.role = d.role.wrapping_add(1);
+                    (d.ready, d.heard) = (false, false);
+                });
                 self.no_input();
             }
         }
@@ -658,10 +695,16 @@ impl Hub {
         self.desk.borrow().controller
     }
 
+    fn has_heard(&self, page: Option<PageId>) -> bool {
+        let page = page.and_then(|p| self.pages.get(&p));
+        page.is_some_and(|p| p.heard == self.desk.borrow().role)
+    }
+
     /// Whoever had control before leaves nothing down.
     fn give_control(&mut self, page: Option<PageId>) {
         self.release();
-        self.show_desk(|d| d.controller = page);
+        let heard = self.has_heard(page);
+        self.show_desk(|d| (d.controller, d.heard) = (page, heard));
         self.note_use(page, Instant::now());
     }
 

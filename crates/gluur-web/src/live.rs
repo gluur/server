@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -15,7 +15,7 @@ use gluur_core::sizes::COMMON;
 use gluur_core::video::{Quality, Signal, Why};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, interval, timeout};
+use tokio::time::{Instant, interval, sleep_until, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
@@ -33,6 +33,10 @@ const SEND: Duration = Duration::from_secs(10);
 /// next complete one.
 const LATE: Duration = Duration::from_millis(500);
 
+/// A page that does not say in this time that it knows of a new input role has to connect again, and then it is new for that role. This is
+/// for a page of an older version that is still open after an update, because it does not know that question.
+const HEARD: Duration = Duration::from_secs(10);
+
 /// Close codes that the page knows.
 const CLOSE_SESSION: u16 = 4001;
 const CLOSE_FULL: u16 = 4002;
@@ -49,6 +53,10 @@ enum FromPage {
     Direct,
     /// Take control, also from another page.
     Control,
+    /// The page knows of this input role, and what it sends from now on is meant for it.
+    Heard {
+        role: u32,
+    },
     /// Control again after a lost connection, unless somebody else has it.
     Resume,
     Press {
@@ -74,6 +82,7 @@ impl FromPage {
         match self {
             FromPage::Offer { .. } | FromPage::Direct => Need::All(Rights::WATCH),
             FromPage::Control | FromPage::Resume => Need::Any(Rights::CONTROL),
+            FromPage::Heard { .. } => Need::Login,
             FromPage::Press { .. } => Need::All(Rights::POWER),
             FromPage::Insert { .. } | FromPage::Eject { .. } => Need::All(Rights::DRIVE),
             FromPage::Quality { .. } => Need::All(Rights::SETTINGS),
@@ -192,6 +201,10 @@ enum ToPage {
         taken: bool,
         /// Keyboard and mouse work.
         ready: bool,
+        /// The page answers with `heard` when this is another one than before.
+        role: u32,
+        /// When this changes, the device was updated, and the page loads itself again.
+        version: String,
         /// `None`: no power buttons.
         power: Option<Power>,
         /// `null`: the computer sees no keyboard and mouse.
@@ -236,11 +249,14 @@ fn screen(s: Screen) -> Message {
     })
 }
 
-fn desk(d: &Desk, page: PageId) -> Message {
+fn desk(d: &Desk, page: PageId, version: &str) -> Message {
     text(&ToPage::Control {
         mine: d.controller == Some(page),
         taken: d.controller.is_some_and(|c| c != page),
-        ready: d.ready,
+        // For all the others it only matters whether it is there.
+        ready: d.ready && (d.heard || d.controller != Some(page)),
+        role: d.role,
+        version: version.to_owned(),
         power: d.power.map(|p| Power {
             computer: match p.computer {
                 Computer::Unknown => "unknown",
@@ -331,7 +347,9 @@ pub async fn run(
         return;
     }
     let mut code = CLOSE_FULL;
-    if accepted.await == Ok(true) {
+    if let Ok(Some(joined)) = accepted.await {
+        let heard = AtomicU32::new(joined);
+        let answers = who.may(Need::Any(Rights::CONTROL));
         app.updates.used();
         let mut alive = who.alive.clone();
         let mut signals = app.screen.clone();
@@ -342,7 +360,11 @@ pub async fn run(
         let send = async {
             let mut ping = interval(PING);
             let mut late = Late::default();
+            let version = app.updates.info.version.to_string();
+            // The last role that the page was told of, and until when it can answer.
+            let (mut told, mut until) = (joined, Instant::now());
             loop {
+                let waits = answers && heard.load(Ordering::Relaxed) != told;
                 let m = tokio::select! {
                     biased;
                     Some(m) = replies.recv() => m,
@@ -352,7 +374,18 @@ pub async fn run(
                     }
                     Ok(()) = desks.changed() => {
                         let d = desks.borrow_and_update().clone();
-                        desk(&d, page)
+                        if told != d.role {
+                            (told, until) = (d.role, Instant::now() + HEARD);
+                        }
+                        desk(&d, page, &version)
+                    }
+                    // It may have answered since this began to wait.
+                    () = sleep_until(until), if waits => {
+                        if heard.load(Ordering::Relaxed) == told {
+                            continue;
+                        }
+                        crate::log("a page does not know the new input role, so it must connect again");
+                        return;
                     }
                     _ = ping.tick() => Message::Ping(Bytes::new()),
                     Some(p) = pictures.recv() => {
@@ -400,6 +433,10 @@ pub async fn run(
                         Ok(m) if !who.may(m.needs()) => return CLOSE_BAD,
                         Ok(FromPage::Direct) => ToHub::Direct { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
+                        Ok(FromPage::Heard { role }) => {
+                            heard.store(role, Ordering::Relaxed);
+                            ToHub::Heard { page, role }
+                        }
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },
                         Ok(FromPage::Eject { force }) => ToHub::Eject { page, force },
                         Ok(FromPage::Quality { quality }) => ToHub::Quality {
@@ -470,11 +507,19 @@ pub async fn run(
         };
         let _ = app.hub.send(ToHub::Leave { page }).await;
     }
-    let close = Message::Close(Some(CloseFrame {
+    let _ = timeout(Duration::from_secs(1), out.send(close(code))).await;
+}
+
+fn close(code: u16) -> Message {
+    Message::Close(Some(CloseFrame {
         code,
         reason: "".into(),
-    }));
-    let _ = timeout(Duration::from_secs(1), out.send(close)).await;
+    }))
+}
+
+/// Tells a page that its login is gone, and nothing else.
+pub async fn log_in_first(mut socket: WebSocket) {
+    let _ = timeout(Duration::from_secs(1), socket.send(close(CLOSE_SESSION))).await;
 }
 
 #[cfg(test)]
@@ -496,10 +541,12 @@ mod tests {
     /// Fails when somebody adds a message and does not say here who may send it.
     #[test]
     fn every_message_against_every_permission() {
-        let table: [(&str, &str, &[&str]); 8] = [
+        let all = Rights::NAMES.map(|(_, name)| name);
+        let table: [(&str, &str, &[&str]); 9] = [
             ("offer", r#","sdp":"""#, &["watch"]),
             ("direct", "", &["watch"]),
             ("control", "", &["input", "power", "drive", "settings"]),
+            ("heard", r#","role":1"#, &all),
             ("resume", "", &["input", "power", "drive", "settings"]),
             ("press", r#","press":"short""#, &["power"]),
             ("insert", r#","name":"a.iso","cd":true"#, &["drive"]),
@@ -518,7 +565,8 @@ mod tests {
             for (right, r) in Rights::NAMES {
                 assert_eq!(m.needs().allows(right), may.contains(&r), "{name} with {r}");
             }
-            assert!(m.needs().allows(Rights::ALL) && !m.needs().allows(Rights::NONE));
+            assert!(m.needs().allows(Rights::ALL));
+            assert_eq!(m.needs().allows(Rights::NONE), name == "heard");
         }
     }
 

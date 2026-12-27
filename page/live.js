@@ -44,6 +44,10 @@ export class Live {
     this.peer = undefined;
     /** @type {VideoDecoder | undefined} */
     this.decoder = undefined;
+    /** The process for keyboard and mouse that the device last spoke of. */
+    this.role = -1;
+    /** @type {string | undefined} */
+    this.version = undefined;
     this.timer = 0;
     this.shown = false;
     /** The device lost the signal, or cannot show it. */
@@ -128,6 +132,7 @@ export class Live {
     const socket = new WebSocket(`wss://${location.host}/api/live`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
+    this.role = -1;
     socket.onopen = () => {
       if (this.resume) this.ask({ type: "resume" });
       this.resume = false;
@@ -158,6 +163,12 @@ export class Live {
       this.signal = m;
       this.show();
     } else if (m.type === "control") {
+      // What was sent before this was for another process on the device, and that one is gone. The new one takes only what comes after.
+      if (m.role !== this.role) this.ask({ type: "heard", role: m.role });
+      this.role = m.role;
+      // After an update of the device this page is an old one, and may not understand the new server.
+      if (this.version !== undefined && this.version !== m.version) return location.reload();
+      this.version = m.version;
       this.setControl(m);
     } else if (m.type === "answer") {
       this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect());

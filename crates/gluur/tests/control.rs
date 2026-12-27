@@ -180,12 +180,20 @@ async fn an_ended_login_sends_nothing_more() {
     let c = server.owner().await;
     let mut page = c.page().await;
     has_control(&mut page).await;
-    // Without a login, or with a wrong one, there is no connection at all.
+    // Without a login there is no connection at all. With a wrong one, a page only hears that it has to log in.
     let mut nobody = server.client();
-    for cookie in [None, Some("0".repeat(64)), Some("x".into())] {
-        nobody.cookie = cookie;
-        let r = nobody.live(Some(&c.origin())).await;
-        assert_eq!(r.err(), Some(StatusCode::UNAUTHORIZED));
+    let r = nobody.live(Some(&c.origin())).await;
+    assert_eq!(r.err(), Some(StatusCode::UNAUTHORIZED));
+    for cookie in ["0".repeat(64), "x".into()] {
+        nobody.cookie = Some(cookie);
+        let mut r = nobody.page().await;
+        key(&mut r, 9).await;
+        let first = tokio::time::timeout(Duration::from_secs(5), r.next()).await;
+        // Nothing comes before that, and nothing after.
+        assert!(
+            matches!(first, Ok(Some(Ok(Message::Close(Some(c))))) if u16::from(c.code) == 4001)
+        );
+        assert!(!matches!(r.next().await, Some(Ok(_))));
     }
     key(&mut page, 4).await;
     eventually("the key arrives", || {
@@ -272,6 +280,12 @@ async fn an_input_role_that_hangs_for_a_while_works_again() {
     signal(&server, "input", Signal::STOP);
     flood(&mut page).await;
     hears(&mut page, "something was lost", |v| v["ready"] == false).await;
+    // The server has read all of it. On a busy computer the rest would come after the release.
+    page.send(Message::Ping("read".into())).await.unwrap();
+    let read = async { while !matches!(page.next().await, Some(Ok(Message::Pong(_)))) {} };
+    tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .unwrap();
     // The page knows that this one does not count.
     key(&mut page, 4).await;
     a_moment().await;
@@ -358,6 +372,85 @@ async fn an_input_role_that_is_replaced_while_keys_come_leaves_nothing_down() {
     eventually("keys work again", || {
         (server.typed().last()? == "keyboard 00 06").then_some(())
     });
+}
+
+/// Keys and mouse can wait long in the connection. What the page sent before it knew of the new process is not for that one.
+#[tokio::test]
+async fn a_new_input_role_gets_nothing_that_was_meant_for_the_old_one() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    let old = signal(&server, "input", Signal::KILL);
+    eventually("the new one", || {
+        let new = server.role("input").is_some_and(|new| new != old);
+        (new && server.record().starts_with("release\n")).then_some(())
+    });
+    a_moment().await;
+    // The page has not read anything since.
+    key(&mut page, 4).await;
+    let mouse = Message::binary(vec![2, 1, 9, 9, 9, 9, 0]);
+    page.send(mouse).await.unwrap();
+    ask(&mut page, json!({ "type": "press", "press": "short" })).await;
+    // An answer for the old one is not enough.
+    ask(&mut page, json!({ "type": "heard", "role": 1 })).await;
+    key(&mut page, 5).await;
+    a_moment().await;
+    assert_eq!(server.typed(), Vec::<String>::new());
+    assert!(!server.power().contains(&"power down".to_owned()));
+    has_control(&mut page).await;
+    key(&mut page, 6).await;
+    eventually("keys work again", || {
+        (server.typed() == ["keyboard 00 06"]).then_some(())
+    });
+}
+
+/// A page of an older version is still open after an update. It does not answer, so it has to connect again, and then it works.
+#[tokio::test]
+async fn an_old_page_connects_again_and_is_not_dead_for_ever() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    has_control(&mut page).await;
+    signal(&server, "input", Signal::KILL);
+    let end = async {
+        let mut last = Value::Null;
+        while let Some(Ok(m)) = page.next().await {
+            match m {
+                Message::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "control" {
+                        last = v;
+                    }
+                }
+                // For this code an old page connects again too.
+                Message::Close(Some(c)) => return (last, u16::from(c.code)),
+                _ => {}
+            }
+        }
+        (last, 0)
+    };
+    let end = tokio::time::timeout(Duration::from_secs(20), end).await;
+    let (last, code) = end.unwrap();
+    // Until then the page says that keyboard and mouse do not work.
+    assert_eq!((&last["ready"], code), (&json!(false), 4003), "{last}");
+
+    let mut page = c.page().await;
+    ask(&mut page, json!({ "type": "resume" })).await;
+    a_moment().await;
+    key(&mut page, 6).await;
+    eventually("keys work again", || {
+        (server.typed() == ["keyboard 00 06"]).then_some(())
+    });
+    // It never answers, and stays.
+    let ends = async {
+        while let Some(Ok(m)) = page.next().await {
+            if matches!(m, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    let ends = tokio::time::timeout(Duration::from_secs(12), ends).await;
+    assert!(ends.is_err());
 }
 
 /// Somebody who is logged in sends anything but what our page sends.

@@ -40,10 +40,20 @@ pub async fn text(page: &mut Page, kind: &str) -> Value {
             .unwrap();
         if let Message::Text(t) = m {
             let v: Value = serde_json::from_str(&t).unwrap();
+            heard(page, &v).await;
             if v["type"] == kind {
                 return v;
             }
         }
+    }
+}
+
+/// Like our page: whatever comes after this is meant for the input role of this message.
+pub async fn heard(page: &mut Page, m: &Value) {
+    if m["type"] == "control" {
+        let answer = serde_json::json!({ "type": "heard", "role": m["role"] });
+        // It may be closed already, and then the next message says so.
+        let _ = page.send(Message::text(answer.to_string())).await;
     }
 }
 

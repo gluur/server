@@ -26,7 +26,7 @@ async fn keep(c: &mut Client) -> (StatusCode, Value) {
 }
 
 async fn until(c: &mut Client, phase: &str) -> Value {
-    for _ in 0..100 {
+    for _ in 0..300 {
         let s = look(c).await;
         if s["phase"] == phase {
             return s;
@@ -50,7 +50,7 @@ fn home(secret: Value) -> Value {
 
 #[tokio::test]
 async fn new_settings_stay_only_when_somebody_confirms_them() {
-    let server = Server::with(&["--network-trial", "3"]);
+    let server = Server::with(&["--network-trial", "8"]);
     let mut c = server.owner().await;
     let s = look(&mut c).await;
     assert_eq!((&s["phase"], &s["wired"]), (&json!("stored"), &Value::Null));
@@ -73,7 +73,7 @@ async fn new_settings_stay_only_when_somebody_confirms_them() {
     change(&mut c, fixed(), home("correct horse".into())).await;
     until(&mut c, "trial").await;
     assert_eq!(keep(&mut c).await.1["phase"], "stored");
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
     let s = look(&mut c).await;
     assert_eq!((&s["wired"], &s["cameBack"]), (&fixed(), &json!(false)));
 

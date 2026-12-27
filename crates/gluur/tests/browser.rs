@@ -1696,6 +1696,44 @@ async fn a_person_installs_an_update_and_goes_back() {
 }
 
 /// The device restarts with a new system. Nobody can use the first one in time, and then the next one stays.
+/// Somebody else updates the device while a page is open.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn an_open_page_loads_the_new_version_and_knows_a_new_input_role() {
+    let d = updates::Device::start("60");
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.setup().await;
+    let works = "!document.querySelector('#keyboard').disabled";
+    t.sees("1280 \u{d7} 720").await;
+    t.until(works).await;
+    t.js("window.before = true").await;
+    common::signal(&d.server, "input", rustix::process::Signal::KILL);
+    t.sees("Keyboard and mouse do not work at the moment").await;
+    t.until(works).await;
+    t.until("window.before === true").await;
+
+    let mut c = d.login().await;
+    let permit = json!({ "password": PASSWORD });
+    let p = c.call("POST", "/api/update/permit", Some(permit)).await.1;
+    let r = hyper::Request::builder()
+        .method("PUT")
+        .uri("/api/update")
+        .header("origin", c.origin())
+        .header("update-permit", p["permit"].as_str().unwrap());
+    let update = http_body_util::Full::from(updates::update("9.0.1"));
+    assert_eq!(c.send(r.body(update).unwrap()).await.status(), 200);
+    d.runs(2);
+    t.until("window.before === undefined || document.querySelector('#login')?.checkVisibility() === true")
+        .await;
+    if t.js("window.before === true").await == json!(true) {
+        t.write("#login-password", PASSWORD).await;
+        t.click("#login button").await;
+    }
+    t.until("window.before === undefined").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.until(works).await;
+}
+
 #[tokio::test]
 #[ignore = "needs a browser"]
 async fn a_person_updates_the_whole_system() {

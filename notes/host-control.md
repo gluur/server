@@ -60,6 +60,11 @@ what was not is at the end.
   dropped and all keys were released, but the rest of the same text was typed when there was room again, and the page heard nothing. Now no key and no
   power press counts until everything is released, half of the room is free and the keys were quiet for half a second. The page says so meanwhile, and a program that
   uses MCP gets an error. A key release was never lost for good: the release of all keys goes before anything else, also when the role is replaced.
+- **A new input role could get what was meant for the old one.** Keys and mouse can wait in the connection of the page while the role is replaced, on a busy device or a slow
+  network. Then the end of a text was typed without its middle, or a mouse button went down. Now each role has a number, and the page answers with it. Until then nothing from
+  the page counts, and the page shows that keyboard and mouse do not work. A program that types gets an error and has to look before it goes on.
+  A page that is still open after an update loads itself again when it hears of another version. One from before this change cannot do that, and does not answer. The server
+  ends its connection after 10 seconds, the page connects again, and works.
 - With our kernel a write can be refused while the state already says `configured`, during the setup of the device. That now counts as "not connected".
 - Lines of different roles could mix in the log. Each is now written at once.
 

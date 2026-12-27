@@ -190,7 +190,17 @@ async fn permit(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let who = cookie(request.headers()).and_then(|c| app.auth.session(c));
+    let old = cookie(request.headers());
+    let who = old.and_then(|c| app.auth.session(c));
+    if old.is_some() && who.is_none() && request.uri().path() == LIVE {
+        // A page is still open after the server has started again. A browser does not tell the page why a connection was refused, so the page
+        // would try again for ever. It gets no further than this.
+        let (mut parts, _) = request.into_parts();
+        return match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            Ok(ws) => ws.max_message_size(1024).on_upgrade(live::log_in_first),
+            Err(_) => Refusal(StatusCode::UNAUTHORIZED, "login", None).into_response(),
+        };
+    }
     if need != Need::Nothing {
         let Some(who) = &who else {
             return Refusal(StatusCode::UNAUTHORIZED, "login", None).into_response();
@@ -402,6 +412,7 @@ macro_rules! api {
     };
 }
 
+const LIVE: &str = "/api/live";
 const SETTINGS: Need = Need::All(Rights::SETTINGS);
 const IMAGES: Need = Need::All(Rights::IMAGES);
 const UPDATES: Need = Need::All(Rights::UPDATES);

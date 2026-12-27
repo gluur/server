@@ -119,6 +119,7 @@ impl Hands {
                 let m = self.page.next().await.expect("the connection").unwrap();
                 let Message::Text(t) = m else { continue };
                 let m: Value = serde_json::from_str(&t).unwrap();
+                gluur_client::heard(&mut self.page, &m).await;
                 if m["type"] == "control" {
                     self.last = m;
                     if is(&self.last) {
@@ -231,6 +232,7 @@ impl Hands {
     async fn a_role_dies_with_a_key_down(&mut self) {
         self.key(5).await;
         self.sees("a key goes down", &[(KEY, 48, 1)]).await;
+        let before = self.last["role"].clone();
         shell(&format!("kill -9 {}", role("input").unwrap()));
         // It also puts the pointer into the middle, because it cannot know where it was.
         let got = self.events(3, PATIENCE).await;
@@ -238,7 +240,7 @@ impl Hands {
         self.r
             .check(ok, &format!("the next input role lets go of it: {got:?}"));
         self.hears("keyboard and mouse work again", |v| {
-            v["ready"] == true && v["usb"] == "ready"
+            v["role"] != before && v["ready"] == true && v["usb"] == "ready"
         })
         .await;
     }
@@ -481,11 +483,13 @@ impl Hands {
             self.ask(json!({ "type": "press", "press": "long" })).await;
             self.line("a long press begins", 503, 1, 0, 5000).await;
             let process = role("input").unwrap();
+            // Messages from before this may still wait, and what is sent to the new one counts only after it was heard of.
+            let before = self.last["role"].clone();
             shell(&format!("kill {how} {process}"));
             let what = format!("the button comes up when the input role gets {how}");
             self.line(&what, 503, 0, 0, most).await;
             self.hears("there is a new input role", |v| {
-                v["ready"] == true && v["power"].is_object()
+                v["role"] != before && v["ready"] == true && v["power"].is_object()
             })
             .await;
             let new = becomes(|| role("input").is_some_and(|p| p != process)).await;

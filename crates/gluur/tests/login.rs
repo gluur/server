@@ -135,6 +135,14 @@ async fn requests_from_other_sites_are_refused() {
         server.client().live(Some(&c.origin())).await.err(),
         Some(StatusCode::UNAUTHORIZED)
     );
+    // A page whose login is gone hears that, so that it does not try for ever.
+    let mut old = server.client();
+    old.cookie = Some("0".repeat(64));
+    assert_eq!(common::closed(&mut old.page().await).await, 4001);
+    assert_eq!(
+        old.live(Some("https://evil.example")).await.err(),
+        Some(StatusCode::FORBIDDEN)
+    );
     // The session is still there.
     assert!(c.live(Some(&c.origin())).await.is_ok());
 }

@@ -161,7 +161,7 @@ impl Agent {
             page,
         };
         match answer.await {
-            Ok(true) => Ok((joined, receiver)),
+            Ok(Some(_)) => Ok((joined, receiver)),
             _ => Err("Too many people and programs use this device at the moment.".into()),
         }
     }
@@ -246,6 +246,17 @@ impl Agent {
         matches!(result, Ok(Ok(_))).then_some(()).ok_or(())
     }
 
+    /// Waits a little for an input role, and says that what comes now is meant for it. When that one is replaced in the middle of
+    /// something, the rest of it does not count, and [`Self::still`] says so.
+    async fn listens(&self, page: PageId) -> Result<(), ()> {
+        self.wait(|d| d.ready).await?;
+        let role = self.app.desk.borrow().role;
+        self.send(ToHub::Heard { page, role })
+            .await
+            .map_err(|_| ())?;
+        self.wait(|d| d.works() && d.role == role).await
+    }
+
     /// Whether this page still controls the computer.
     fn still(&self, page: PageId) -> Result<(), Problem> {
         self.allowed()?;
@@ -254,13 +265,13 @@ impl Agent {
             return Err(TAKEN.into());
         }
         // Then keys can get lost, and the agent must not think that they arrived.
-        desk.ready.then_some(()).ok_or_else(|| LOST.into())
+        desk.works().then_some(()).ok_or_else(|| LOST.into())
     }
 
     /// Control, and a computer that listens.
     async fn hands(&self) -> Result<PageId, Problem> {
         let page = self.control(false).await?;
-        self.wait(|d| d.ready).await.map_err(|()| ASLEEP)?;
+        self.listens(page).await.map_err(|()| ASLEEP)?;
         match self.app.desk.borrow().usb {
             None => Err("This device has no keyboard and mouse for the computer.".into()),
             Some(Usb::Unplugged) => {
@@ -398,7 +409,7 @@ impl Agent {
 
     pub async fn power(&self, press: Press) -> Result<(), Problem> {
         let page = self.control(false).await?;
-        self.wait(|d| d.ready).await.map_err(
+        self.listens(page).await.map_err(
             |()| "The power buttons do not work at the moment. Try again in some seconds.",
         )?;
         match self.app.desk.borrow().power {

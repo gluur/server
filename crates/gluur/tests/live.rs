@@ -134,10 +134,12 @@ async fn a_role_that_stops_comes_back() {
     let end = Instant::now() + Duration::from_secs(10);
     while server.typed().is_empty() {
         assert!(Instant::now() < end, "input does not work again");
+        // Reading also tells the server that the page knows of the new role. Older messages can come first.
+        let control = tokio::time::timeout(Duration::from_millis(100), text(&mut page, "control"));
+        let _ = control.await;
         page.send(Message::binary(vec![1, 0, 4, 0, 0, 0, 0, 0]))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
