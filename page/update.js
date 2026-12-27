@@ -129,36 +129,68 @@ function failures() {
   return texts.join(" ");
 }
 
+const FORMS = ["update", "back", "system-back"];
+/** An update is on its way to the device. Its form stays, because closing it would not stop that. */
+let sending = false;
+
+/** Shows this form, and closes the others. @param {string} name one of `FORMS`, or nothing */
+export function openUpdate(name) {
+  if (sending) return;
+  for (const f of FORMS) {
+    const form = get(f, HTMLFormElement);
+    form.hidden = f !== name;
+    form.reset();
+    /** @type {HTMLElement} */ (form.querySelector(":scope > .problem")).textContent = "";
+  }
+  explain();
+  for (const b of part("version").querySelectorAll("[aria-controls]")) b.setAttribute("aria-expanded", String(b.getAttribute("aria-controls") === name));
+  if (!name) return;
+  const form = get(name, HTMLFormElement);
+  form.scrollIntoView({ block: "nearest" });
+  /** @type {HTMLElement} */ (form.querySelector("input[type=file], input[type=password]")).focus({ preventScroll: true });
+}
+for (const b of part("version").querySelectorAll("[aria-controls]")) {
+  const name = b.getAttribute("aria-controls") ?? "";
+  b.addEventListener("click", () => openUpdate(part(name).hidden ? name : ""));
+}
+for (const b of part("version").querySelectorAll(".update-cancel")) b.addEventListener("click", () => openUpdate(""));
+
 /** Shows the versions. @returns {Promise<import("./api.js").Reply>} */
 export async function showVersion() {
   const r = await call("GET", "/api/update");
   if (!r.ok) return r;
   device = r.data;
   const { version, before, possible, damaged, system, system_before, trial } = r.data;
-  part("update-version").textContent = system
-    ? `This device runs system ${system} with version ${version} of the server.`
-    : `This device runs version ${version}.`;
+  part("system-row").hidden = !system;
+  part("system-title").textContent = `System ${system}`;
+  part("server-title").textContent = `Gluur server ${version}`;
   part("update-test-keys").hidden = !r.data.test_keys;
   const text = part("update-failed");
   text.textContent = failures();
   text.hidden = !text.textContent;
   part("update-trial").hidden = !trial;
-  part("update-part").hidden = !possible;
+  part("update-new").hidden = !possible;
   const never = part("update-never");
   never.hidden = possible;
   never.textContent = damaged
     ? "The storage for updates is missing or damaged, so the version of the system image runs. It may be older than the one that you installed."
     : "Updates are not set up on this device.";
-  part("back-part").hidden = !before;
+  part("back-open").hidden = !before;
+  part("back-open").textContent = `Go back to ${before}`;
+  part("back-open").setAttribute("aria-label", `Go back to version ${before} of the Gluur server`);
   part("back-button").textContent = `Go back to version ${before}`;
-  part("back-version").textContent = `: ${before}`;
-  part("system-back-version").textContent = `: ${system_before}`;
-  part("system-back-part").hidden = !system_before;
+  part("back-version").textContent = before;
+  part("system-back-version").textContent = system_before;
+  part("system-back-open").hidden = !system_before;
+  part("system-back-open").textContent = `Go back to ${system_before}`;
+  part("system-back-open").setAttribute("aria-label", `Go back to system ${system_before}`);
   part("system-back-button").textContent = `Go back to system ${system_before}`;
   part("look-part").hidden = !possible;
   showLook(r.data.look);
-  explain();
-  step("");
+  if (!sending) {
+    explain();
+    step("");
+  }
   return r;
 }
 
@@ -178,6 +210,17 @@ export async function hasFailed() {
  * @returns {Promise<{ problem: string, system: boolean }>}
  */
 export async function install(file, password) {
+  sending = true;
+  const cancel = /** @type {HTMLButtonElement} */ (part("update").querySelector(".update-cancel"));
+  cancel.disabled = true;
+  const r = await bring(file, password);
+  cancel.disabled = false;
+  sending = false;
+  return r;
+}
+
+/** @param {File} file @param {string} password @returns {Promise<{ problem: string, system: boolean }>} */
+async function bring(file, password) {
   const p = await call("POST", "/api/update/permit", { password });
   if (!p.ok) return { problem: problem(p, "The password is not right."), system: false };
   // If this one goes wrong in the same way as the last one, that is news too.

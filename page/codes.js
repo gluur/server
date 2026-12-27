@@ -4,9 +4,10 @@
 import { call, duration, problem } from "./api.js";
 import { get } from "./dom.js";
 
+const section = get("codes", HTMLElement);
 const on = get("codes-on", HTMLElement);
-const off = get("codes-off", HTMLElement);
-const step = get("codes-step", HTMLElement);
+const opener = get("codes-open", HTMLButtonElement);
+const step = get("codes-check", HTMLFormElement);
 const picture = get("codes-picture", HTMLElement);
 const fresh = get("codes-fresh", HTMLElement);
 const list = get("codes-recovery", HTMLElement);
@@ -33,11 +34,30 @@ function draw(rows) {
   picture.replaceChildren(svg);
 }
 
+const FORMS = ["codes-new", "codes-renew", "codes-end"];
+
+/** Shows this form, and closes the others. Recovery codes that somebody still reads stay. @param {string} name one of `FORMS`, or nothing */
+function openForm(name) {
+  for (const f of FORMS) {
+    const form = get(f, HTMLFormElement);
+    form.hidden = f !== name;
+    form.reset();
+    /** @type {HTMLElement} */ (form.querySelector(".problem")).textContent = "";
+  }
+  for (const b of section.querySelectorAll("[aria-controls]")) b.setAttribute("aria-expanded", String(b.getAttribute("aria-controls") === name));
+  if (!name) return;
+  get(name, HTMLFormElement).scrollIntoView({ block: "nearest" });
+  get(`${name}-password`, HTMLInputElement).focus({ preventScroll: true });
+}
+
 /** Forgets what nobody should see later. */
 export function closeCodes() {
   for (const e of [picture, get("codes-key", HTMLElement), list]) e.replaceChildren();
   get("codes-link", HTMLAnchorElement).removeAttribute("href");
+  step.reset();
+  /** @type {HTMLElement} */ (step.querySelector(".problem")).textContent = "";
   step.hidden = true;
+  openForm("");
   fresh.hidden = true;
 }
 
@@ -56,16 +76,18 @@ function showRecovery(codes) {
 /** Shows whether codes are on. Returns "login" when nobody is logged in any more. */
 export async function showCodes() {
   const r = await call("GET", "/api/codes");
+  const state = get("codes-state", HTMLElement);
   if (!r.ok) {
-    get("codes-state", HTMLElement).textContent = problem(r, "");
+    state.textContent = problem(r, "");
+    state.hidden = false;
     return r.error;
   }
   const left = r.data.recovery;
   on.hidden = !r.data.on;
-  off.hidden = r.data.on;
-  get("codes-state", HTMLElement).textContent = r.data.on
-    ? `Codes are on. You have ${left} recovery code${left === 1 ? "" : "s"} left.${left < 4 ? " Make new ones soon." : ""}`
-    : "Codes are off. When they are on, your password alone is not enough to log in.";
+  opener.hidden = r.data.on || !step.hidden;
+  state.hidden = r.data.on;
+  get("codes-left", HTMLElement).textContent = `You have ${left} recovery code${left === 1 ? "" : "s"} left.${left < 4 ? " Make new ones soon." : " Each works once, when you do not have your phone."}`;
+  state.textContent = r.data.on ? "" : "Two-factor authentication is off. Your password alone is enough to log in.";
   const wrong = Math.abs(r.data.time - Date.now() / 1000);
   const clock = get("codes-clock", HTMLElement);
   clock.hidden = wrong < 45;
@@ -81,7 +103,8 @@ export async function beginCodes(password) {
   if (r.data.picture) draw(r.data.picture);
   get("codes-key", HTMLElement).textContent = r.data.secret.match(/.{1,4}/g).join(" ");
   get("codes-link", HTMLAnchorElement).href = r.data.link;
-  off.hidden = true;
+  opener.hidden = true;
+  get("codes-state", HTMLElement).hidden = true;
   step.hidden = false;
   get("codes-code", HTMLInputElement).focus();
   return "";
@@ -114,6 +137,11 @@ export async function turnOffCodes(password) {
   return "";
 }
 
+for (const b of section.querySelectorAll("[aria-controls]")) {
+  const name = b.getAttribute("aria-controls") ?? "";
+  b.addEventListener("click", () => openForm(get(name, HTMLElement).hidden ? name : ""));
+}
+for (const b of section.querySelectorAll(".codes-close")) b.addEventListener("click", () => openForm(""));
 get("codes-cancel", HTMLButtonElement).addEventListener("click", () => {
   closeCodes();
   showCodes();

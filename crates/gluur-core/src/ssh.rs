@@ -96,6 +96,15 @@ impl Key {
         &self.data
     }
 
+    /// The same key with another name. Nothing changes if nobody could see the new one.
+    pub fn named(mut self, name: &str) -> Self {
+        let name = names::clean(name, NAME_MAX);
+        if !name.is_empty() {
+            self.name = name;
+        }
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

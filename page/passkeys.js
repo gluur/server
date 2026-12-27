@@ -2,6 +2,7 @@
 // Passkeys: logging in with a finger, a face or a PIN. The device checks the answers; here we only pass them on.
 
 import { call, problem } from "./api.js";
+import { get } from "./dom.js";
 
 /** How long the browser waits for the person, as on the device. */
 const TIME = 180000;
@@ -16,6 +17,46 @@ function encode(data) {
 function decode(text) {
   const bytes = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
   return Uint8Array.from(bytes, (c) => c.charCodeAt(0));
+}
+
+/** The form for a new passkey. @param {boolean} open */
+export function passkeyForm(open) {
+  const form = get("passkey", HTMLFormElement);
+  get("passkey-gone", HTMLFormElement).hidden = true;
+  form.hidden = !open;
+  form.reset();
+  /** @type {HTMLElement} */ (form.querySelector(".problem")).textContent = "";
+  get("passkey-new", HTMLElement).setAttribute("aria-expanded", String(open));
+  if (open) get("passkey-name", HTMLInputElement).focus();
+}
+
+/** @param {{ id: string, name: string, site: string }[]} list @param {(id: string) => Promise<void>} remove */
+export function showPasskeys(list, remove) {
+  const gone = get("passkey-gone", HTMLFormElement);
+  gone.hidden = true;
+  get("passkey-gone-cancel", HTMLButtonElement).onclick = () => { gone.hidden = true; };
+  get("passkeys-none", HTMLElement).hidden = list.length > 0;
+  const ul = get("passkeys", HTMLElement);
+  ul.hidden = !list.length;
+  ul.replaceChildren(...list.map((p) => {
+    const row = /** @type {DocumentFragment} */ (get("passkey-row", HTMLTemplateElement).content.cloneNode(true));
+    /** @type {HTMLElement} */ (row.querySelector("bdi")).textContent = p.name;
+    /** @type {HTMLElement} */ (row.querySelector("small")).textContent = `for ${p.site}`;
+    const button = /** @type {HTMLButtonElement} */ (row.querySelector("button"));
+    button.setAttribute("aria-label", `Delete the passkey ${p.name}`);
+    button.addEventListener("click", () => {
+      passkeyForm(false);
+      get("passkey-gone-name", HTMLElement).textContent = `\u201c${p.name}\u201d`;
+      gone.onsubmit = (e) => {
+        e.preventDefault();
+        gone.hidden = true;
+        void remove(p.id);
+      };
+      gone.hidden = false;
+      get("passkey-gone-cancel", HTMLButtonElement).focus();
+    });
+    return row;
+  }));
 }
 
 /** Why passkeys cannot work here, or nothing. */

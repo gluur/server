@@ -625,10 +625,28 @@ async fn keys_of_every_good_kind_are_added_and_removed() {
     assert_eq!(r.1["done"], json!({ "added": 0, "old": old }));
     assert_eq!(d.read("system/authorized_keys").unwrap(), file);
 
+    // A title is for one key alone, and it can start no line of its own.
+    let titled = async |c: &mut Client, text: &str, name: &str| {
+        let body = json!({ "text": text, "name": name, "password": PASSWORD });
+        c.call("POST", "/api/ssh/keys", Some(body)).await
+    };
+    let (more, _) = keygen(&d, "rsa", Some("3072"), "old name");
+    let two = format!("{more}\n{}", lines[0]);
+    let r = titled(&mut c, &two, "both").await;
+    assert_eq!(r.1, json!({ "error": "key", "line": 0, "why": "title" }));
+    let name = " Work\nssh-ed25519 \u{202e}laptop\u{0} ";
+    let r = titled(&mut c, &more, name).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    lines.push(more.replace(" old name", " Work ssh-ed25519 laptop"));
+    assert_eq!(
+        d.read("system/authorized_keys").unwrap(),
+        lines.join("\n") + "\n"
+    );
+
     d.restart();
     let mut c = d.server.client();
     c.login(PASSWORD).await;
-    assert_eq!(ssh(&mut c).await["list"].as_array().unwrap().len(), 8);
+    assert_eq!(ssh(&mut c).await["list"].as_array().unwrap().len(), 9);
     let print = print_of(&d, &lines[2]);
     is(
         &remove(&mut c, &print, "a wrong password").await,

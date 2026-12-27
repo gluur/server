@@ -107,7 +107,7 @@ function open(who) {
   sure = false;
   form.reset();
   const has = who?.rights ?? ["watch"];
-  title.textContent = who ? `Change ${who.name}` : "Add a user";
+  title.textContent = who ? `Change ${who.name}` : "New user";
   nameField.value = who?.name ?? "";
   tick(has);
   for (const r of ALL) box(r).disabled = !gives(r) && !has.includes(r);
@@ -130,21 +130,21 @@ function open(who) {
   remove.textContent = "Delete this user";
   formProblem.textContent = "";
   part.hidden = false;
-  get("user-add", HTMLElement).hidden = true;
+  get("user-add", HTMLElement).setAttribute("aria-expanded", String(!who));
   part.scrollIntoView({ block: "nearest" });
   nameField.focus();
 }
 
 export function closeUser() {
   part.hidden = true;
-  get("user-add", HTMLElement).hidden = false;
+  get("user-add", HTMLElement).setAttribute("aria-expanded", "false");
   form.reset();
 }
-get("user-add", HTMLButtonElement).addEventListener("click", () => open(undefined));
+get("user-add", HTMLButtonElement).addEventListener("click", () => (part.hidden || user ? open(undefined) : closeUser()));
 get("user-cancel", HTMLButtonElement).addEventListener("click", closeUser);
 
 /** @param {import("./api.js").Reply} r */
-const told = (r) => (r.error === "gone" ? "This user is no longer there." : problem(r, "Your password is not right."));
+const told = (r) => (r.error === "gone" ? "This user is no longer there." : problem(r, "Your Gluur password is not right."));
 
 /** Adds or changes the user. Returns the text of a problem, or nothing. */
 export async function sendUser() {
@@ -172,7 +172,7 @@ export async function sendUser() {
 remove.addEventListener("click", async () => {
   formProblem.textContent = "";
   if (!own.value) {
-    formProblem.textContent = "Type your own password first.";
+    formProblem.textContent = "Type your Gluur password first.";
     own.focus();
     return;
   }
@@ -198,24 +198,19 @@ export async function listUsers() {
   wrong.textContent = r.ok ? "" : problem(r, "");
   if (!r.ok) return;
   const items = r.data.map((/** @type {User} */ u) => {
-    const li = document.createElement("li");
-    const about = document.createElement("div");
-    const more = document.createElement("span");
+    const row = /** @type {DocumentFragment} */ (get("user-row", HTMLTemplateElement).content.cloneNode(true));
+    /** @param {string} what */
+    const piece = (what) => /** @type {HTMLElement} */ (row.querySelector(what));
     const set = sets().find(([name]) => name === setOf(u.rights))?.[1];
     const texts = RIGHTS.filter(([name]) => u.rights.includes(name)).map(([, text]) => text);
-    const may = set ?? (texts.join(", ") || "No permissions");
-    more.textContent = [u.me && "You", !u.enabled && "Disabled", may].filter(Boolean).join(". ");
-    about.append(u.name, more);
-    li.append(about);
-    if (u.mine) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = "Change";
-      b.setAttribute("aria-label", `Change ${u.name}`);
-      b.addEventListener("click", () => open(u));
-      li.append(b);
-    }
-    return li;
+    piece("bdi").textContent = u.name;
+    piece(".you").hidden = !u.me;
+    piece(".off").hidden = u.enabled;
+    piece("small").textContent = set ?? (texts.join(", ") || "No permissions");
+    piece("button").hidden = !u.mine;
+    piece("button").setAttribute("aria-label", `Change ${u.name}`);
+    piece("button").addEventListener("click", () => open(u));
+    return row;
   });
   list.replaceChildren(...items);
 }

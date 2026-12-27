@@ -12,11 +12,15 @@ const wrong = get("tokens-problem", HTMLElement);
 const fresh = get("token-fresh", HTMLElement);
 const secret = get("token-secret", HTMLElement);
 const command = get("token-command", HTMLElement);
+const form = get("token", HTMLFormElement);
+const gone = get("token-gone", HTMLFormElement);
+/** @type {Token | undefined} The one that the page asks about. */
+let going;
 
 /** @param {import("./api.js").Reply} r */
 function told(r) {
   switch (r.error) {
-    case "users": return "There are too many tokens. Remove one first.";
+    case "users": return "There are too many tokens. Delete one first.";
     case "taken": return "You already have a token with this name.";
     case "user-name": return "This name cannot be used. Use at most 32 letters, digits, spaces and . _ - @.";
     case "clock": return "The clock of the device is wrong, so it cannot make a token that ends. The device gets the time from the internet.";
@@ -31,30 +35,49 @@ export function closeToken() {
   fresh.hidden = true;
 }
 
+/** The form for a new token. @param {boolean} open */
+function openForm(open) {
+  gone.hidden = true;
+  form.hidden = !open;
+  form.reset();
+  /** @type {HTMLElement} */ (form.querySelector(".problem")).textContent = "";
+  get("token-new", HTMLElement).setAttribute("aria-expanded", String(open));
+  if (open) get("token-name", HTMLInputElement).focus();
+}
+
 /** @param {Token} t @param {number} time of the device */
 function row(t, time) {
-  const li = document.createElement("li");
-  const about = document.createElement("div");
-  const more = document.createElement("span");
+  const made = /** @type {DocumentFragment} */ (get("token-row", HTMLTemplateElement).content.cloneNode(true));
+  /** @param {string} what */
+  const piece = (what) => /** @type {HTMLElement} */ (made.querySelector(what));
+  const ended = t.expires !== null && t.expires <= time;
+  const mark = ended ? "Ended" : t.used !== null && t.used < 60 ? "In use" : "";
   const end = t.expires === null ? "Never ends"
-    : t.expires <= time ? "Has ended"
-      : `Ends on ${new Date(t.expires * 1000).toLocaleDateString()}`;
-  const used = t.used === null ? "not used since the device started" : t.used < 60 ? "in use" : `used ${duration(t.used)} ago`;
-  more.textContent = `${end}, ${used}`;
-  about.append(t.name, more);
-  const b = document.createElement("button");
-  b.type = "button";
-  b.textContent = "Remove";
-  b.setAttribute("aria-label", `Remove the token ${t.name}`);
-  b.addEventListener("click", async () => {
-    b.disabled = true;
-    const r = await call("DELETE", `/api/tokens/${t.id}`, {});
-    await showTokens(!get("agents-switch", HTMLElement).hidden);
-    if (!r.ok) wrong.textContent = told(r);
+    : `${ended ? "Ended" : "Ends"} on ${new Date(t.expires * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+  const used = t.used === null ? "not used since the device started" : t.used < 60 ? "used just now" : `used ${duration(t.used)} ago`;
+  piece("bdi").textContent = t.name;
+  piece(".mark").textContent = mark;
+  piece(".mark").hidden = !mark;
+  piece("small").textContent = `${end}, ${used}`;
+  piece("button").setAttribute("aria-label", `Delete the token ${t.name}`);
+  piece("button").addEventListener("click", () => {
+    openForm(false);
+    going = t;
+    get("token-gone-name", HTMLElement).textContent = `\u201c${t.name}\u201d`;
+    gone.hidden = false;
+    get("token-gone-cancel", HTMLButtonElement).focus();
   });
-  li.append(about, b);
-  return li;
+  return made;
 }
+
+gone.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  gone.hidden = true;
+  if (!going) return;
+  const r = await call("DELETE", `/api/tokens/${going.id}`, {});
+  await showTokens(!get("agents-switch", HTMLElement).hidden);
+  if (!r.ok) wrong.textContent = told(r);
+});
 
 /** @param {boolean} decides whether this user may let programs in */
 export async function showTokens(decides) {
@@ -69,7 +92,12 @@ export async function showTokens(decides) {
   get("agents-off", HTMLElement).hidden = !on;
   get("agents-state", HTMLElement).textContent = on ? "Programs with a token can use this device."
     : "This is off, so no program can use this device.";
-  get("token-part", HTMLElement).hidden = !on;
+  get("token-part", HTMLElement).hidden = !on && !tokens.length;
+  get("token-new", HTMLElement).hidden = !on;
+  if (!on) openForm(false);
+  gone.hidden = true;
+  get("tokens-none", HTMLElement).hidden = tokens.length > 0;
+  list.hidden = !tokens.length;
   list.replaceChildren(...tokens.map((t) => row(t, time)));
 }
 
@@ -93,10 +121,13 @@ export async function addToken(decides) {
   secret.textContent = r.data.token;
   command.textContent = `claude mcp add --transport http gluur ${location.origin}/mcp --header "Authorization: Bearer ${r.data.token}"`;
   fresh.hidden = false;
-  get("token-part", HTMLDetailsElement).open = false;
+  openForm(false);
   await showTokens(decides);
   fresh.scrollIntoView({ block: "nearest" });
   return "";
 }
 
 get("token-done", HTMLButtonElement).addEventListener("click", closeToken);
+get("token-new", HTMLButtonElement).addEventListener("click", () => openForm(form.hidden));
+get("token-cancel", HTMLButtonElement).addEventListener("click", () => openForm(false));
+get("token-gone-cancel", HTMLButtonElement).addEventListener("click", () => { gone.hidden = true; });

@@ -225,48 +225,66 @@
     </details>
   </section>
   <section>
-    <h3>Passkeys</h3>
+    <div class="heading">
+      <h3>Passkeys</h3>
+      <button id="passkey-new" class="main" type="button" aria-expanded="false" aria-controls="passkey">New passkey</button>
+    </div>
     <p>Log in with your fingerprint, face or PIN. The password keeps working.</p>
-    <ul id="passkeys" class="sessions"></ul>
-    <p id="passkeys-problem" class="problem" role="alert"></p>
     <p id="passkeys-obstacle" class="hint" hidden></p>
-    <details id="passkey-part">
-    <summary>Add a passkey</summary>
-    <form id="passkey">
+    <form id="passkey" class="box" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
-      <label for="passkey-name">Name for the new passkey</label>
+      <label for="passkey-name">Title</label>
       <input id="passkey-name" autocomplete="off" maxlength="60" placeholder="My phone" required>
-      <label for="passkey-password">Password</label>
+      <label for="passkey-password">Your Gluur password</label>
       <input id="passkey-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Add a passkey</button>
+      <div class="buttons">
+        <button class="main">Add passkey</button>
+        <button id="passkey-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
+    <p id="passkeys-none" class="box" hidden>You have no passkeys on this device.</p>
+    <ul id="passkeys" class="box rows" hidden></ul>
+    <form id="passkey-gone" class="trial" hidden>
+      <p>Delete the passkey <bdi id="passkey-gone-name"></bdi>? You can no longer log in with it, and logins that were made with it end. It may stay in the list of your phone or computer until you delete it there too.</p>
+      <div class="buttons">
+        <button class="danger">Delete this passkey</button>
+        <button id="passkey-gone-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+    <p id="passkeys-problem" class="problem" role="alert"></p>
+    <template id="passkey-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4"/><circle cx="18" cy="13" r="3"/><path d="M18 16v6m0-2.5h2"/></svg><span>Passkey</span></div>
+        <div class="about"><bdi></bdi><small></small></div>
+        <button class="danger" type="button">Delete</button>
+      </li>
+    </template>
   </section>
   <section id="codes">
-    <h3>Codes from an app</h3>
-    <p id="codes-state" role="status"></p>
+    <div class="heading">
+      <h3>Two-factor authentication</h3>
+      <button id="codes-open" class="main" type="button" aria-expanded="false" aria-controls="codes-new" hidden>Turn on</button>
+    </div>
+    <p>When this is on, a login with your password also needs a code from an authenticator app on your phone. A login with a passkey needs no code.</p>
     <p id="codes-clock" class="hint" hidden></p>
     <div id="codes-fresh" class="trial" hidden>
       <p>These are your recovery codes. Print them or write them down, and keep them away from this computer. Each one works once, when you do not have your phone. <strong>You cannot see them again.</strong></p>
       <ul id="codes-recovery" class="recovery"></ul>
       <button id="codes-done" type="button" class="main">I have saved them</button>
     </div>
-    <div id="codes-off" hidden>
-    <details>
-    <summary>Ask for a code when I log in</summary>
-    <form id="codes-new">
+    <form id="codes-new" class="box" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
-      <p>You need an authenticator app on your phone. A login with a passkey needs no code.</p>
-      <label for="codes-new-password">Password</label>
+      <p>Have your phone with the app at hand. First your password, then you scan a picture with the app.</p>
+      <label for="codes-new-password">Your Gluur password</label>
       <input id="codes-new-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Continue</button>
+      <div class="buttons">
+        <button class="main">Continue</button>
+        <button class="codes-close" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    </div>
-    <div id="codes-step" hidden>
-    <form id="codes-check">
+    <form id="codes-check" class="box" hidden>
       <p>Scan this picture with the app, or <a id="codes-link">open the app on this phone</a>.</p>
       <div id="codes-picture" class="qr"></div>
       <p class="hint">Or type this key into the app: <code id="codes-key"></code></p>
@@ -274,33 +292,46 @@
       <input id="codes-code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" required>
       <p class="hint">This logs you out everywhere else.</p>
       <p class="problem" role="alert"></p>
-      <button class="main">Turn on</button>
-      <button id="codes-cancel" type="button">Cancel</button>
+      <div class="buttons">
+        <button class="main">Turn on</button>
+        <button id="codes-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </div>
-    <div id="codes-on" hidden>
-    <details>
-    <summary>Make new recovery codes</summary>
-    <form id="codes-renew">
+    <p id="codes-state" class="box" role="status"></p>
+    <ul id="codes-on" class="box rows" hidden>
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span>App</span></div>
+        <div class="about"><div><bdi>Authenticator app</bdi> <span class="mark">On</span></div><small>You need a code from it after your password.</small></div>
+        <button class="danger" type="button" aria-expanded="false" aria-controls="codes-end" aria-label="Turn two-factor authentication off">Turn off</button>
+      </li>
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h5"/></svg><span>Codes</span></div>
+        <div class="about"><bdi>Recovery codes</bdi><small id="codes-left"></small></div>
+        <button type="button" aria-expanded="false" aria-controls="codes-renew">Make new ones</button>
+      </li>
+    </ul>
+    <form id="codes-renew" class="trial" hidden>
+      <p>Make new recovery codes? The old ones no longer work then.</p>
       <input type="text" name="username" autocomplete="username" hidden>
-      <p>The old ones no longer work then.</p>
-      <label for="codes-renew-password">Password</label>
+      <label for="codes-renew-password">Your Gluur password</label>
       <input id="codes-renew-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Make new ones</button>
+      <div class="buttons">
+        <button class="main">Make new ones</button>
+        <button class="codes-close" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    <details>
-    <summary>Log in without codes</summary>
-    <form id="codes-end">
+    <form id="codes-end" class="trial" hidden>
+      <p>Turn two-factor authentication off? Then your password alone is enough to log in. The recovery codes no longer work, and you can delete the entry in the app.</p>
       <input type="text" name="username" autocomplete="username" hidden>
-      <label for="codes-end-password">Password</label>
+      <label for="codes-end-password">Your Gluur password</label>
       <input id="codes-end-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Turn codes off</button>
+      <div class="buttons">
+        <button class="danger">Turn off</button>
+        <button class="codes-close" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    </div>
   </section>
   <section>
     <h3>Your logins</h3>
@@ -312,11 +343,12 @@
 
   <div id="page-users" class="page" hidden>
   <section id="users" data-needs="users">
-    <h2 tabindex="-1">Users</h2>
-    <ul id="users-list" class="sessions"></ul>
-    <p id="users-problem" class="problem" role="alert"></p>
-    <button id="user-add" type="button">Add a user</button>
-    <div id="user-part" hidden>
+    <div class="heading">
+      <h2 tabindex="-1">Users</h2>
+      <button id="user-add" class="main" type="button" aria-expanded="false" aria-controls="user-part">New user</button>
+    </div>
+    <p>The people who use this device, and what each of them may do.</p>
+    <div id="user-part" class="box" hidden>
     <h3 id="user-title"></h3>
     <form id="user" aria-labelledby="user-title">
       <label for="user-name">Name</label>
@@ -331,19 +363,30 @@
       <fieldset id="user-custom" class="choice inner" aria-label="Permissions" hidden></fieldset>
       <div id="user-enabled-part" class="choice" hidden>
         <label><input type="checkbox" id="user-enabled"><span>May log in</span></label>
-        <label id="user-codes-part"><input type="checkbox" id="user-codes"><span>Needs a code from an app<small>Turn it off when this user lost the phone</small></span></label>
+        <label id="user-codes-part"><input type="checkbox" id="user-codes"><span>Two-factor authentication<small>Turn it off when this user lost the phone</small></span></label>
       </div>
       <label id="user-secret-label" for="user-secret"></label>
       <input id="user-secret" type="password" autocomplete="new-password" minlength="10" maxlength="200" aria-describedby="user-secret-hint">
       <p id="user-secret-hint" class="hint"></p>
-      <label for="user-password">Your own password</label>
+      <label for="user-password">Your Gluur password</label>
       <input id="user-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Save</button>
-      <button id="user-cancel" type="button">Cancel</button>
-      <button id="user-delete" type="button" hidden></button>
+      <div class="buttons">
+        <button class="main">Save</button>
+        <button id="user-cancel" type="button">Cancel</button>
+        <button id="user-delete" class="danger" type="button" hidden></button>
+      </div>
     </form>
     </div>
+    <ul id="users-list" class="box rows"></ul>
+    <p id="users-problem" class="problem" role="alert"></p>
+    <template id="user-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg><span>User</span></div>
+        <div class="about"><div><bdi></bdi> <span class="mark you" hidden>You</span> <span class="mark off" hidden>Disabled</span></div><small></small></div>
+        <button type="button" hidden>Change</button>
+      </li>
+    </template>
   </section>
   </div>
 
@@ -358,7 +401,7 @@
     <form id="agents-allow">
       <input type="text" name="username" autocomplete="username" hidden>
       <p>This counts for all users. Each user makes tokens for the own programs.</p>
-      <label for="agents-password">Password</label>
+      <label for="agents-password">Your Gluur password</label>
       <input id="agents-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
       <button class="main">Turn on</button>
@@ -369,21 +412,15 @@
       <button>Let no programs in</button>
     </form>
     </div>
-    <div id="token-fresh" class="trial" hidden>
-      <p>This is the new token. Whoever has it can use the computer, so keep it secret. <strong>You cannot see it again.</strong></p>
-      <p><code id="token-secret" class="print"></code></p>
-      <p>With Claude Code, use this command:</p>
-      <p><code id="token-command" class="print"></code></p>
-      <button id="token-done" type="button" class="main">I have saved it</button>
+    <div id="token-part" hidden>
+    <div class="heading">
+      <h3>Tokens</h3>
+      <button id="token-new" class="main" type="button" aria-expanded="false" aria-controls="token">New token</button>
     </div>
-    <ul id="tokens" class="sessions"></ul>
-    <p id="tokens-problem" class="problem" role="alert"></p>
-    <details id="token-part">
-    <summary>Make a token</summary>
-    <form id="token">
+    <form id="token" class="box" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
       <p>The program may do what you may do, but it cannot manage users. To allow it less, make a user for it and log in as that user.</p>
-      <label for="token-name">Name for the token</label>
+      <label for="token-name">Title</label>
       <input id="token-name" autocomplete="off" maxlength="32" placeholder="Claude on my laptop" required>
       <label for="token-days">It ends after</label>
       <select id="token-days">
@@ -394,19 +431,46 @@
         <option value="365">1 year</option>
         <option value="">Never</option>
       </select>
-      <label for="token-password">Password</label>
+      <label for="token-password">Your Gluur password</label>
       <input id="token-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Make the token</button>
+      <div class="buttons">
+        <button class="main">Make token</button>
+        <button id="token-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
+    <div id="token-fresh" class="trial" hidden>
+      <p>This is the new token. Whoever has it can use the computer, so keep it secret. <strong>You cannot see it again.</strong></p>
+      <p><code id="token-secret" class="print"></code></p>
+      <p>With Claude Code, use this command:</p>
+      <p><code id="token-command" class="print"></code></p>
+      <button id="token-done" type="button" class="main">I have saved it</button>
+    </div>
+    <p id="tokens-none" class="box">You have no tokens.</p>
+    <ul id="tokens" class="box rows" hidden></ul>
+    <template id="token-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M2 13v3m20-3v3M9 13v2m6-2v2"/></svg><span>MCP</span></div>
+        <div class="about"><div><bdi></bdi> <span class="mark" hidden></span></div><small></small></div>
+        <button class="danger" type="button">Delete</button>
+      </li>
+    </template>
+    <form id="token-gone" class="trial" hidden>
+      <p>Delete the token <bdi id="token-gone-name"></bdi>? The program that has it can no longer use this device, from now on.</p>
+      <div class="buttons">
+        <button class="danger">Delete this token</button>
+        <button id="token-gone-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+    <p id="tokens-problem" class="problem" role="alert"></p>
+    </div>
   </section>
   </div>
 
   <div id="page-network" class="page" hidden>
   <section id="network" data-needs="settings" hidden>
     <h2 tabindex="-1">Network</h2>
-    <ul id="network-links" class="sessions"></ul>
+    <ul id="network-links" class="box rows"></ul>
     <p id="network-back" hidden>The last new settings were not confirmed in time or did not work, so the ones before are back.</p>
     <div id="network-trial" class="trial" hidden>
       <p id="network-trial-text" role="status"></p>
@@ -414,9 +478,35 @@
       <button id="network-keep" type="button" class="main" hidden>Keep these settings</button>
     </div>
     <p id="network-problem" class="problem" role="alert"></p>
-    <details id="wifi-part" hidden>
-    <summary>Connect to a wireless network</summary>
-    <form id="wifi">
+    <template id="wired-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16v-6h3V7h4v3h3v6z"/></svg><span>Cable</span></div>
+        <div class="about">
+          <div><bdi>Cable connection</bdi> <span class="mark"></span></div>
+          <dl>
+            <dt>Address</dt><dd class="link-address"></dd>
+            <dt>Hardware address</dt><dd class="link-hardware"></dd>
+          </dl>
+        </div>
+        <div class="buttons"><button type="button" aria-expanded="false" aria-controls="wired" aria-label="Change the cable connection">Change</button></div>
+      </li>
+    </template>
+    <template id="wifi-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 20h.01"/></svg><span>Wi-Fi</span></div>
+        <div class="about">
+          <div><bdi>Wireless connection</bdi> <span class="mark"></span></div>
+          <dl>
+            <dt>Address</dt><dd class="link-address"></dd>
+            <dt class="link-signal">Signal</dt><dd class="link-signal"></dd>
+            <dt>Hardware address</dt><dd class="link-hardware"></dd>
+          </dl>
+        </div>
+        <div class="buttons"><button type="button" aria-expanded="false" aria-controls="wifi">Change</button><button class="danger" type="button" aria-expanded="false" aria-controls="wifi-off" aria-label="Turn Wi-Fi off">Turn off</button></div>
+      </li>
+    </template>
+    <form id="wifi" class="box" hidden>
+      <h3>Connect to a wireless network</h3>
       <input type="text" name="username" autocomplete="username" hidden>
       <label for="wifi-found">Network</label>
       <select id="wifi-found"></select>
@@ -446,25 +536,29 @@
         <label for="wifi-dns">DNS servers (optional)</label>
         <input id="wifi-dns" autocomplete="off" maxlength="50">
       </fieldset>
-      <label for="wifi-password">Password of this device</label>
-      <input id="wifi-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <label for="wifi-password">Your Gluur password</label>
+      <input id="wifi-password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="wifi-password-hint">
+      <p id="wifi-password-hint" class="hint">You log in to this page with it. We ask again to be sure that it is you.</p>
       <p class="problem" role="alert"></p>
-      <button class="main">Try these settings</button>
+      <div class="buttons">
+        <button class="main">Try these settings</button>
+        <button class="network-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    <details id="wifi-off-part" hidden>
-    <summary>Turn Wi-Fi off</summary>
-    <form id="wifi-off">
+    <form id="wifi-off" class="trial" hidden>
+      <p>Turn Wi-Fi off? The device then has only the cable connection. Once you keep that, it also forgets the wireless network and its password.</p>
       <input type="text" name="username" autocomplete="username" hidden>
-      <label for="wifi-off-password">Password of this device</label>
-      <input id="wifi-off-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <label for="wifi-off-password">Your Gluur password</label>
+      <input id="wifi-off-password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="wifi-off-password-hint">
+      <p id="wifi-off-password-hint" class="hint">You log in to this page with it. We ask again to be sure that it is you.</p>
       <p class="problem" role="alert"></p>
-      <button class="main">Turn off</button>
+      <div class="buttons">
+        <button class="danger">Turn Wi-Fi off</button>
+        <button class="network-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    <details id="wired-part">
-    <summary>Change the address of the cable connection</summary>
-    <form id="wired">
+    <form id="wired" class="box" hidden>
+      <h3>Change the cable connection</h3>
       <input type="text" name="username" autocomplete="username" hidden>
       <fieldset class="choice">
         <legend>Address</legend>
@@ -481,12 +575,15 @@
         <label for="wired-dns">DNS servers (optional)</label>
         <input id="wired-dns" autocomplete="off" maxlength="50">
       </fieldset>
-      <label for="wired-password">Password of this device</label>
-      <input id="wired-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <label for="wired-password">Your Gluur password</label>
+      <input id="wired-password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="wired-password-hint">
+      <p id="wired-password-hint" class="hint">You log in to this page with it. We ask again to be sure that it is you.</p>
       <p class="problem" role="alert"></p>
-      <button class="main">Try these settings</button>
+      <div class="buttons">
+        <button class="main">Try these settings</button>
+        <button class="network-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
   </section>
   </div>
 
@@ -520,7 +617,7 @@
       <form id="ssh-take">
         <input type="text" name="username" autocomplete="username" hidden>
         <p class="hint">You become the first administrator. When you change your password, root has the new one too.</p>
-        <label for="ssh-take-password">Password</label>
+        <label for="ssh-take-password">Your Gluur password</label>
         <input id="ssh-take-password" type="password" autocomplete="current-password" maxlength="200" required>
         <p class="problem" role="alert"></p>
         <button class="main">Use my password</button>
@@ -534,7 +631,7 @@
     <summary>Turn SSH on</summary>
     <form id="ssh-on">
       <input type="text" name="username" autocomplete="username" hidden>
-      <label for="ssh-password">Password</label>
+      <label for="ssh-password">Your Gluur password</label>
       <input id="ssh-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
       <button class="main">Turn on</button>
@@ -547,76 +644,109 @@
       <button>Turn SSH off</button>
     </form>
     <div id="ssh-keys">
-      <h4>Keys</h4>
-      <p>With a key you log in without a password. Only the public half is here. <span id="ssh-built-in">The system of this device has a key of its own too, which cannot be removed here.</span></p>
+      <div class="heading">
+        <h4>SSH keys</h4>
+        <button id="ssh-key-new" class="main" type="button" aria-expanded="false" aria-controls="ssh-key">New SSH key</button>
+      </div>
+      <p>With one of these keys you log in without a password. Delete every key that you do not know. <span id="ssh-built-in">The system of this device has a key of its own too, which cannot be removed here.</span></p>
       <p id="ssh-damaged" class="problem">The file with the keys is damaged, so none of them counts. When you add a key, a new file replaces it.</p>
       <p id="ssh-key-said" role="status"></p>
-      <ul id="ssh-list" class="sessions"></ul>
-      <form id="ssh-key-gone" class="trial" hidden>
+      <form id="ssh-key" class="box" hidden>
         <input type="text" name="username" autocomplete="username" hidden>
-        <p>Remove the key <bdi id="ssh-gone-name"></bdi>? Nobody can log in with it any more. A connection that is open now stays until it ends.</p>
-        <p id="ssh-last"><strong>This is the last key, and root has no password. So nobody could log in, and SSH goes off.</strong></p>
-        <label for="ssh-gone-password">Password</label>
-        <input id="ssh-gone-password" type="password" autocomplete="current-password" maxlength="200" required>
-        <p class="problem" role="alert"></p>
-        <div class="buttons">
-          <button class="main">Remove this key</button>
-          <button class="by-passkey" type="button">Use a passkey instead</button>
-          <button id="ssh-gone-cancel" type="button">Cancel</button>
-        </div>
-      </form>
-      <details id="ssh-key-part">
-      <summary>Add a key</summary>
-      <form id="ssh-key">
-        <input type="text" name="username" autocomplete="username" hidden>
-        <label for="ssh-key-text">Public key</label>
-        <textarea id="ssh-key-text" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ssh-ed25519 AAAA… me@laptop" aria-describedby="ssh-key-hint"></textarea>
+        <label for="ssh-key-name">Title</label>
+        <input id="ssh-key-name" type="text" maxlength="100" autocomplete="off" aria-describedby="ssh-name-hint">
+        <p id="ssh-name-hint" class="hint">Such as “Work laptop”. Without one, the key keeps the name that is in it.</p>
+        <label for="ssh-key-text">Key</label>
+        <textarea id="ssh-key-text" rows="5" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Begins with ssh-ed25519, ecdsa-sha2-nistp256, ssh-rsa, or sk-…" aria-describedby="ssh-key-hint"></textarea>
         <p id="ssh-key-hint" class="hint">One key in each line. This does not turn SSH on.</p>
         <label for="ssh-key-file">Or choose a file</label>
         <input id="ssh-key-file" type="file" aria-describedby="ssh-file-hint">
         <p id="ssh-file-hint" class="hint">It ends in .pub, or is called authorized_keys.</p>
-        <label for="ssh-key-password">Password</label>
+        <label for="ssh-key-password">Your Gluur password</label>
         <input id="ssh-key-password" type="password" autocomplete="current-password" maxlength="200" required>
         <p class="problem" role="alert"></p>
-        <button class="main">Add</button>
-        <button class="by-passkey" type="button">Use a passkey instead</button>
+        <div class="buttons">
+          <button class="main">Add SSH key</button>
+          <button class="by-passkey" type="button">Use a passkey instead</button>
+          <button id="ssh-key-cancel" type="button">Cancel</button>
+        </div>
       </form>
-      </details>
+      <p id="ssh-none" class="box">There are no SSH keys on this device.</p>
+      <ul id="ssh-list" class="box rows"></ul>
+      <template id="ssh-key-row">
+        <li>
+          <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="16.5" r="4.5"/><path d="M10.7 13.3 20 4m-3 3 3 3m-6 0 2 2"/></svg><span>SSH</span></div>
+          <div class="about"><bdi></bdi><pre class="fingerprint"></pre><small></small></div>
+          <button class="danger" type="button">Delete</button>
+        </li>
+      </template>
+      <form id="ssh-key-gone" class="trial" hidden>
+        <input type="text" name="username" autocomplete="username" hidden>
+        <p>Delete the key <bdi id="ssh-gone-name"></bdi>? Nobody can log in with it any more. A connection that is open now stays until it ends.</p>
+        <p id="ssh-last"><strong>This is the last key, and root has no password. So nobody could log in, and SSH goes off.</strong></p>
+        <label for="ssh-gone-password">Your Gluur password</label>
+        <input id="ssh-gone-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <div class="buttons">
+          <button class="danger">Delete this key</button>
+          <button class="by-passkey" type="button">Use a passkey instead</button>
+          <button id="ssh-gone-cancel" type="button">Cancel</button>
+        </div>
+      </form>
     </div>
   </section>
   <section data-needs="settings">
-    <h3>Certificate</h3>
+    <div class="heading">
+      <h3>Certificate</h3>
+      <button id="certificate-new" class="main" type="button" aria-expanded="false" aria-controls="certificate">New certificate</button>
+    </div>
     <p id="certificate-state"></p>
-    <p class="hint">SHA-256 <span id="certificate-print" class="print"></span></p>
-    <details>
-    <summary>Use your own certificate</summary>
-    <form id="certificate">
+    <form id="certificate" class="box" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
       <label for="certificate-files">Certificate and key</label>
       <input id="certificate-files" type="file" accept=".pem,.crt,.cer,.key" multiple aria-describedby="certificate-hint" required>
       <p id="certificate-hint" class="hint">PEM files, for example fullchain.pem and privkey.pem. Choose them together.</p>
-      <label for="certificate-password">Password</label>
+      <label for="certificate-password">Your Gluur password</label>
       <input id="certificate-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Use this certificate</button>
+      <div class="buttons">
+        <button class="main">Use this certificate</button>
+        <button id="certificate-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
-    <details id="certificate-reset-part" hidden>
-    <summary>Go back to the certificate of this device</summary>
-    <form id="certificate-reset">
+    <ul class="box rows">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 2.8 8 7 10 4.2-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg><span>TLS</span></div>
+        <div class="about"><strong id="certificate-title"></strong>
+          <dl id="certificate-about">
+            <dt>Common name</dt><dd><bdi id="certificate-name"></bdi></dd>
+            <dt>Names</dt><dd id="certificate-names"></dd>
+            <dt>Valid</dt><dd><span id="certificate-dates"></span> <strong id="certificate-late" class="problem"></strong></dd>
+          </dl>
+          <small>SHA-256 fingerprint</small><pre id="certificate-print" class="fingerprint"></pre></div>
+        <button id="certificate-remove" class="danger" type="button" hidden>Delete</button>
+      </li>
+    </ul>
+    <form id="certificate-reset" class="trial" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
-      <label for="certificate-reset-password">Password</label>
+      <p>Delete your certificate and its key from this device? It then uses the one that it made itself, and browsers show a warning again.</p>
+      <label for="certificate-reset-password">Your Gluur password</label>
       <input id="certificate-reset-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
-      <button class="main">Go back</button>
+      <div class="buttons">
+        <button class="danger">Delete this certificate</button>
+        <button id="certificate-reset-cancel" type="button">Cancel</button>
+      </div>
     </form>
-    </details>
   </section>
   </div>
 
   <div id="page-updates" class="page" hidden>
   <section id="version" data-needs="updates">
-    <h2 tabindex="-1">Updates</h2>
+    <div class="heading">
+      <h2 tabindex="-1">Updates</h2>
+      <button id="update-new" class="main" type="button" aria-expanded="false" aria-controls="update" hidden>Install from a file</button>
+    </div>
     <div id="update-news" class="trial" hidden>
       <p><strong id="news-title"></strong></p>
       <p id="news-about"></p>
@@ -626,26 +756,60 @@
       </div>
       <p id="news-more" hidden>Or take only <a id="news-server" target="_blank" rel="noopener noreferrer"></a>.</p>
     </div>
-    <p id="update-version"></p>
     <p id="update-test-keys" class="problem" hidden>This is a build for tests. It accepts updates that are signed with test keys, and none of a release. Do not use it for real work.</p>
     <p id="update-failed" hidden></p>
     <p id="update-trial" hidden>This is still a trial. It stays as soon as the page has a connection to the picture and the keyboard.</p>
     <p id="update-never" class="hint" hidden>Updates are not set up on this device.</p>
-    <details id="update-part" hidden>
-      <summary>Install an update from a file</summary>
-      <form id="update">
-        <input type="text" name="username" autocomplete="username" hidden>
-        <label for="update-file">Update file</label>
-        <input id="update-file" type="file" accept=".update" required aria-describedby="update-about">
-        <p id="update-about" class="hint" role="status" hidden></p>
-        <label for="update-password">Password</label>
-        <input id="update-password" type="password" autocomplete="current-password" maxlength="200" required>
-        <p class="problem" role="alert"></p>
-        <p id="update-step" class="hint" role="status"></p>
-        <progress id="update-bar" aria-labelledby="update-step" hidden></progress>
+    <form id="update" class="box" hidden>
+      <h3>Install an update from a file</h3>
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="update-file">Update file</label>
+      <input id="update-file" type="file" accept=".update" required aria-describedby="update-about">
+      <p id="update-about" class="hint" role="status" hidden></p>
+      <label for="update-password">Your Gluur password</label>
+      <input id="update-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <p id="update-step" class="hint" role="status"></p>
+      <progress id="update-bar" aria-labelledby="update-step" hidden></progress>
+      <div class="buttons">
         <button class="main">Install</button>
-      </form>
-    </details>
+        <button class="update-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+    <ul id="versions" class="box rows">
+      <li id="system-row" hidden>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4"/></svg><span>System</span></div>
+        <div class="about"><bdi id="system-title"></bdi><small>Everything on the device. Changing it restarts the device.</small></div>
+        <button id="system-back-open" type="button" aria-expanded="false" aria-controls="system-back" hidden></button>
+      </li>
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 6.5h.01M9 6.5h.01"/></svg><span>Server</span></div>
+        <div class="about"><bdi id="server-title"></bdi><small>The program behind this page. Changing it takes a few seconds.</small></div>
+        <button id="back-open" type="button" aria-expanded="false" aria-controls="back" hidden></button>
+      </li>
+    </ul>
+    <form id="system-back" class="trial" hidden>
+      <p>Go back to system <bdi id="system-back-version"></bdi>? The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. Log in within 10 minutes afterwards, or the system that runs now comes back.</p>
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="system-back-password">Your Gluur password</label>
+      <input id="system-back-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <div class="buttons">
+        <button id="system-back-button" class="main"></button>
+        <button class="update-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+    <form id="back" class="trial" hidden>
+      <p>Go back to version <bdi id="back-version"></bdi> of the Gluur server? The device does not restart, only the server does: picture, keyboard and mouse are gone for some seconds. The computer keeps running.</p>
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="back-password">Your Gluur password</label>
+      <input id="back-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <div class="buttons">
+        <button id="back-button" class="main"></button>
+        <button class="update-cancel" type="button">Cancel</button>
+      </div>
+    </form>
     <div id="look-part" hidden>
       <h3>Look for updates</h3>
       <div class="choice">
@@ -657,27 +821,6 @@
       <p id="look-text" role="status"></p>
       <p class="hint" id="look-hint">Your browser then asks gluur.github.io for the list of updates, and GitHub, which runs that site, sees the address of your browser. Nothing is installed by this.</p>
     </div>
-    <details id="back-part" hidden>
-      <summary>Go back to the version before<span id="back-version"></span></summary>
-      <form id="back">
-        <input type="text" name="username" autocomplete="username" hidden>
-        <label for="back-password">Password</label>
-        <input id="back-password" type="password" autocomplete="current-password" maxlength="200" required>
-        <p class="problem" role="alert"></p>
-        <button id="back-button" class="main"></button>
-      </form>
-    </details>
-    <details id="system-back-part" hidden>
-      <summary>Go back to the system before<span id="system-back-version"></span></summary>
-      <form id="system-back">
-        <input type="text" name="username" autocomplete="username" hidden>
-        <p class="hint">The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. Log in within 10 minutes afterwards.</p>
-        <label for="system-back-password">Password</label>
-        <input id="system-back-password" type="password" autocomplete="current-password" maxlength="200" required>
-        <p class="problem" role="alert"></p>
-        <button id="system-back-button" class="main"></button>
-      </form>
-    </details>
   </section>
   </div>
     </div>

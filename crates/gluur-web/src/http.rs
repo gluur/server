@@ -854,7 +854,10 @@ async fn passkey_login(
 
 async fn certificate(State(app): State<Arc<App>>, _: SignedIn) -> Response {
     let (fingerprint, from_owner) = app.certificate.info();
-    Json(json!({ "fingerprint": fingerprint, "own": from_owner })).into_response()
+    let about = app.certificate.about().map(|a| {
+        json!({ "name": a.name, "names": a.names, "more": a.more, "from": a.from, "until": a.until })
+    });
+    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "about": about })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1142,6 +1145,9 @@ async fn confirm(
 struct NewKeys {
     /// Lines as in `authorized_keys`.
     text: String,
+    /// For one key alone, in place of the comment in it.
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     password: Option<String>,
     #[serde(default)]
@@ -1172,6 +1178,11 @@ async fn add_keys(
     if keys.is_empty() {
         return Ok(bad_key(0, "none"));
     }
+    let name = b.name.unwrap_or_default();
+    if keys.len() > 1 && !name.trim().is_empty() {
+        return Ok(bad_key(0, "title"));
+    }
+    let keys: Vec<Key> = keys.into_iter().map(|k| k.named(&name)).collect();
     let site = site(&headers);
     let how = (b.password, b.passkey);
     confirm(&app, ends.remote.ip(), &who, site.as_ref(), how).await?;

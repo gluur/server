@@ -197,12 +197,13 @@ dialog header h1 { flex: 1; }
 /* For screen readers. */
 .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .buttons { display: flex; flex-wrap: wrap; gap: .625rem; margin-top: .75rem; }
-.trial .buttons button { margin: 0; }
+.trial .buttons button, form.box .buttons button { margin: 0; }
+#update-news { margin-bottom: .875rem; }
 .button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; border: 1px solid var(--yellow); border-radius: 6px; background: var(--yellow); color: var(--ink); font-weight: 600; text-decoration: none; }
 .button:hover { border-color: var(--ink); }
 .trial a:not(.button) { color: inherit; }
 #look-part { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--soft); }
-#look-part > * + *, #update-version { margin-top: .75rem; }
+#look-part > * + * { margin-top: .75rem; }
 #look-part [role]:empty { display: none; }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 legend { font-weight: 600; margin-top: 1rem; padding: 0; }
@@ -213,9 +214,6 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 .choice label:has(small) input { margin-top: .25rem; }
 .choice label:has(:disabled:not(:checked)) { opacity: .6; }
 .choice.inner { margin-left: 1.75rem; }
-#user-add, #user-part { margin-top: .75rem; }
-#user-part .main { margin-top: .25rem; }
-#user-cancel, #user-delete { margin-top: .625rem; }
 .choice:disabled label:not(:has(:checked)) { opacity: .6; }
 #quality-choice { margin-top: .5rem; }
 #quality-choice label { padding: .25rem 0; }
@@ -228,10 +226,46 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 #ssh-off button { margin-top: .75rem; }
 #ssh .main + .by-passkey { margin-top: .625rem; }
 .buttons .by-passkey { margin: 0 !important; }
-#ssh-keys { margin-top: 1.25rem; }
-#ssh-keys h4 { font-size: 1rem; }
+#ssh-keys { margin-top: 1.5rem; }
+.heading h3, .heading h4 { font-size: 1.125rem; }
+.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding-bottom: .625rem; margin-bottom: .625rem; border-bottom: 1px solid var(--soft); }
+.heading button { margin: 0 !important; }
+.box { margin-top: .875rem; border: 1px solid var(--soft); border-radius: 6px; }
+p.box, form.box, div.box { padding: 1rem; }
+p.box { max-width: none; }
+form.box input[hidden] + label { margin-top: 0; }
+ul.box { list-style: none; padding: 0; }
+.rows li { display: flex; align-items: center; gap: 1rem; padding: 1rem; }
+.rows li + li { border-top: 1px solid var(--soft); }
+.rows .kind { flex: none; min-width: 2.75rem; display: grid; justify-items: center; gap: .25rem; color: var(--quiet); }
+.rows .kind span { padding: 0 .375rem; border: 1px solid var(--soft); border-radius: 1rem; font-size: .75rem; }
+.rows .about { flex: 1; min-width: 0; display: grid; gap: .125rem; overflow-wrap: anywhere; }
+.about dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .125rem .75rem; margin: .25rem 0 .5rem; font-size: .875rem; }
+.about dt { color: var(--quiet); }
+.about dd { margin: 0; }
+.about .problem { min-height: 0; }
+.mark { display: inline-block; white-space: nowrap; margin-left: .25rem; padding: 0 .5rem; border-radius: 1rem; background: var(--raised); color: var(--quiet); font-size: .75rem; }
+.rows .about bdi, .rows strong { font-weight: 600; }
+.rows .buttons { flex: none; margin: 0; }
+.rows .buttons button { margin: 0; }
+#wifi-search-problem:empty, #network-problem:empty { display: none; }
+#network form h3, #update h3 { font-size: 1.125rem; margin-bottom: .75rem; }
+#wifi > .choice { margin-top: 1rem; }
+#network-links .kind { min-width: 3.5rem; }
+#codes-on .kind, #versions .kind { min-width: 4rem; }
+.rows small { color: var(--quiet); font-size: .8125rem; }
+.danger { color: var(--problem); }
+.danger:hover { border-color: var(--problem); }
 #ssh-key-said:empty { display: none; }
-#ssh-list .print { font-size: .8125rem; }
+@media (max-width: 44rem) {
+  .rows li { flex-wrap: wrap; }
+  .rows .about { flex-basis: 60%; }
+  .rows li > button, .rows .buttons { margin-left: auto; }
+  .about dl { display: block; }
+  .about dt ~ dt { margin-top: .25rem; }
+}
+/* Long, and people compare it sign by sign. */
+.fingerprint { justify-self: start; width: fit-content; max-width: 100%; margin: .25rem 0; padding: .25rem .5rem; border-radius: 6px; background: var(--raised); font: .8125rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #ssh > p + p:not(.problem), #ssh > div + p { margin-top: .75rem; }
 .command { padding: .625rem .75rem; border: 1px solid var(--line); border-radius: .375rem; color: var(--text); }
 #agents-off button { margin: .75rem 0; }
@@ -258,8 +292,10 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 #user fieldset, #setup-look { margin-top: 1rem; }
 #news-more, .page h3 + form, .page h3 + label { margin-top: .75rem; }
 #user .inner { margin-top: 0; }
+.qr { margin: .75rem 0; }
 .qr svg { display: block; width: 13rem; max-width: 100%; }
-.recovery { columns: 2; list-style: none; padding: 0; font: 1rem/1.8 ui-monospace, monospace; }
+.recovery { columns: 12rem 2; margin-top: .75rem; white-space: nowrap; list-style: none; padding: 0; font: 1rem/1.8 ui-monospace, monospace; }
 #login-code-part { margin-top: 1rem; }
 #codes-key { overflow-wrap: anywhere; }
-@media (max-width: 24rem) { .recovery { columns: 1; } }
+#token-part { margin-top: 1.5rem; }
+#passkeys-problem:empty, #users-problem:empty, #tokens-problem:empty { display: none; }

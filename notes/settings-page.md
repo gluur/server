@@ -5,7 +5,7 @@ A window over the picture, with a menu on the left and one page for each part:
 | Page | Address | What is in it | Who sees it |
 |---|---|---|---|
 | Video | `#settings/video` | sharp, smooth or slow network | `settings` |
-| Your account | `#settings/account` | password, passkeys, codes from an app, your logins | everybody |
+| Your account | `#settings/account` | password, passkeys, two-factor authentication, your logins | everybody |
 | Users | `#settings/users` | users and their permissions | `users` |
 | AI agents | `#settings/agents` | the switch, tokens for programs | everybody; only `settings` turns it on |
 | Network | `#settings/network` | cable and Wi-Fi | `settings` |
@@ -34,3 +34,11 @@ asked. There the page Updates says that the daily look is off. A program that se
 ## Tests
 
 `crates/gluur/tests/browser.rs`: the menu with mouse, keys and a small screen, the dots and the line, "Later", the question of the setup, and every function in its new place.
+
+## The certificate
+
+The page shows the common name, the names and addresses that browsers compare with the address bar, the days when it is valid, and the SHA-256 fingerprint. The names matter: browsers
+ignore the common name, and many newer certificates have none. The page warns in the last 21 days, and says when a certificate is not valid yet or no longer. For that it uses the clock of
+the browser, because the browser decides.
+
+`x509-cert` reads it, which was in the program already for WebRTC. What it finds is only shown. If it cannot read a certificate that works, the page shows the fingerprint alone.

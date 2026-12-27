@@ -1012,6 +1012,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "x509-cert",
 ]
 
 [[package]]

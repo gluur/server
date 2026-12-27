@@ -1,4 +1,4 @@
-# Login codes from an app
+# Two-factor authentication
 
 Codes from an authenticator app and recovery codes are a second step after the password. Each user turns them on for the own login.
 

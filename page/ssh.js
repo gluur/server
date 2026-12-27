@@ -113,30 +113,47 @@ function showKeys(s) {
   get("ssh-built-in", HTMLElement).hidden = !s.builtIn;
   get("ssh-damaged", HTMLElement).hidden = !s.damaged;
   goneForm.hidden = true;
-  get("ssh-list", HTMLElement).replaceChildren(...s.list.map((key) => {
-    const [item, about, name, kind, print, button] = ["li", "div", "bdi", "span", "span", "button"].map((e) => document.createElement(e));
-    const label = key.name || "without a name";
-    name.textContent = label;
-    kind.textContent = shownKind(key.kind);
-    print.textContent = key.print;
-    print.className = "print";
-    button.textContent = "Remove";
-    button.setAttribute("aria-label", `Remove the key ${label}`);
-    /** @type {HTMLButtonElement} */ (button).type = "button";
-    button.addEventListener("click", () => {
+  get("ssh-none", HTMLElement).hidden = s.list.length > 0;
+  const list = get("ssh-list", HTMLElement);
+  list.hidden = !s.list.length;
+  list.replaceChildren(...s.list.map((key) => {
+    const row = /** @type {DocumentFragment} */ (get("ssh-key-row", HTMLTemplateElement).content.cloneNode(true));
+    /** @param {string} what */
+    const part = (what) => /** @type {HTMLElement} */ (row.querySelector(what));
+    const label = key.name || "Without a title";
+    part("bdi").textContent = label;
+    part("pre").textContent = key.print;
+    part("small").textContent = shownKind(key.kind);
+    part("button").setAttribute("aria-label", `Delete the key ${label}`);
+    part("button").addEventListener("click", () => {
       going = key;
       goneForm.reset();
+      openForm(false);
       /** @type {HTMLElement} */ (goneForm.querySelector(".problem")).textContent = "";
       get("ssh-gone-name", HTMLElement).textContent = `\u201c${label}\u201d`;
       get("ssh-last", HTMLElement).hidden = s.root || s.builtIn || s.list.length > 1 || !s.on;
       goneForm.hidden = false;
       get("ssh-gone-password", HTMLInputElement).focus();
     });
-    about.append(name, kind, print);
-    item.append(about, button);
-    return item;
+    return row;
   }));
 }
+
+/** The form for a new key. @param {boolean} open */
+function openForm(open) {
+  const form = get("ssh-key", HTMLFormElement);
+  form.hidden = !open;
+  get("ssh-key-new", HTMLElement).setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  said.textContent = "";
+  goneForm.hidden = true;
+  get("ssh-key-name", HTMLInputElement).focus();
+}
+get("ssh-key-new", HTMLButtonElement).addEventListener("click", () => openForm(get("ssh-key", HTMLFormElement).hidden));
+get("ssh-key-cancel", HTMLButtonElement).addEventListener("click", () => {
+  get("ssh-key", HTMLFormElement).reset();
+  openForm(false);
+});
 get("ssh-gone-cancel", HTMLButtonElement).addEventListener("click", () => {
   goneForm.hidden = true;
 });
@@ -155,6 +172,7 @@ function wrongKey({ line, why }) {
     weak: "This RSA key is too short. It needs 2048 bits or more.",
     sign: "There is a sign in this line that nobody can see. Copy the key again.",
     long: "This is too much text. 32 KiB are possible.",
+    title: "A title is for one key, and there are more. Leave it empty, and each keeps its own name.",
     many: "These are too many keys. 50 are possible.",
   }[why ?? ""] ?? "This is no public SSH key. It looks like this: ssh-ed25519 AAAA\u2026 me@laptop";
   return line ? `Line ${line}: ${text} Nothing was added.` : text;
@@ -174,7 +192,7 @@ async function addKeys(own) {
     field.value = files.value = "";
     return PRIVATE;
   }
-  const r = await call("POST", "/api/ssh/keys", { text, ...own }, TIME);
+  const r = await call("POST", "/api/ssh/keys", { text, name: get("ssh-key-name", HTMLInputElement).value, ...own }, TIME);
   if (r.error === "key") return wrongKey(r.data);
   const problem = await done(r, NOT_KEPT);
   if (problem) return problem;
@@ -183,14 +201,14 @@ async function addKeys(own) {
   const there = names ? `Already there: ${names}.` : "";
   said.textContent = [added ? `${added === 1 ? "The key was" : `${added} keys were`} added.` : "Nothing was added.", there].filter(Boolean).join(" ");
   get("ssh-key", HTMLFormElement).reset();
-  get("ssh-key-part", HTMLDetailsElement).open = false;
+  openForm(false);
   return "";
 }
 
 /** @param {object} own */
 async function removeKey(own) {
   const problem = await done(await call("POST", "/api/ssh/keys/remove", { print: going?.print, ...own }, TIME), NOT_KEPT);
-  if (!problem) said.textContent = "The key was removed.";
+  if (!problem) said.textContent = "The key was deleted.";
   return problem;
 }
 

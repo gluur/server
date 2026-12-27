@@ -10,11 +10,11 @@ import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
-import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
+import { closeNetwork, fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { Peek } from "./peek.js";
-import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
+import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from "./passkeys.js";
 import { openSettings, route, setSettings } from "./settings.js";
-import { explain, goBack, hasFailed, install, later, lookNow, refreshNews, restarted, setLook, setReader, showVersion } from "./update.js";
+import { explain, goBack, hasFailed, install, later, lookNow, openUpdate, refreshNews, restarted, setLook, setReader, showVersion } from "./update.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -565,7 +565,9 @@ function loadSettings() {
   if (may("users")) listUsers();
   else showSsh(false);
   closeUser();
+  openUpdate("");
   if (may("updates")) showVersion();
+  closeNetwork();
   if (may("settings")) {
     showCertificate();
     showNetwork().then(fillNetwork);
@@ -590,8 +592,7 @@ async function aboutUpdates() {
 for (const [id, send] of /** @type {const} */ ([["wired", sendWired], ["wifi", sendWifi], ["wifi-off", sendWifiOff]])) {
   onSubmit(get(id, HTMLFormElement), async () => {
     const text = await send();
-    // The fields go back to what is in the page, so close them.
-    if (!text) for (const d of get("network", HTMLElement).querySelectorAll("details")) d.open = false;
+    if (!text) closeNetwork();
     return text;
   });
 }
@@ -656,33 +657,19 @@ async function listPasskeys() {
   const no = obstacle();
   get("passkeys-obstacle", HTMLElement).textContent = no;
   get("passkeys-obstacle", HTMLElement).hidden = !no;
-  get("passkey-part", HTMLElement).hidden = Boolean(no);
+  get("passkey-new", HTMLElement).hidden = Boolean(no);
+  if (no) passkeyForm(false);
   const r = await call("GET", "/api/passkeys");
   if (r.error === "login") return show(login);
   text.textContent = r.ok ? "" : problem(r, "");
   if (!r.ok) return;
   passkeys = r.data.map((/** @type {any} */ p) => p.id);
   get("passkey-login", HTMLElement).hidden = Boolean(no) || !r.data.some((/** @type {any} */ p) => p.site === location.hostname);
-  const items = r.data.map((/** @type {any} */ p) => {
-    const li = document.createElement("li");
-    const about = document.createElement("div");
-    const more = document.createElement("span");
-    more.textContent = `for ${p.site}`;
-    about.append(p.name, more);
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = "Remove";
-    b.setAttribute("aria-label", `Remove the passkey ${p.name}`);
-    b.addEventListener("click", async () => {
-      b.disabled = true;
-      const gone = await call("DELETE", `/api/passkeys/${p.id}`);
-      await listPasskeys();
-      if (!gone.ok && gone.error !== "gone") text.textContent = problem(gone, "");
-    });
-    li.append(about, b);
-    return li;
+  showPasskeys(r.data, async (id) => {
+    const gone = await call("DELETE", `/api/passkeys/${id}`);
+    await listPasskeys();
+    if (!gone.ok && gone.error !== "gone") text.textContent = problem(gone, "");
   });
-  get("passkeys", HTMLElement).replaceChildren(...items);
 }
 
 onSubmit(get("passkey", HTMLFormElement), async () => {
@@ -691,18 +678,67 @@ onSubmit(get("passkey", HTMLFormElement), async () => {
   if (r.error === "login") show(login);
   if (!r.ok) return problem(r, "The password is not right.");
   await listPasskeys();
+  passkeyForm(false);
   return "";
 });
+get("passkey-new", HTMLButtonElement).addEventListener("click", () => passkeyForm(get("passkey", HTMLFormElement).hidden));
+get("passkey-cancel", HTMLButtonElement).addEventListener("click", () => passkeyForm(false));
+
+/** The clock of the browser counts, because the browser decides. @param {{ from: number, until: number }} about */
+function certificateProblem({ from, until }) {
+  const now = Date.now() / 1000;
+  const days = Math.floor((until - now) / 86400);
+  if (now < from) return "It is not valid yet.";
+  if (now > until) return "It is no longer valid.";
+  return days > 21 ? "" : days > 1 ? `It ends in ${days} days.` : "It ends very soon.";
+}
+
+/** @param {{ name: string, names: string[], more: number, from: number, until: number } | null} about */
+function showCertificateAbout(about) {
+  get("certificate-about", HTMLElement).hidden = !about;
+  if (!about) return;
+  get("certificate-name", HTMLElement).textContent = about.name || "None";
+  const names = about.names.flatMap((name, i) => {
+    const e = document.createElement("bdi");
+    e.textContent = name;
+    return i ? [", ", e] : [e];
+  });
+  get("certificate-names", HTMLElement).replaceChildren(...(names.length ? names : ["No name, so browsers do not accept it"]), about.more ? ` and ${about.more} more` : "");
+  /** @param {number} time */
+  const day = (time) => new Date(time * 1000).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
+  get("certificate-dates", HTMLElement).textContent = `${day(about.from)} to ${day(about.until)}`;
+  get("certificate-late", HTMLElement).textContent = certificateProblem(about);
+}
 
 async function showCertificate() {
   const r = await call("GET", "/api/certificate");
   if (!r.ok) return;
   get("certificate-state", HTMLElement).textContent = r.data.own
-    ? "This device uses the certificate that you gave it."
+    ? "Browsers show no warning when they trust it and it is for the name in the address bar."
     : "This device made its own certificate, so browsers show a warning. If you have one for the name of this device, choose it here.";
-  get("certificate-print", HTMLElement).textContent = r.data.fingerprint;
-  get("certificate-reset-part", HTMLElement).hidden = !r.data.own;
+  get("certificate-title", HTMLElement).textContent = r.data.own ? "Your own certificate" : "Made by this device";
+  showCertificateAbout(r.data.about);
+  // A new line begins only after a colon, and copying gives exactly the fingerprint.
+  const pairs = String(r.data.fingerprint).split(/(?<=:)/);
+  get("certificate-print", HTMLElement).replaceChildren(...pairs.flatMap((pair) => [pair, document.createElement("wbr")]));
+  get("certificate-remove", HTMLElement).hidden = !r.data.own;
 }
+
+/** One of the two forms, or none. @param {"certificate" | "certificate-reset" | ""} which */
+function certificateForm(which) {
+  for (const id of ["certificate", "certificate-reset"]) {
+    const form = get(id, HTMLFormElement);
+    form.hidden = id !== which;
+    form.reset();
+    /** @type {HTMLElement} */ (form.querySelector(".problem")).textContent = "";
+  }
+  get("certificate-new", HTMLElement).setAttribute("aria-expanded", String(which === "certificate"));
+  if (which) get(which === "certificate" ? "certificate-files" : "certificate-reset-password", HTMLInputElement).focus();
+}
+get("certificate-new", HTMLButtonElement).addEventListener("click", () =>
+  certificateForm(get("certificate", HTMLFormElement).hidden ? "certificate" : ""));
+get("certificate-remove", HTMLButtonElement).addEventListener("click", () => certificateForm("certificate-reset"));
+for (const id of ["certificate-cancel", "certificate-reset-cancel"]) get(id, HTMLButtonElement).addEventListener("click", () => certificateForm(""));
 
 /** After another certificate the browser must connect again, and it may show a warning first. @param {import("./api.js").Reply} r */
 function newCertificate(r) {
@@ -771,8 +807,7 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
   button.disabled = false;
 });
 get("news-install", HTMLButtonElement).addEventListener("click", () => {
-  get("update-part", HTMLDetailsElement).open = true;
-  get("update-part", HTMLElement).scrollIntoView();
+  openUpdate("update");
   get("update-file", HTMLInputElement).click();
 });
 get("news-later", HTMLButtonElement).addEventListener("click", () => {

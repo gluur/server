@@ -37,18 +37,55 @@ const text = (id) => field(id).value.trim();
 /** @param {number} dbm */
 const strength = (dbm) => (dbm >= -60 ? "strong" : dbm >= -72 ? "good" : "weak");
 
-/** @param {Link} l */
-function row(l) {
-  const li = document.createElement("li");
-  const about = document.createElement("div");
-  const more = document.createElement("span");
+const FORMS = ["wired", "wifi", "wifi-off"];
+
+/** Shows this form, and closes the others. @param {string} name one of `FORMS`, or nothing */
+function openForm(name) {
+  for (const f of FORMS) {
+    const form = get(f, HTMLFormElement);
+    form.hidden = f !== name;
+    form.reset();
+    /** @type {HTMLElement} */ (form.querySelector(":scope > .problem")).textContent = "";
+  }
+  for (const b of section.querySelectorAll("[aria-controls]")) b.setAttribute("aria-expanded", String(b.getAttribute("aria-controls") === name));
+  if (!name) return;
+  fill("wired", now.wired);
+  fill("wifi", now.wireless?.address ?? null);
+  list();
+  const form = get(name, HTMLFormElement);
+  form.scrollIntoView({ block: "nearest" });
+  /** @type {HTMLElement} */ (form.querySelector("select, input:checked, input[type=password]")).focus({ preventScroll: true });
+  if (name === "wifi" && !stations.length && !search.disabled) scan();
+}
+export const closeNetwork = () => openForm("");
+
+/** @param {Link} l @param {boolean} waits nothing can be changed now */
+function row(l, waits) {
+  const li = /** @type {DocumentFragment} */ (get(l.wireless ? "wifi-row" : "wired-row", HTMLTemplateElement).content.cloneNode(true));
+  /** @param {string} what */
+  const part = (what) => /** @type {HTMLElement} */ (li.querySelector(what));
   // The other addresses of IPv6 work too, but nobody types them.
   const own = l.addresses.map((a) => a.split("/")[0]).filter((a) => !a.startsWith("fe80:"));
-  let state = l.connected ? own.join(", ") || "connected, but without an address" : "not connected";
-  if (l.connected && l.strength !== null) state = `${strength(l.strength)} signal, ${state}`;
-  more.textContent = `${state}. Hardware address ${l.hardware}`;
-  about.append(l.wireless ? (l.network ? `Wi-Fi: ${l.network}` : "Wi-Fi") : "Cable", more);
-  li.append(about);
+  if (l.network) part("bdi").textContent = l.network;
+  const off = l.wireless && !now.wireless && !l.connected;
+  part(".mark").textContent = l.connected ? "Connected" : off ? "Off" : "Not connected";
+  part(".link-address").textContent = (l.connected && own.join(", ")) || "None";
+  part(".link-hardware").textContent = l.hardware;
+  if (l.wireless) {
+    const signal = l.connected && l.strength !== null ? strength(l.strength) : "";
+    for (const e of li.querySelectorAll(".link-signal")) /** @type {HTMLElement} */ (e).hidden = !signal;
+    part("dd.link-signal").textContent = signal && signal[0].toUpperCase() + signal.slice(1);
+    const change = part("[aria-controls=wifi]");
+    change.textContent = now.wireless ? "Change" : "Connect";
+    change.setAttribute("aria-label", now.wireless ? "Change the wireless connection" : "Connect to a wireless network");
+    part(".danger").hidden = !now.wireless;
+  }
+  part(".buttons").hidden = waits;
+  for (const b of li.querySelectorAll("button")) {
+    const name = b.getAttribute("aria-controls") ?? "";
+    b.setAttribute("aria-expanded", String(!get(name, HTMLFormElement).hidden));
+    b.addEventListener("click", () => openForm(get(name, HTMLFormElement).hidden ? name : ""));
+  }
   return li;
 }
 
@@ -103,12 +140,9 @@ function show(data) {
   section.hidden = !data.possible;
   if (!data.possible) return;
   now = { wired: data.wired, wireless: data.wireless };
-  get("network-links", HTMLElement).replaceChildren(...data.links.map(row));
-  const radio = data.links.some((/** @type {Link} */ l) => l.wireless);
   const waits = data.phase !== "stored";
-  get("wired-part", HTMLElement).hidden = waits;
-  get("wifi-part", HTMLElement).hidden = waits || !radio;
-  get("wifi-off-part", HTMLElement).hidden = waits || !radio || !data.wireless;
+  if (waits) closeNetwork();
+  get("network-links", HTMLElement).replaceChildren(...data.links.map((/** @type {Link} */ l) => row(l, waits)));
   const back = get("network-back", HTMLElement);
   back.hidden = !data.cameBack || waits;
   trial.hidden = !waits;
@@ -248,9 +282,7 @@ async function scan() {
 
 found.addEventListener("change", choose);
 search.addEventListener("click", scan);
-get("wifi-part", HTMLDetailsElement).addEventListener("toggle", () => {
-  if (get("wifi-part", HTMLDetailsElement).open && !stations.length && !search.disabled) scan();
-});
+for (const b of section.querySelectorAll(".network-cancel")) b.addEventListener("click", closeNetwork);
 for (const name of ["wired", "wifi"]) {
   for (const kind of ["auto", "fixed"]) field(`${name}-${kind}`).addEventListener("change", () => part(name));
 }

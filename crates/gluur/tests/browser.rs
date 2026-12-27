@@ -239,6 +239,11 @@ impl Tab {
         // The page may still be loading.
         self.until("document.querySelector('#settings') !== null")
             .await;
+        // With the address of a settings page, they open by themselves.
+        self.until(
+            "document.querySelector('#settings')?.open || !location.hash.startsWith('#settings/')",
+        )
+        .await;
         if self.js("document.querySelector('#settings').open").await == false {
             self.click("#settings-open").await;
         }
@@ -439,7 +444,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.sees("1280 \u{d7} 720").await;
 
     t.settings("updates").await;
-    t.sees("This device runs version").await;
+    t.sees("Gluur server").await;
     t.click("#logout").await;
     t.until("document.querySelector('#login').checkVisibility()")
         .await;
@@ -764,7 +769,9 @@ async fn a_person_manages_users() {
     t.settings("account").await;
     t.sees("You are admin.").await;
     t.settings("users").await;
-    t.sees("You. Administrator").await;
+    t.sees("Administrator").await;
+    t.until("document.querySelector('#users-list .you').checkVisibility()")
+        .await;
     t.click("#user-add").await;
     t.write("#user-name", "Anna").await;
     t.click("#set-operator").await;
@@ -773,7 +780,7 @@ async fn a_person_manages_users() {
     t.dark(false).await;
     t.picture("user-add").await;
     t.click("#user button.main").await;
-    t.sees("Your password is not right.").await;
+    t.sees("Your Gluur password is not right.").await;
     t.js("document.querySelector('#user-password').value = ''")
         .await;
     t.write("#user-password", PASSWORD).await;
@@ -806,7 +813,7 @@ async fn a_person_manages_users() {
             "Your account",
             "Password",
             "Passkeys",
-            "Codes from an app",
+            "Two-factor authentication",
             "Your logins"
         ])
     );
@@ -873,8 +880,8 @@ async fn a_person_logs_in_with_codes_from_an_app() {
     t.setup().await;
     t.dark(false).await;
     t.settings("account").await;
-    t.sees("Codes are off.").await;
-    t.unfold("#codes-new").await;
+    t.sees("Two-factor authentication is off.").await;
+    t.click("#codes-open").await;
     t.write("#codes-new-password", PASSWORD).await;
     t.click("#codes-new button.main").await;
     t.until("document.querySelector('#codes-picture svg') !== null")
@@ -935,14 +942,15 @@ async fn a_person_logs_in_with_codes_from_an_app() {
     t.settings("account").await;
     t.sees("You have 9 recovery codes left.").await;
     t.size(390, 844, true).await;
-    t.unfold("#codes-end").await;
+    t.click("[aria-controls=codes-end]").await;
+    t.sees("Turn two-factor authentication off?").await;
     t.js("document.querySelector('#codes').scrollIntoView()")
         .await;
     t.fits(390).await;
     t.picture("codes-phone").await;
     t.write("#codes-end-password", PASSWORD).await;
-    t.click("#codes-end button.main").await;
-    t.sees("Codes are off.").await;
+    t.click("#codes-end button.danger").await;
+    t.sees("Two-factor authentication is off.").await;
     t.no_errors(&["403 (Forbidden)"]);
 }
 
@@ -969,7 +977,8 @@ async fn a_person_lets_an_agent_in() {
     t.click("#agents-allow button").await;
     t.sees("Programs with a token can use this device.").await;
 
-    t.unfold("#token").await;
+    t.sees("You have no tokens.").await;
+    t.click("#token-new").await;
     t.write("#token-name", "Claude on my laptop").await;
     t.write("#token-password", PASSWORD).await;
     t.dark(false).await;
@@ -1045,9 +1054,15 @@ async fn a_person_lets_an_agent_in() {
         .await;
 
     t.settings("agents").await;
-    t.sees("in use").await;
-    t.click("[aria-label=\"Remove the token Claude on my laptop\"]")
+    t.sees("In use").await;
+    t.click("[aria-label=\"Delete the token Claude on my laptop\"]")
         .await;
+    t.sees("Delete the token \u{201c}Claude on my laptop\u{201d}?")
+        .await;
+    t.click("#token-gone-cancel").await;
+    t.click("[aria-label=\"Delete the token Claude on my laptop\"]")
+        .await;
+    t.click("#token-gone button.danger").await;
     t.until("!document.querySelector('#tokens').children.length")
         .await;
     assert_eq!(use_it(take).await, hyper::StatusCode::UNAUTHORIZED);
@@ -1617,7 +1632,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.setup().await;
     t.settings("account").await;
     t.sees("You opened this page with a number.").await;
-    t.until("!document.querySelector('#passkey').checkVisibility()")
+    t.until("!document.querySelector('#passkey-new').checkVisibility()")
         .await;
 
     // A certificate from the owner. Here nobody made it, but the files are the same.
@@ -1628,19 +1643,29 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     std::fs::write(&key_file, key).unwrap();
     t.settings("device").await;
     t.sees("so browsers show a warning").await;
-    t.unfold("#certificate").await;
+    t.sees("Made by this device").await;
+    t.sees("Gluur").await;
+    t.sees("Jan 1, 2025 to Dec 31, 2049").await;
+    t.js("document.querySelector('#certificate-new').scrollIntoView()")
+        .await;
+    t.picture("certificate-light").await;
+    t.click("#certificate-new").await;
     t.choose("#certificate-files", &cert_file).await;
     t.write("#certificate-password", PASSWORD).await;
     t.click("#certificate button").await;
     t.sees("Choose the certificate and its key").await;
     t.choose_all("#certificate-files", &[&cert_file, &key_file])
         .await;
+    t.js("window.before = true").await;
     t.click("#certificate button").await;
     server
         .output
         .wait("web: \"admin\" sets a new certificate, SHA-256 ");
-    t.until("document.querySelector('#settings')?.open === false")
-        .await;
+    // The page loads itself again, and opens the same page of the settings.
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
     t.sees("1280 \u{d7} 720").await;
 
     let host = format!("localhost:{}", server.address.port());
@@ -1652,9 +1677,27 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
     t.settings("device").await;
-    t.sees("the certificate that you gave it").await;
+    t.sees("Your own certificate").await;
+    t.sees("rcgen self signed cert").await;
+    assert_eq!(
+        t.js("document.querySelector('#certificate-names').textContent")
+            .await,
+        "localhost"
+    );
+    t.click("#certificate-remove").await;
+    t.sees("browsers show a warning again").await;
+    t.js("document.querySelector('#certificate-reset').scrollIntoView({ block: 'end' })")
+        .await;
+    t.picture("certificate-delete-light").await;
+    t.write("#certificate-reset-password", "not my password")
+        .await;
+    t.click("#certificate-reset button.danger").await;
+    t.sees("The password is not right.").await;
+    t.click("#certificate-reset-cancel").await;
+    t.until("!document.querySelector('#certificate-reset').checkVisibility()")
+        .await;
     t.settings("account").await;
-    t.unfold("#passkey").await;
+    t.click("#passkey-new").await;
     t.write("#passkey-name", "My phone").await;
     t.write("#passkey-password", "not my password").await;
     t.click("#passkey button").await;
@@ -1669,6 +1712,7 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.picture("passkeys-light").await;
 
     // The same phone does not make a second one.
+    t.click("#passkey-new").await;
     t.write("#passkey-name", "Again").await;
     t.write("#passkey-password", PASSWORD).await;
     t.click("#passkey button").await;
@@ -1701,11 +1745,39 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
     t.click("#passkey-login").await;
     t.sees("1280 \u{d7} 720").await;
 
-    // Removing it ends the session that it opened.
+    // The page asks first. Removing it ends the session that it opened.
     t.settings("account").await;
     t.click("#passkeys button").await;
+    t.sees("Delete the passkey \u{201c}My phone\u{201d}?").await;
+    t.picture("passkey-delete-light").await;
+    t.click("#passkey-gone-cancel").await;
+    t.until("!document.querySelector('#passkey-gone').checkVisibility()")
+        .await;
+    t.sees("for localhost").await;
+    t.click("#passkeys button").await;
+    t.click("#passkey-gone button.danger").await;
     t.until("document.querySelector('#login').checkVisibility()")
         .await;
+
+    // Back to the certificate of the device.
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.settings("device").await;
+    t.click("#certificate-remove").await;
+    t.write("#certificate-reset-password", PASSWORD).await;
+    t.js("window.before = true").await;
+    t.click("#certificate-reset button.danger").await;
+    server
+        .output
+        .wait("web: \"admin\" goes back to the certificate that this device made");
+    // The page loads itself again.
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
+    t.settings("device").await;
+    t.sees("Made by this device").await;
     t.no_errors(&[
         "403 (Forbidden)",
         "422 (Unprocessable",
@@ -1803,7 +1875,8 @@ async fn a_person_turns_ssh_on_and_off() {
 
     // Keys. A secret does not even leave the browser.
     let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f Zo\u{eb} <b>at</b> home";
-    t.unfold("#ssh-key").await;
+    t.sees("There are no SSH keys on this device.").await;
+    t.click("#ssh-key-new").await;
     let secret = ["-----BEGIN OPENSSH", "PRIVATE KEY-----"].join(" ");
     t.write("#ssh-key-text", &secret).await;
     t.write("#ssh-key-password", PASSWORD).await;
@@ -1822,35 +1895,36 @@ async fn a_person_turns_ssh_on_and_off() {
     let file = folder.0.join("id_ed25519.pub");
     std::fs::write(&file, format!("{key}\r\n")).unwrap();
     t.choose("#ssh-key-file", &file).await;
+    t.write("#ssh-key-name", "Work <b>laptop</b>").await;
     t.js(top).await;
     t.picture("ssh-key-add").await;
     t.click("#ssh-key button.main").await;
     t.sees("The key was added.").await;
-    t.sees("Zo\u{eb} <b>at</b> home").await;
+    t.sees("Work <b>laptop</b>").await;
     t.sees("Ed25519").await;
     t.sees("SSH is off.").await;
     t.js("document.querySelector('#ssh-keys').scrollIntoView()")
         .await;
     t.picture("ssh-keys").await;
-    t.unfold("#ssh-key").await;
+    t.click("#ssh-key-new").await;
     t.write("#ssh-key-text", key).await;
     t.write("#ssh-key-password", PASSWORD).await;
     t.click("#ssh-key button.main").await;
-    t.sees("Nothing was added. Already there: \u{201c}Zo\u{eb} <b>at</b> home\u{201d}.")
+    t.sees("Nothing was added. Already there: \u{201c}Work <b>laptop</b>\u{201d}.")
         .await;
     t.click("#ssh-list button").await;
     t.sees("A connection that is open now stays until it ends.")
         .await;
     t.picture("ssh-key-remove").await;
     t.write("#ssh-gone-password", PASSWORD).await;
-    t.click("#ssh-key-gone button.main").await;
-    t.sees("The key was removed.").await;
+    t.click("#ssh-key-gone button.danger").await;
+    t.sees("The key was deleted.").await;
     t.until("!document.querySelector('#ssh-list').children.length")
         .await;
 
     // With a passkey instead of the password.
     t.settings("account").await;
-    t.unfold("#passkey").await;
+    t.click("#passkey-new").await;
     t.write("#passkey-name", "My phone").await;
     t.write("#passkey-password", PASSWORD).await;
     t.click("#passkey button").await;
@@ -1927,12 +2001,9 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.dark(false).await;
     t.setup().await;
     t.settings("updates").await;
-    t.sees(&format!(
-        "This device runs version {}.",
-        gluur_update::this()
-    ))
-    .await;
-    t.until("!document.querySelector('#back-part').checkVisibility()")
+    t.sees(&format!("Gluur server {}", gluur_update::this()))
+        .await;
+    t.until("!document.querySelector('#back-open').checkVisibility() && !document.querySelector('#system-row').checkVisibility()")
         .await;
     let folder = Dir::new();
     let (good, bad) = (
@@ -1941,7 +2012,7 @@ async fn a_person_installs_an_update_and_goes_back() {
     );
     std::fs::write(&good, updates::update("9.0.1")).unwrap();
     std::fs::write(&bad, updates::signed("9.0.1", "sim", b"x", 2)).unwrap();
-    t.unfold("#update").await;
+    t.click("#update-new").await;
     // What it says is shown at once, but only the device knows whether that is true.
     let text = folder.0.join("text.update");
     std::fs::write(&text, "GLUUR UPDATE 1\nand nothing else").unwrap();
@@ -1979,8 +2050,8 @@ async fn a_person_installs_an_update_and_goes_back() {
     t.sees("1280 \u{d7} 720").await;
     d.says("start: version 9.0.1 works and stays", 1);
     t.settings("updates").await;
-    t.sees("This device runs version 9.0.1.").await;
-    t.unfold("#back").await;
+    t.sees("Gluur server 9.0.1").await;
+    t.click("#back-open").await;
     t.sees(&format!("Go back to version {}", gluur_update::this()))
         .await;
     t.write("#back-password", PASSWORD).await;
@@ -2056,8 +2127,8 @@ async fn a_person_updates_the_whole_system() {
         if version == "1.1.0" {
             t.settings("updates").await;
         }
-        t.sees("This device runs system 1.0.0 with version").await;
-        t.unfold("#update").await;
+        t.sees("System 1.0.0").await;
+        t.click("#update-new").await;
         t.choose("#update-file", &make(version)).await;
         t.sees(&format!("This is system {version}, with version 9.0.0"))
             .await;
@@ -2090,9 +2161,15 @@ async fn a_person_updates_the_whole_system() {
     t.sees("1280 \u{d7} 720").await;
     d.says("start: this system works and stays", 1);
     t.settings("updates").await;
-    t.sees("This device runs system 1.2.0 with version").await;
+    t.sees("System 1.2.0").await;
     t.until("!document.querySelector('#update-failed').checkVisibility() && !document.querySelector('#update-trial').checkVisibility()").await;
-    t.unfold("#system-back").await;
+    // It asks first, and "Cancel" changes nothing.
+    t.click("#system-back-open").await;
+    t.sees("Go back to system 1.0.0?").await;
+    t.click("#system-back .update-cancel").await;
+    t.until("!document.querySelector('#system-back').checkVisibility()")
+        .await;
+    t.click("#system-back-open").await;
     t.sees("Go back to system 1.0.0").await;
     t.write("#system-back-password", PASSWORD).await;
     t.picture("system-back-light").await;
@@ -2164,7 +2241,7 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     t.dark(false).await;
     t.setup().await;
     t.settings("updates").await;
-    t.sees("This device runs system 1.0.0").await;
+    t.sees("System 1.0.0").await;
     assert_eq!(
         t.js("document.querySelector('#look-auto').checked").await,
         false
@@ -2265,7 +2342,7 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
         .await;
     t.call("Page.reload", json!({})).await;
     t.sees("1280 \u{d7} 720").await;
-    t.until("document.querySelector('#settings-news').checkVisibility()")
+    t.until("document.querySelector('#settings-news')?.checkVisibility()")
         .await;
     assert_eq!(
         t.js("document.querySelector('#news').checkVisibility()")
@@ -2336,9 +2413,12 @@ async fn a_person_changes_the_network() {
     t.dark(false).await;
     t.setup().await;
     t.settings("network").await;
-    t.sees("192.0.2.10. Hardware address 02:6b:76:6d:00:01")
+    t.sees("192.0.2.10").await;
+    t.sees("02:6b:76:6d:00:01").await;
+    // There is no wireless network yet, so there is nothing to turn off.
+    t.until("!document.querySelector('[aria-controls=wifi-off]').checkVisibility()")
         .await;
-    t.unfold("#wifi").await;
+    t.click("[aria-controls=wifi]").await;
     // It searches by itself. The names come from strangers, so they must stay text.
     t.sees("Caf\u{e9} <b>\"1\"</b> (open, everybody can listen)")
         .await;
@@ -2349,25 +2429,33 @@ async fn a_person_changes_the_network() {
     t.write("#wifi-password", PASSWORD).await;
     t.click("#wifi button.main").await;
     t.sees("Check above that they work").await;
-    t.sees("not connected. Hardware address 02:6b:76:6d:00:02")
+    t.sees("Not connected").await;
+    t.until("!document.querySelector('[aria-controls=wired]').checkVisibility()")
         .await;
     // Nobody keeps that.
     t.sees("so the ones before are back").await;
-    t.unfold("#wifi").await;
+    t.click("[aria-controls=wifi]").await;
     t.write("#wifi-secret", "correct horse").await;
     t.write("#wifi-password", PASSWORD).await;
     t.click("#wifi button.main").await;
-    t.sees("strong signal, 198.51.100.23").await;
+    t.sees("198.51.100.23").await;
+    t.sees("Strong").await;
     t.js("document.querySelector('#network').scrollIntoView()")
         .await;
     t.picture("network-trial-light").await;
     t.click("#network-keep").await;
     t.until("!document.querySelector('#network-trial').checkVisibility()")
         .await;
-    t.sees("Turn Wi-Fi off").await;
+
+    // It asks before it turns Wi-Fi off, and "Cancel" changes nothing.
+    t.click("[aria-controls=wifi-off]").await;
+    t.sees("Turn Wi-Fi off?").await;
+    t.click("#wifi-off .network-cancel").await;
+    t.until("!document.querySelector('#wifi-off').checkVisibility()")
+        .await;
 
     // A fixed address, and a mistake first.
-    t.unfold("#wired").await;
+    t.click("[aria-controls=wired]").await;
     t.click("#wired-fixed").await;
     t.write("#wired-address", "192.0.2.77").await;
     t.write("#wired-router", "192.0.3.1").await;

@@ -77,6 +77,7 @@ disk does not take anything, the old one stays until it can: the server tries ag
 
 - The whole key must be there: the inside names the same kind, every length is right, a point has the size of its curve, and nothing is left over.
 - Options in front of a key are refused, in the page and in the import, because they can start programs.
+- A key has a title. Without one it is the comment in the key. It is written as the comment, so OpenSSH and other programs show the same. With several keys at once each keeps its own.
 - A private key is refused before anything else. The page does not even send it, and neither the log nor an answer has anything of a wrong line, only its number and the reason.
 - All or nothing: one wrong line, and no key is added. A key that is there already is named and not added twice.
 - At most 50 keys and 32 KiB. A name keeps only what people can see.
