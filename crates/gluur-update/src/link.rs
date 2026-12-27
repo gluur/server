@@ -38,6 +38,8 @@ pub struct Info {
     pub system_failed: Option<Failed>,
     /// The trial is about the system, not about the server.
     pub system_trial: bool,
+    /// Nobody chose this system: the one that should run does not start.
+    pub system_unchosen: bool,
 }
 
 impl Default for Info {
@@ -54,6 +56,7 @@ impl Default for Info {
             system_before: None,
             system_failed: None,
             system_trial: false,
+            system_unchosen: false,
         }
     }
 }
@@ -63,7 +66,7 @@ impl Info {
         let v = |v: Option<Version>| v.map_or(String::new(), |v| v.to_string());
         let failed = self.system_failed;
         format!(
-            "version={},before={},failed={},trial={},possible={},damaged={},slot={},system={},system-before={},system-failed={},why={},system-trial={}",
+            "version={},before={},failed={},trial={},possible={},damaged={},slot={},system={},system-before={},system-failed={},why={},system-trial={},system-unchosen={}",
             self.version,
             v(self.before),
             v(self.failed),
@@ -76,6 +79,7 @@ impl Info {
             v(failed.map(|f| f.version)),
             failed.map_or("", |f| f.why.name()),
             u8::from(self.system_trial),
+            u8::from(self.system_unchosen),
         )
     }
 
@@ -101,6 +105,7 @@ impl Info {
                 .zip(why)
                 .map(|(version, why)| Failed { version, why }),
             system_trial: get("system-trial") == Some("1"),
+            system_unchosen: get("system-unchosen") == Some("1"),
         })
     }
 }
@@ -227,6 +232,7 @@ mod tests {
                 why: Why::Unused,
             }),
             system_trial: true,
+            system_unchosen: true,
         };
         // The longest one arrives completely.
         let long = v(&format!("1.2.3-{}", "x".repeat(42)));

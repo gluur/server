@@ -41,7 +41,9 @@ struct This {
     systems: Systems,
     /// Until when somebody must have used it.
     trial: Option<Instant>,
-    /// Somebody did, but that is not stored. When to try that again.
+    /// Nobody chose this one. If somebody uses it, it stays.
+    unchosen: bool,
+    /// Somebody used it, but that is not stored. When to try that again.
     unsaved: Option<Instant>,
     /// A system that could not be started, because that could not be stored.
     never: Option<Failed>,
@@ -53,8 +55,9 @@ const AGAIN: Duration = Duration::from_secs(60);
 impl This {
     /// The system on trial does not stay. `false`: the card does not store that, so a restart would only start this one again.
     fn lose(&mut self, why: Why) -> bool {
-        self.trial = None;
         let can = self.systems.give_up(why);
+        // Then try again soon. Until that works, somebody can still use it, and then it stays.
+        self.trial = (!can).then(|| Instant::now() + AGAIN);
         if !can {
             gluur_core::log!("start: the card does not store that the other system should start");
         }
@@ -62,15 +65,15 @@ impl This {
     }
 
     fn keep(&mut self) {
-        self.trial = None;
+        (self.trial, self.unchosen) = (None, false);
         self.unsaved = match self.systems.keep() {
             Ok(()) => {
-                gluur_core::log!("start: the new system works and stays");
+                gluur_core::log!("start: this system works and stays");
                 None
             }
             Err(e) => {
                 gluur_core::log!(
-                    "start: the new system works, but that cannot be stored, so it is gone after a restart: {e}"
+                    "start: this system works, but that cannot be stored, so it is gone after a restart: {e}"
                 );
                 Some(Instant::now() + AGAIN)
             }
@@ -83,11 +86,12 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
     // Then it is not known in which one we are, and an update could go to the wrong place.
     let broken = systems.is_err();
     let mut this = systems.ok().flatten().map(|mut systems| {
-        let trial = systems.begin(options.trial_time).trial;
-        let trial = trial.map(|left| Instant::now() + left);
+        let is = systems.begin(options.trial_time);
+        let trial = is.trial.map(|left| Instant::now() + left);
         This {
             systems,
             trial,
+            unchosen: is.unchosen,
             unsaved: None,
             never: None,
         }
@@ -205,6 +209,7 @@ fn describe(info: &mut Info, is: Status) {
     info.system_before = is.before;
     info.system_failed = is.failed;
     info.system_trial = is.trial.is_some();
+    info.system_unchosen = is.unchosen;
 }
 
 fn spawn(chosen: &Chosen, options: &Options) -> io::Result<(Child, OwnedFd)> {
@@ -303,7 +308,7 @@ fn follow(
                         return Ok(Next::Restart);
                     }
                 }
-                Some(Some(Wish::Keep)) if t.trial.is_some() => t.keep(),
+                Some(Some(Wish::Keep)) if t.trial.is_some() || t.unchosen => t.keep(),
                 Some(Some(Wish::TrySystem(new))) => return Ok(Next::Other(Some(*new))),
                 Some(Some(Wish::BackSystem)) => return Ok(Next::Other(None)),
                 _ => {}

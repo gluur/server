@@ -1585,7 +1585,7 @@ async fn a_person_updates_the_whole_system() {
         }
     }
     t.sees("1280 \u{d7} 720").await;
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
     t.click("#settings-open").await;
     t.sees("This device runs system 1.2.0 with version").await;
     t.until("!document.querySelector('#update-failed').checkVisibility() && !document.querySelector('#update-trial').checkVisibility()").await;
@@ -1600,7 +1600,7 @@ async fn a_person_updates_the_whole_system() {
         .await;
     t.write("#login-password", PASSWORD).await;
     t.click("#login button").await;
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
     t.no_errors(&[
         "401 (Unauthorized)",
         "ERR_CONNECTION",

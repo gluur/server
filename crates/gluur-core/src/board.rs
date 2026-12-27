@@ -201,8 +201,33 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Start {
     pub running: Slot,
+    pub how: How,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// This one is kept.
+    Kept,
     /// It started this one because of [`Mark::once`].
-    pub trial: bool,
+    Trial,
+    /// The kernel of the kept one could not be loaded, so this one runs. Nobody chose it, and the mark still says the other one.
+    Other,
+}
+
+impl How {
+    pub const ALL: [How; 3] = [How::Kept, How::Trial, How::Other];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            How::Kept => "kept",
+            How::Trial => "trial",
+            How::Other => "other",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        How::ALL.into_iter().find(|h| h.name() == name)
+    }
 }
 
 /// What the boot loader reads to choose a system.
@@ -210,7 +235,8 @@ pub struct Start {
 pub struct Mark {
     /// Starts normally. If its kernel cannot be loaded, the other one starts.
     pub kept: Slot,
-    /// The next start uses the other one. The boot loader clears this **before** it starts it. If it cannot do that, it starts the kept one.
+    /// The next start uses the other one. The boot loader clears this **before** it starts it. If it cannot do that, it starts the kept one,
+    /// and tries again at the next start.
     pub once: bool,
 }
 
@@ -232,6 +258,9 @@ pub trait TwoSystems {
     /// the size of the open file. This must be an error when anything uses that system.
     fn open_other(&self) -> io::Result<[File; 2]>;
 
-    /// Restarts the device in order. Our own processes have ended before.
+    /// Tells the guard outside of the server that the system on trial stays. Otherwise that restarts the device after a while.
+    fn stays(&mut self) -> io::Result<()>;
+
+    /// Restarts the device in order. Our own processes have ended before. An error: it still runs.
     fn restart(&mut self) -> io::Result<()>;
 }

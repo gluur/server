@@ -188,7 +188,7 @@ restarts() { n=0; until [ -e card/restart ] || [ $n = 60 ]; do sleep 1; n=$((n +
 runs() { if ./gluur-peep $A api GET /api/update | grep "\"system\":\"$1\"" >/dev/null; then echo "ok    system $1 runs"; else echo "FAIL  not system $1"; fi; }
 device; runs 1.0.0
 ./gluur-peep $A update system-1.1.0.update; restarts
-device; ./gluur-peep $A visit "$now"; says 1 'the new system works and stays'; runs 1.1.0
+device; ./gluur-peep $A visit "$now"; says 1 'this system works and stays'; runs 1.1.0
 # The power goes before anybody has used the next one. The way back is the one that was kept.
 ./gluur-peep $A update system-1.2.0.update; restarts
 device; kill -9 $P; wait $P; sleep 3; device; runs 1.1.0

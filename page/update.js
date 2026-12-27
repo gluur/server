@@ -114,15 +114,17 @@ function reason(version, why) {
     case "restart": return `The device restarted before anybody used system ${version}, so this one came back.`;
     case "unused": return `Nobody logged in to system ${version} in time, so this one came back.`;
     case "ended": return `The server in system ${version} stopped working, so this one came back.`;
+    case "waits": return `System ${version} is installed, but the card could not store that it should start. The next restart of the device tries it again.`;
     default: return `System ${version} cannot be started any more, so the device uses this one. Install an update to replace it.`;
   }
 }
 
 /** What went wrong with the last updates. */
 function failures() {
-  const { failed, system_failed, why } = device;
+  const { failed, system_failed, why, system_unchosen } = device;
   const texts = [];
   if (system_failed) texts.push(reason(system_failed, why));
+  else if (system_unchosen) texts.push("The system that should run cannot be started, so the device uses this one. Install an update to replace it.");
   if (failed) texts.push(`Version ${failed} did not work or was not used in time, so this version came back.`);
   return texts.join(" ");
 }
@@ -160,8 +162,8 @@ export async function showVersion() {
 /** Whether an update has failed that this browser has not shown yet. Each one is shown once. */
 export async function hasFailed() {
   if (!(await showVersion()).ok) return false;
-  const { failed, system_failed, why } = device;
-  const what = failures() ? [failed, system_failed, why].join(" ") : null;
+  const { failed, system_failed, why, system_unchosen } = device;
+  const what = failures() ? [failed, system_failed, why || system_unchosen].join(" ") : null;
   if (what === kept(SHOWN)) return false;
   kept(SHOWN, what);
   return what !== null;

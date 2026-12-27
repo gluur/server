@@ -317,6 +317,11 @@ impl Board for Sg2002 {
         }))
     }
 
+    fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
+        let systems = board_sg2002::systems(&options.card)?;
+        Some(systems.map(|s| -> Box<dyn TwoSystems> { Box::new(s) }))
+    }
+
     fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
         let places = match &options.buttons_at {
             Some(f) => board_sg2002::Places {

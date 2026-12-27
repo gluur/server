@@ -60,7 +60,8 @@ impl Updates {
 
     /// Somebody who is logged in has the page open, so this version works.
     pub fn used(&self) {
-        let trial = self.info.trial || self.info.system_trial;
+        let i = &self.info;
+        let trial = i.trial || i.system_trial || i.system_unchosen;
         if trial && !self.used.swap(true, Ordering::Relaxed) {
             crate::log("somebody uses this version, so it stays");
             let _ = self.tell(&FromWeb::Keep);

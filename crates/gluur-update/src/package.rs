@@ -344,6 +344,8 @@ fn write_system(from: &mut impl Read, list: &List, helper: &mut dyn Helper) -> R
         return Err(Problem::Form);
     };
     let [mut to_kernel, mut to_system] = helper.open([kernel.size, system.size])?;
+    // Before anything else of the old kernel goes, or a power cut could leave its beginning with something else behind it.
+    erase(&mut to_kernel).map_err(Problem::writing)?;
     let mut beginning = Vec::new();
     let mut kernel_without = Hold {
         to: &mut to_kernel,
@@ -360,8 +362,23 @@ fn write_system(from: &mut impl Read, list: &List, helper: &mut dyn Helper) -> R
         place.write_all(&beginning)?;
         place.sync_all()
     };
-    write(&mut to_kernel).map_err(Problem::writing)?;
-    read_back(&mut to_kernel, kernel, &[])
+    let written = write(&mut to_kernel).map_err(Problem::writing);
+    let whole = written.and_then(|()| read_back(&mut to_kernel, kernel, &[]));
+    if whole.is_err() {
+        // If this fails too, the card is broken, and nothing more can be done.
+        let _ = erase(&mut to_kernel);
+    }
+    whole
+}
+
+/// After this, there is no kernel that can be loaded.
+fn erase(kernel: &mut File) -> io::Result<()> {
+    let place = kernel.seek(SeekFrom::End(0))?;
+    kernel.seek(SeekFrom::Start(0))?;
+    std::io::copy(&mut io::repeat(0).take(place.min(BEGINNING as u64)), kernel)?;
+    kernel.sync_all()?;
+    kernel.seek(SeekFrom::Start(0))?;
+    Ok(())
 }
 
 /// Where a file of an update goes.

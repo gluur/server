@@ -1,19 +1,19 @@
 //! A simulated device with two systems on its card, and the boot loader that chooses between them. Everything is a file in one folder.
 //!
-//! The form of the mark and of the systems exists only here. A real board has its own.
+//! The form of the systems exists only here. The mark is the one of our boot loader, in a file of its own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use gluur_core::board::{Mark, Slot, Start, TwoSystems};
+use gluur_core::board::{How, Mark, Slot, Start, TwoSystems};
+use gluur_core::mark;
 
 const KERNEL: &[u8] = b"KERNEL\n";
 const SYSTEM: &[u8] = b"SYSTEM\n";
 /// `SYSTEM`, the version in 64 bytes, the length and a checksum of the program.
 const HEAD: usize = SYSTEM.len() + 64 + 8 + 8;
-const MARK: &[u8] = b"GLUUR MARK\n";
 
 /// The size of the simulated places.
 pub const PLACES: [u64; 2] = [1 << 20, 64 << 20];
@@ -96,61 +96,52 @@ pub fn restart_file(folder: &Path) -> PathBuf {
     folder.join("restart")
 }
 
+/// It is there after the server told the guard that the system stays.
+pub fn stays_file(folder: &Path) -> PathBuf {
+    folder.join("stays")
+}
+
 /// The server of the system that the boot loader started.
 pub fn program_file(folder: &Path) -> PathBuf {
     folder.join("program")
 }
 
-/// Each copy has a sector of its own.
-const SECTOR: usize = 512;
+/// While this file is there, the boot loader cannot write the mark.
+pub fn stuck_file(folder: &Path) -> PathBuf {
+    folder.join("stuck")
+}
 
-/// The copies with their numbers, and `None` for a damaged one.
-fn copies(folder: &Path) -> io::Result<[Option<(u32, Mark)>; 2]> {
+fn copies(folder: &Path) -> io::Result<[Option<mark::Copy>; 2]> {
     let mut data = fs::read(mark_file(folder)).or_else(|e| match e.kind() {
         io::ErrorKind::NotFound => Ok(Vec::new()),
         _ => Err(e),
     })?;
-    data.resize(2 * SECTOR, 0);
-    let read = |at: usize| {
-        let data = &data[at..at + SECTOR];
-        let n = MARK.len() + 6;
-        let good = data.starts_with(MARK) && checksum(&data[..n]) == data[n..n + 8];
-        let rest = &data[MARK.len()..n];
-        let kept = [Slot::A, Slot::B][usize::from(rest[4] == 1)];
-        let once = rest[5] == 1;
-        let number = u32::from_le_bytes(rest[..4].try_into().ok()?);
-        good.then_some((number, Mark { kept, once }))
-    };
-    Ok([read(0), read(SECTOR)])
+    data.resize(2 * mark::SIZE, 0);
+    let (a, b) = data.split_at(mark::SIZE);
+    Ok([mark::read(a), mark::read(b)])
 }
 
-/// Replaces the older or damaged copy, so that the other one stays whole until this one is.
-fn write_mark(folder: &Path, mark: Mark) -> io::Result<()> {
-    let numbers = copies(folder)?.map(|c| c.map(|c| c.0));
-    let place = usize::from(numbers[1] < numbers[0]);
-    let number = numbers.into_iter().flatten().max().unwrap_or(0) + 1;
-    let mut data = MARK.to_vec();
-    data.extend(number.to_le_bytes());
-    data.extend([mark.kept as u8, mark.once.into()]);
-    data.extend(checksum(&data));
-    data.resize(SECTOR, 0);
+fn write_mark(folder: &Path, new: Mark) -> io::Result<()> {
     let mut o = OpenOptions::new();
     let f = o.write(true).create(true).truncate(false);
     let f = f.open(mark_file(folder))?;
-    f.write_all_at(&data, (place * SECTOR) as u64)?;
-    f.sync_all()
+    for (place, data) in mark::writes(&copies(folder)?, new) {
+        f.write_all_at(&data, (place * mark::SIZE) as u64)?;
+        f.sync_all()?;
+    }
+    Ok(())
 }
 
 /// The power goes while the mark is written.
 pub fn tear_mark(folder: &Path) -> io::Result<()> {
-    let numbers = copies(folder)?.map(|c| c.map(|c| c.0));
-    let place = usize::from(numbers[1] < numbers[0]);
+    let place = mark::newest(&copies(folder)?).map_or(0, |n| 1 - n);
     let f = OpenOptions::new().write(true).open(mark_file(folder))?;
-    f.write_all_at(b"torn", (place * SECTOR) as u64)
+    f.write_all_at(b"torn", (place * mark::SIZE) as u64)
 }
 
 fn read_mark(folder: &Path) -> io::Result<Mark> {
-    let newest = copies(folder)?.into_iter().flatten().max_by_key(|c| c.0);
+    let all = copies(folder)?;
+    let newest = mark::newest(&all).and_then(|n| all[n]);
     let newest = newest.map(|c| c.1);
     newest.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the mark is damaged"))
 }
@@ -159,32 +150,24 @@ fn read_mark(folder: &Path) -> io::Result<Mark> {
 /// hand can help.
 pub fn boot(folder: &Path) -> io::Result<Start> {
     let _ = fs::remove_file(restart_file(folder));
+    let _ = fs::remove_file(stays_file(folder));
     loop {
         let mark = read_mark(folder).unwrap_or(Mark {
             kept: Slot::A,
             once: false,
         });
-        let kept = Start {
-            running: mark.kept,
-            trial: false,
+        let start = |running, how| Start { running, how };
+        let kept = start(mark.kept, How::Kept);
+        let once = Mark {
+            once: false,
+            ..mark
         };
-        let other = Start {
-            running: mark.kept.other(),
-            trial: mark.once,
-        };
-        if mark.once {
-            write_mark(
-                folder,
-                Mark {
-                    once: false,
-                    ..mark
-                },
-            )?;
-        }
-        let order = if mark.once {
-            [other, kept]
+        // If it cannot forget the trial, there is none, or it would come again and again.
+        let trial = mark.once && !stuck_file(folder).exists() && write_mark(folder, once).is_ok();
+        let order = if trial {
+            [start(mark.kept.other(), How::Trial), kept]
         } else {
-            [kept, other]
+            [kept, start(mark.kept.other(), How::Other)]
         };
         let loads = |s: &Start| {
             let mut head = [0; KERNEL.len()];
@@ -195,7 +178,7 @@ pub fn boot(folder: &Path) -> io::Result<Start> {
             return Err(io::Error::other("no kernel can be loaded"));
         };
         let Some((version, program)) = unpack(&place(folder, start.running, "system")) else {
-            if start.trial {
+            if start.how == How::Trial {
                 // The kernel finds no system and stops, and the device restarts.
                 continue;
             }
@@ -207,8 +190,7 @@ pub fn boot(folder: &Path) -> io::Result<Start> {
         let mut f = o.write(true).create_new(true).mode(0o755).open(&file)?;
         f.write_all(&program)?;
         fs::write(folder.join("version"), version)?;
-        let trial = if start.trial { " trial" } else { "" };
-        let text = format!("{}{trial}", start.running.name());
+        let text = format!("{} {}", start.running.name(), start.how.name());
         fs::write(folder.join("start"), text)?;
         return Ok(start);
     }
@@ -223,14 +205,15 @@ pub struct SimSystems {
 impl SimSystems {
     pub fn open(folder: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(folder.join("start"))?;
-        let (slot, trial) = match text.strip_suffix(" trial") {
-            Some(s) => (s, true),
-            None => (&text[..], false),
-        };
-        let running = Slot::from_name(slot).ok_or_else(|| io::Error::other("no such system"))?;
+        let start = text.split_once(' ').and_then(|(slot, how)| {
+            Some(Start {
+                running: Slot::from_name(slot)?,
+                how: How::from_name(how)?,
+            })
+        });
         Ok(SimSystems {
             folder: folder.to_owned(),
-            start: Start { running, trial },
+            start: start.ok_or_else(|| io::Error::other("no such system"))?,
         })
     }
 }
@@ -260,6 +243,10 @@ impl TwoSystems for SimSystems {
             io::Result::Ok(f)
         };
         Ok([open("kernel")?, open("system")?])
+    }
+
+    fn stays(&mut self) -> io::Result<()> {
+        fs::write(stays_file(&self.folder), "")
     }
 
     fn restart(&mut self) -> io::Result<()> {

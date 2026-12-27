@@ -14,8 +14,11 @@ pub fn run(args: &[&str]) -> io::Result<()> {
         }
         ["start", folder] => {
             let s = boot(Path::new(folder))?;
-            let trial = if s.trial { ", on trial" } else { "" };
-            println!("the boot loader starts {}{trial}", s.running.name());
+            println!(
+                "the boot loader starts {}: {}",
+                s.running.name(),
+                s.how.name()
+            );
             Ok(())
         }
         ["parts", version, program, to_kernel, to_system] => {

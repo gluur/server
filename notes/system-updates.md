@@ -1,7 +1,7 @@
 # Updates of the whole system
 
-Date: 2026-12-27. **Everything here ran in the simulation only.** No board has the two systems yet: `board-sim` is the only one that implements `TwoSystems`. Other boards offer
-updates of the server alone, as before.
+Date: 2026-12-27. **No real board ran this yet.** `board-sim` and `board-sg2002` implement `TwoSystems`. The one for the SG2002 (NanoKVM Cube and PCIe) ran in a virtual machine only,
+with the driver for a real SD card. Other boards, and cards with another layout, offer updates of the server alone, as before.
 
 The card has two complete systems, A and B. An update overwrites the one that does not run. The device starts it once, on trial. It stays when somebody logs in and the page
 connects within 10 minutes. If not, the device restarts into the one before. For updates of the server alone, see `milestone-6.md`.
@@ -25,10 +25,10 @@ gluur-sign prepare --system 1.3.0 1.2.0 nanokvm-cube update.tosign KERNEL_FILE S
 1. The role `update` reads the list and checks the signature, the board and the versions. Nothing was opened before that.
 2. It tells the starting process the two sizes. That one looks whether this system may be overwritten now, and whether both parts fit. Only then it opens the two places and hands
    them over. The role cannot open anything outside of its folder itself.
-3. Each part goes straight from the network to its place. Every 4 MB are stored before the next ones come, so the memory does not fill. The first 4 KB of the kernel are held back:
-   there are zeros in their place.
+3. Each part goes straight from the network to its place. Every 4 MB are stored before the next ones come, so the memory does not fill.
+   Before all that, zeros are stored in place of the first 4 KB of the old kernel, and those of the new one are held back.
 4. The role drops what the memory still has of the parts, reads them from the card, and compares the SHA-256.
-5. Only then it writes the beginning of the kernel. **So a system that was not checked cannot start**, whatever the mark says.
+5. Only then it writes the beginning of the kernel, and checks it again. If that is wrong, there are zeros again. **So a system that was not checked cannot start**, whatever the mark says.
 6. The server ends. When none of its processes is left that could still write to that system, the launcher marks it for one start, and the device restarts.
 
 From step 2 on, the other system does not count as whole, so nobody can go back to it. That is written down before the first byte.
@@ -40,6 +40,28 @@ needs nothing from the new system. If it cannot clear `once`, it must start the 
 
 The mark needs two copies, each with a number and a checksum, and only the older one is replaced. Then a power cut never leaves none. That matters most when B is kept: without a mark,
 the boot loader takes A, and that is the new one then. If that happens all the same, the server sees from its notes that this is a trial, and marks B again.
+
+### When nobody chose the system that runs
+
+If the kernel of the kept system cannot be loaded, the boot loader starts the other one and does not change the mark. Then:
+
+- The page says it. Nothing is stored about which system starts, so the kept one runs again if it was only a bad moment.
+- No system can be installed, so neither of the two is overwritten.
+- When somebody logs in and the page connects, the system that runs becomes the kept one. From then on an update can overwrite the broken one.
+- If nobody does, nothing happens. There is no time limit and no restart, because there is nothing better to start.
+
+### When the trial comes later
+
+If the boot loader cannot store that the trial is over, it starts the kept system, and tries again at the next start. The page says that the new system is installed and waits. Until then
+no other one can be installed.
+
+### The form
+
+`gluur-core/src/mark.rs` has it, for the simulation and for the SG2002. Each copy has 512 bytes: a CRC-32 (as in zlib, the lowest byte first) of the rest, then `gluur_mark=1`,
+`gluur_n=0x1c`, `gluur_keep=a` and `gluur_once=no`, each with a zero byte at its end, and zeros. The higher number counts, and with the same number the first copy.
+
+A new mark gets the next number. From 0xffff0000 on, the numbers begin again: first 1 in the copy that does not count, and then 2 in the other one. After each step the old or the new
+mark counts. The limit is far below the largest number, so that the boot loader always finds a next one. Nobody will see that in practice.
 
 `systems.toml`, beside the versions, is only for us: which of the two are whole, which one is on trial and since when, and what went wrong. When it is lost, the mark counts.
 The time of a trial is the one since the start of the device, so neither the clock nor a restart of the server makes it longer.
@@ -54,6 +76,8 @@ The time of a trial is the one since the start of the device, so neither the clo
 | Both copies of the mark are damaged | A starts. The page says so, the mark is put right, and the owner can go to B again. If A is the new one, it is on trial |
 | It cannot be stored that somebody used the new system | it is tried again every minute. If the device restarts before, the old one starts, and the page says why |
 | The new system has another version than its update said | the device restarts into the old one |
+| The kernel of the kept system cannot be loaded | the other one runs and stays when somebody uses it, see above |
+| The boot loader cannot store that the trial is over | the kept one starts, and the new one at a later start |
 | Going back | the system before is on trial too. If it does not work any more, this one comes back |
 
 A test cuts the power at each step that stores something, with one or both copies of the mark damaged, and checks each time that a whole system runs and that the next update works.
@@ -137,9 +161,38 @@ The form of the list:
 
 The list does not exist yet. Until then the page says that it cannot be read.
 
+## On the SG2002
+
+`board-sg2002/src/systems.rs`. The boot loader says in `/proc/cmdline` what runs: `gluur.system=a` or `b`, and `gluur.start=kept`, `trial` or `other`. Without `gluur.system` it is an older
+image, and only the server can be updated. If the words are there but not clear, there are no updates at all.
+
+| Part | Partition | First sector | Sectors |
+|---|---|---|---|
+| Mark, first and second copy | none | 0x18000 and 0x18400 | 1 each |
+| Kernel of A and of B | 5 and 6 | 0x99000 and 0xa1000 | 0x8000 |
+| System A and B | 2 and 7 | not checked | 0x80000 |
+
+- At the start and before each write, the number, start and size of these partitions are compared with this table. None of them may overlap another partition, and the mark must be outside of all.
+  If anything differs, only the server can be updated, and the log says why.
+- Each opened file must be the device that the kernel names for that partition.
+- The system that runs is never opened for writing. The other one is opened with `O_EXCL`, which fails while it is mounted. Its kernel is opened only after that.
+- After the mark is written and stored, it is read back from the card, and not from what the memory has of it.
+
+| Option | Normally | What it is |
+|---|---|---|
+| `--card` | `/dev/mmcblk0` | the card |
+| `--system-version` | `/etc/gluur-system-version` | one line with the version of the system, such as `1.3.0`, the same as in its update |
+| `--system-stays` | `/run/gluur-system-stays` | the server makes this file when a system on trial stays |
+| `--restart-with` | `/sbin/reboot` | a program without arguments that restarts the device in order, and by force if that takes too long |
+
+**The guard** outside of the server is needed only when `gluur.start=trial`. If the file of `--system-stays` is not there about 15 minutes after the start, it restarts the device, by
+force if needed. The folder must be empty after each start, as `/run` is. With `kept` and `other` the guard must do nothing, or the device would restart again and again.
+
+**The restart:** the server waits up to 3 minutes for it. If the device still runs then, or the program ends with an error, the server ends with an error, and the system must start it again.
+
 ## What a real board needs
 
-- From the boot loader, for this start: which system runs, and whether it is a trial.
+- From the boot loader, for this start: which system runs, and whether it is kept, a trial, or only there because the kept one cannot be loaded.
 - A file in the system with its version.
 - The mark in two copies with a number and a checksum, for us and for the boot loader.
 - The places of both systems and of both kernels, which cannot be opened while they are in use.
@@ -147,4 +200,7 @@ The list does not exist yet. Until then the page says that it cannot be read.
 - **Something outside of the server that restarts the device when a system on trial never starts its server.** Otherwise nothing ends that trial, except pulling the plug.
 - For the role `look`: the user 8107, a readable `/etc/resolv.conf`, and the right time.
 
-**Not tested:** the real site and the real list; any real card, boot loader or restart; the time that an update needs on a card; a card that lies about what it has stored.
+`tools/test-systems.sh` tests the part for the SG2002 with the program and the chip of the card, on an SD card that QEMU simulates. The driver, the partitions and the mounts are those of
+Linux. The boot loader is `tools/card.py`, written from the description of the mark alone.
+
+**Not tested:** the real site and the real list; any real card, boot loader, guard or restart; the time that an update needs on a card; a card that lies about what it has stored.

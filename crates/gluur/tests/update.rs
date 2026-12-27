@@ -62,7 +62,7 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         i,
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": false,
-            "system": null, "system_before": null, "system_failed": null, "why": null,
+            "system": null, "system_before": null, "system_failed": null, "why": null, "system_unchosen": false,
             "look": { "on": false, "worked": null, "found": [] }
         })
     );
@@ -366,13 +366,13 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
         i,
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": true,
-            "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null,
+            "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null, "system_unchosen": false,
             "look": { "on": false, "worked": null, "found": [] }
         })
     );
     assert_eq!(put_system(&mut c, "1.2.0").await.1["error"], "trial");
     drop(c.page().await);
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
     assert_eq!(info(&mut c).await["trial"], false);
     d.power_cut();
     let mut c = d.login().await;
@@ -387,7 +387,7 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
         (&json!("1.0.0"), &json!("9.0.1"), &json!(this()))
     );
     drop(c.page().await);
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
 }
 
 /// Nobody can open the page, or the power goes before somebody did.
@@ -434,6 +434,41 @@ async fn a_new_system_that_does_not_work_goes_away() {
             (&json!("1.0.0"), &json!(version), &json!("start"))
         );
     }
+}
+
+/// The kernel of the system in use cannot be loaded any more. The one before runs, and stays when somebody uses it.
+#[tokio::test]
+async fn the_owner_hears_that_the_other_system_runs() {
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+    d.restarts();
+    let c = d.login().await;
+    drop(c.page().await);
+    d.says("start: this system works and stays", 1);
+    let kernel = d.card.as_ref().unwrap().0.join("b.kernel");
+    let mut data = std::fs::read(&kernel).unwrap();
+    data[..100].fill(0);
+    std::fs::write(&kernel, data).unwrap();
+    d.power_cut();
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["system"], &i["system_unchosen"], &i["trial"]),
+        (&json!("1.0.0"), &json!(true), &json!(false))
+    );
+    assert_eq!(
+        (&i["system_failed"], &i["why"]),
+        (&json!("1.1.0"), &json!("later"))
+    );
+    // Without the page nothing is overwritten.
+    assert_eq!(put_system(&mut c, "1.2.0").await.1["error"], "trial");
+    drop(c.page().await);
+    d.says("start: this system works and stays", 1);
+    assert_eq!(put_system(&mut c, "1.2.0").await.0, StatusCode::OK);
+    d.restarts();
+    let mut c = d.login().await;
+    assert_eq!(info(&mut c).await["system"], "1.2.0");
 }
 
 /// The processes that have this in their command line.
@@ -483,7 +518,7 @@ async fn a_restart_of_the_server_is_not_the_end_of_the_trial() {
     let i = info(&mut c).await;
     assert_eq!((&i["system"], &i["trial"]), (&json!("1.1.0"), &json!(true)));
     drop(c.page().await);
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
     assert_eq!(put_system(&mut c, "1.1.0").await.1["error"], "old");
 }
 
@@ -539,7 +574,7 @@ async fn nobody_goes_back_to_a_system_that_is_being_overwritten() {
     d.restarts();
     let mut c = d.login().await;
     drop(c.page().await);
-    d.says("start: the new system works and stays", 1);
+    d.says("start: this system works and stays", 1);
 
     let new = system("1.2.0", SERVER, "sim", parts("1.2.0", program()), 0);
     let (last, first) = new.split_last().unwrap();

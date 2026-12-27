@@ -15,7 +15,7 @@ use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gluur_core::board::{Mark, Slot, TwoSystems};
+use gluur_core::board::{How, Mark, Slot, TwoSystems};
 use serde::{Deserialize, Serialize};
 
 use crate::package::Problem;
@@ -44,10 +44,12 @@ pub enum Why {
     Storage,
     /// The version in it is not the one that the update said.
     Wrong,
+    /// It is not lost: the boot loader could not store that this is a trial, so it starts later. This is never in the notes.
+    Waits,
 }
 
 impl Why {
-    pub const ALL: [Why; 8] = [
+    pub const ALL: [Why; 9] = [
         Why::Never,
         Why::Start,
         Why::Restart,
@@ -56,6 +58,7 @@ impl Why {
         Why::Later,
         Why::Storage,
         Why::Wrong,
+        Why::Waits,
     ];
 
     pub fn name(self) -> &'static str {
@@ -68,6 +71,7 @@ impl Why {
             Why::Later => "later",
             Why::Storage => "storage",
             Why::Wrong => "wrong",
+            Why::Waits => "waits",
         }
     }
 }
@@ -110,6 +114,9 @@ pub struct Status {
     pub failed: Option<Failed>,
     /// How long this one is still on trial.
     pub trial: Option<Duration>,
+    /// Nobody chose this one: the kept one could not be started. It stays if somebody uses it, but nothing happens if nobody does, because
+    /// there is nothing better to start.
+    pub unchosen: bool,
 }
 
 pub struct Systems {
@@ -154,6 +161,16 @@ impl Systems {
         save(&self.folder, NOTES, notes)
     }
 
+    /// The process that starts the versions and the one that hands out the places both change the notes, and each must see what the other one
+    /// did. Without this file, the notes cannot be stored either.
+    fn lock(&self) -> Option<File> {
+        let mut o = std::fs::OpenOptions::new();
+        let f = o.write(true).create(true).truncate(false);
+        let f = f.open(self.folder.join("systems.lock")).ok()?;
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
+        Some(f)
+    }
+
     fn try_save(&self, notes: &Notes) {
         if let Err(e) = self.save(notes) {
             log(format!("cannot note how the update went: {e}"));
@@ -168,7 +185,10 @@ impl Systems {
     /// Whether this start is on trial and nobody has used it yet.
     fn is_on_trial(&self, notes: &Notes) -> bool {
         let s = self.board.start();
-        let tried = s.trial
+        if s.how == How::Other {
+            return false;
+        }
+        let tried = s.how == How::Trial
             || notes
                 .trial
                 .as_ref()
@@ -176,6 +196,14 @@ impl Systems {
         // With a damaged mark the boot loader may have started the new one without knowing that this is a trial. Nobody knows whether it was
         // kept, and then it is safe to say that it was not.
         tried && self.board.mark().map_or(true, |m| m.kept != s.running)
+    }
+
+    /// Whether this one runs only because the kept one does not start, and nobody has used it yet.
+    fn is_unchosen(&self, notes: &Notes) -> bool {
+        let s = self.board.start();
+        let kept = self.board.mark().map(|m| m.kept == s.running);
+        // Without a mark, the boot loader takes A as the kept one, and then only it can say that this is not so.
+        !self.is_on_trial(notes) && !kept.unwrap_or(s.how != How::Other)
     }
 
     /// Whether the system on trial is not what the update said. That is a mistake in the making of a release.
@@ -195,6 +223,8 @@ impl Systems {
         let old = self.notes();
         let mut notes = old.clone();
         let trial = self.is_on_trial(&old);
+        let unchosen = self.is_unchosen(&old);
+        let mut waits = false;
         // What should start next time, as long as nobody decides anything.
         let good = if trial {
             start.running.other()
@@ -202,7 +232,16 @@ impl Systems {
             start.running
         };
         match self.board.mark() {
+            // The mark stays: perhaps the other one starts next time.
+            _ if unchosen => {
+                log("the system that should run could not be started, so this one runs");
+                if let Some(version) = *notes.whole(start.running.other()) {
+                    let why = Why::Later;
+                    notes.failed = Some(Failed { version, why });
+                }
+            }
             Ok(m) if m.kept == good && !(m.once && trial) => {
+                waits = m.once;
                 // With `once` a new system still waits for the restart of the device.
                 if !trial && !m.once {
                     notes.settle(start.running);
@@ -211,8 +250,7 @@ impl Systems {
             m => {
                 match m {
                     Err(e) => log(format!("cannot read which system starts: {e}")),
-                    Ok(_) if trial => log("the boot loader did not forget the trial"),
-                    Ok(_) => log("the system that should run could not be started"),
+                    Ok(_) => log("the boot loader did not forget the trial"),
                 }
                 if !trial {
                     notes.settle(start.running);
@@ -252,32 +290,60 @@ impl Systems {
             let gone = Duration::from_secs(now.saturating_sub(began));
             left = Some(trial_time.saturating_sub(gone));
             notes.trial = Some(t);
-        } else {
+        } else if !unchosen {
             *notes.whole(start.running) = version;
+            // It starts again after all.
+            let again = |f: &Failed| f.why == Why::Later && Some(f.version) == version;
+            notes.failed = notes.failed.filter(|f| !again(f));
+            if start.how == How::Trial {
+                // Perhaps the server ended before it could say that.
+                self.tell_guard();
+            }
         }
         if notes != old {
             self.try_save(&notes);
         }
         let before = *notes.whole(start.running.other());
+        if waits && let Some(t) = &notes.trial {
+            log("the boot loader could not start the new system yet");
+            let (version, why) = (t.version, Why::Waits);
+            notes.failed = Some(Failed { version, why });
+        }
         Status {
             slot: start.running,
             version,
             before,
             failed: notes.failed,
             trial: left,
+            unchosen,
         }
     }
 
-    /// Somebody uses the system on trial, so it stays. After an error it is gone at the next restart, and this can be tried again.
+    fn tell_guard(&mut self) {
+        if let Err(e) = self.board.stays() {
+            log(format!(
+                "cannot tell the guard that the system stays, so it may restart the device once: {e}"
+            ));
+        }
+    }
+
+    /// Somebody uses the system on trial, or the one that nobody chose, so it stays. After an error it is gone at the next restart, and this can be tried again.
     pub fn keep(&mut self) -> io::Result<()> {
+        let _lock = self.lock();
         let mut notes = self.notes();
-        if !self.is_on_trial(&notes) {
+        let trial = self.is_on_trial(&notes);
+        if !trial && !self.is_unchosen(&notes) {
             return Ok(());
         }
         let kept = self.board.start().running;
         if let Err(e) = self.board.set_mark(Mark { kept, once: false }) {
-            self.give_up(Why::Storage);
+            if trial {
+                self.leave(Why::Storage);
+            }
             return Err(e);
+        }
+        if trial {
+            self.tell_guard();
         }
         // If the power goes here, the next start does the same.
         notes.settle(kept);
@@ -289,6 +355,11 @@ impl Systems {
     /// The system on trial does not stay. The device must restart after this, but only with `true`: otherwise the card cannot store that the other
     /// one should start, and this one would start again and again.
     pub fn give_up(&mut self, why: Why) -> bool {
+        let _lock = self.lock();
+        self.leave(why)
+    }
+
+    fn leave(&mut self, why: Why) -> bool {
         let mut notes = self.notes();
         // If somebody used it, that is not the reason.
         if let Some(t) = &mut notes.trial
@@ -297,11 +368,21 @@ impl Systems {
             t.why = why;
             self.try_save(&notes);
         }
+        self.mark_other().is_ok()
+    }
+
+    /// Makes sure that the other system starts next time.
+    fn mark_other(&mut self) -> io::Result<()> {
         let other = Mark {
             kept: self.board.start().running.other(),
             once: false,
         };
-        self.board.mark().is_ok_and(|m| m == other) || self.board.set_mark(other).is_ok()
+        // If this is no trial for the boot loader, it did not find the mark that we find. So write it again, to the other place.
+        let known = self.board.start().how == How::Trial;
+        if known && self.board.mark().is_ok_and(|m| m == other) {
+            return Ok(());
+        }
+        self.board.set_mark(other)
     }
 
     /// Opens the places of the system that does not run, for parts of these sizes. From now on that system is not whole, and nobody can go
@@ -311,6 +392,7 @@ impl Systems {
             gluur_core::log!("update: {e}");
             Problem::Storage
         };
+        let _lock = self.lock();
         let running = self.board.start().running;
         // Otherwise the other one is what starts next time, and must not be touched.
         let mark = self.board.mark().map_err(storage)?;
@@ -369,9 +451,10 @@ impl Systems {
     pub fn back(&mut self) -> io::Result<bool> {
         let mut notes = self.notes();
         if self.is_on_trial(&notes) {
+            self.mark_other()?;
             // The owner gives up, so there is nothing to explain.
             notes.trial = None;
-            self.save(&notes)?;
+            self.try_save(&notes);
             return Ok(true);
         }
         let other = self.board.start().running.other();
@@ -411,7 +494,9 @@ mod tests {
     use crate::package::tests::{Dir, With, our_key, system};
     use crate::package::{Device, Installed, install};
     use crate::tests::{cut_power_after, power};
-    use board_sim::systems::{self as sim, SimSystems, boot, image, kernel, make, mark_file};
+    use board_sim::systems::{
+        self as sim, SimSystems, boot, image, kernel, make, mark_file, stays_file, stuck_file,
+    };
     use gluur_core::board::Start;
     use std::fs;
     use std::io::Read;
@@ -458,6 +543,9 @@ mod tests {
         }
         fn open_other(&self) -> io::Result<[File; 2]> {
             self.0.open_other()
+        }
+        fn stays(&mut self) -> io::Result<()> {
+            self.0.stays()
         }
         fn restart(&mut self) -> io::Result<()> {
             self.0.restart()
@@ -564,6 +652,7 @@ mod tests {
             before: None,
             failed: None,
             trial: None,
+            unchosen: false,
         };
         assert_eq!(status, first);
         assert!(!s.back().unwrap());
@@ -573,7 +662,17 @@ mod tests {
         c.install(&mut s, "2.0.0").unwrap();
         assert!(!c.notes.0.join("b").exists());
         // A start of the server alone changes nothing.
-        assert_eq!(c.systems().begin(TIME), first);
+        let waits = Some(Failed {
+            version: v("2.0.0"),
+            why: Why::Waits,
+        });
+        assert_eq!(
+            c.systems().begin(TIME),
+            Status {
+                failed: waits,
+                ..first
+            }
+        );
 
         let (mut s, status) = c.start();
         assert_eq!((status.slot, status.version), (Slot::B, Some(v("2.0.0"))));
@@ -659,20 +758,115 @@ mod tests {
         notes.trial.as_mut().unwrap().why = Why::Never;
         s.save(&notes).unwrap();
         assert_eq!(c.start().1.failed.map(|f| f.why), Some(Why::Never));
-        // The same later, when it was in use for a while. This one is no trial, and stays.
+    }
+
+    /// The kernel of the kept system cannot be loaded, long after its trial.
+    #[test]
+    fn the_other_system_runs_but_is_not_chosen_until_somebody_uses_it() {
         let (c, mut s, _) = Card::on_trial();
         s.keep().unwrap();
+        let kernel_b = fs::read(c.card.0.join("b.kernel")).unwrap();
         c.spoil("b.kernel");
+        let lost = Some(Failed {
+            version: v("2.0.0"),
+            why: Why::Later,
+        });
         for _ in 0..3 {
-            let status = c.start().1;
+            let (mut s, status) = c.start();
             assert_eq!((status.version, status.trial), (Some(v("1.0.0")), None));
-            assert_eq!(status.failed.map(|f| f.why), Some(Why::Later));
+            assert_eq!((status.failed, status.unchosen), (lost, true));
+            assert_eq!(s.board.mark().unwrap().kept, Slot::B, "the mark stays");
+            // Neither of the two is overwritten now.
+            assert_eq!(s.open_other([1, 1]).err(), Some(Problem::Trial));
+            assert!(s.try_other(v("3.0.0")).is_err());
+            // The server alone starts again.
+            assert!(c.systems().begin(TIME).unchosen);
+        }
+        // It was only a bad moment.
+        fs::write(c.card.0.join("b.kernel"), &kernel_b).unwrap();
+        let status = c.start().1;
+        assert_eq!((status.version, status.unchosen), (Some(v("2.0.0")), false));
+        assert_eq!(status.failed, None);
+
+        c.spoil("b.kernel");
+        let (mut s, _) = c.start();
+        cut_power_after(Some(0));
+        assert!(s.keep().is_err());
+        cut_power_after(None);
+        assert_eq!(s.board.mark().unwrap().kept, Slot::B);
+        s.keep().unwrap();
+        assert!(!stays_file(&c.card.0).exists(), "no guard waits for that");
+        for _ in 0..2 {
+            let status = c.start().1;
+            assert_eq!((status.version, status.unchosen), (Some(v("1.0.0")), false));
+            assert_eq!(status.failed, lost, "the owner still hears that");
         }
         // An update puts it right.
         let (mut s, _) = c.start();
         c.install(&mut s, "2.0.1").unwrap();
         c.start().0.keep().unwrap();
         assert_eq!(c.version(), v("2.0.1"));
+    }
+
+    /// The mark is damaged and the kernel of A too, so B runs, and nobody knows what was kept.
+    #[test]
+    fn without_a_mark_and_without_a_kernel_b_is_not_chosen() {
+        let (c, mut s, _) = Card::on_trial();
+        s.keep().unwrap();
+        c.write("mark", b"x");
+        c.spoil("a.kernel");
+        let (mut s, status) = c.start();
+        assert_eq!((status.version, status.unchosen), (Some(v("2.0.0")), true));
+        assert!(s.open_other([1, 1]).is_err());
+        s.keep().unwrap();
+        assert!(!c.start().1.unchosen);
+        c.install(&mut c.start().0, "3.0.0").unwrap();
+        assert_eq!(c.version(), v("3.0.0"));
+    }
+
+    /// The boot loader cannot store that the trial is over before it begins. So it comes at a later start.
+    #[test]
+    fn a_trial_can_come_later() {
+        let c = Card::new();
+        let (mut s, _) = c.start();
+        c.install(&mut s, "2.0.0").unwrap();
+        fs::write(stuck_file(&c.card.0), "").unwrap();
+        for _ in 0..2 {
+            let (mut s, status) = c.start();
+            assert_eq!((status.version, status.trial), (Some(v("1.0.0")), None));
+            assert_eq!(status.failed.map(|f| f.why), Some(Why::Waits));
+            assert_eq!(status.before, None);
+            assert_eq!(s.open_other([1, 1]).err(), Some(Problem::Trial));
+            s.keep().unwrap();
+        }
+        // And in this one the kernel of the kept system does not load either.
+        let kernel_a = fs::read(c.card.0.join("a.kernel")).unwrap();
+        c.spoil("a.kernel");
+        let status = c.start().1;
+        assert_eq!((status.version, status.unchosen), (Some(v("2.0.0")), true));
+        fs::write(c.card.0.join("a.kernel"), kernel_a).unwrap();
+        fs::remove_file(stuck_file(&c.card.0)).unwrap();
+        let (mut s, status) = c.start();
+        assert_eq!(status.version, Some(v("2.0.0")));
+        assert!(status.trial.is_some());
+        s.keep().unwrap();
+        assert_eq!(c.version(), v("2.0.0"));
+    }
+
+    #[test]
+    fn the_guard_hears_when_a_system_on_trial_stays() {
+        let (c, mut s, _) = Card::on_trial();
+        let file = stays_file(&c.card.0);
+        assert!(!file.exists());
+        s.keep().unwrap();
+        assert!(file.exists());
+        // The server ended between the two steps.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(c.systems().begin(TIME).trial, None);
+        assert!(file.exists());
+        let (c, mut s, _) = Card::on_trial();
+        s.give_up(Why::Unused);
+        assert!(!stays_file(&c.card.0).exists());
     }
 
     #[test]
@@ -804,6 +998,44 @@ mod tests {
         assert_eq!(c.version(), v("1.0.0"));
     }
 
+    /// A is new and runs because the mark is damaged, and nothing can be stored. The owner goes back.
+    #[test]
+    fn going_back_from_a_trial_is_sure_or_an_error() {
+        let (c, mut s, _) = Card::on_trial();
+        s.keep().unwrap();
+        c.install(&mut s, "3.0.0").unwrap();
+        c.write("mark", b"x");
+        boot(&c.card.0).unwrap();
+        let mut s = c.systems();
+        cut_power_after(Some(0));
+        assert!(s.begin(TIME).trial.is_some());
+        assert!(s.back().is_err());
+        assert!(s.begin(TIME).trial.is_some(), "it is still a trial");
+        cut_power_after(None);
+        assert!(s.back().unwrap());
+        assert_eq!(c.version(), v("2.0.0"));
+        // The notes cannot be stored, but the mark leads back.
+        let (c, mut s, _) = Card::on_trial();
+        fs::remove_dir_all(&c.notes.0).unwrap();
+        assert!(s.back().unwrap());
+        fs::create_dir(&c.notes.0).unwrap();
+        assert_eq!(c.version(), v("1.0.0"));
+    }
+
+    /// Somebody keeps the system while an update begins to overwrite the other one.
+    #[test]
+    fn two_processes_do_not_undo_what_the_other_one_notes() {
+        for _ in 0..20 {
+            let (c, _, _) = Card::on_trial();
+            std::thread::scope(|t| {
+                t.spawn(|| c.systems().keep().unwrap());
+                let mut s = c.systems();
+                while s.open_other([1, 1]).is_err() {}
+            });
+            assert_eq!(c.systems().begin(TIME).before, None);
+        }
+    }
+
     #[test]
     fn what_cannot_be_kept_now_can_be_kept_later() {
         let (c, mut s, _) = Card::on_trial();
@@ -911,6 +1143,8 @@ mod tests {
             let (mut s, status) = c.start();
             assert_eq!(status.trial, None, "cut {cuts}");
             assert_eq!(c.version(), status.version.unwrap(), "cut {cuts}");
+            // As if somebody opened the page.
+            s.keep().unwrap();
             if let Some(before) = status.before {
                 assert!(s.back().unwrap());
                 assert_eq!(c.version(), before, "cut {cuts}");

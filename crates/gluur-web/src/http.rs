@@ -876,6 +876,8 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "system_before": name(i.system_before),
         "system_failed": name(i.system_failed.map(|f| f.version)),
         "why": i.system_failed.map(|f| f.why.name()),
+        // The one that should run does not start.
+        "system_unchosen": i.system_unchosen,
         "look": app.look.show(),
     });
     Json(info).into_response()

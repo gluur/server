@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 gluur-core.workspace = true
 libc = "0.2"
-rustix = { workspace = true, features = ["mm"] }
+rustix = { workspace = true, features = ["mm", "param"] }
 
 [lints]
 workspace = true

@@ -104,11 +104,16 @@ impl Look {
 /// fill the memory.
 pub fn small_file(path: &Path) -> io::Result<String> {
     use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
-    if !file.metadata()?.is_file() {
+    use std::os::fd::AsRawFd;
+    // Only to open a device can already do something. So look first at what is there, and then open exactly that.
+    let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+    let kind = rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&found)?.st_mode);
+    if kind != rustix::fs::FileType::RegularFile {
         return Err(io::Error::other("this is not a file"));
     }
+    let again = format!("/proc/self/fd/{}", found.as_raw_fd());
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = std::fs::File::from(rustix::fs::open(again, flags, Mode::empty())?);
     let mut text = Vec::new();
     file.take(8192).read_to_end(&mut text)?;
     Ok(String::from_utf8_lossy(&text).into_owned())

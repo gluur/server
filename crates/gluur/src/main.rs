@@ -80,10 +80,15 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
+  --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
+  --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
+                             normally /run/gluur-system-stays
+  --restart-with <program>   restarts the device in order, and by force if that takes too long; normally /sbin/reboot
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
+  --card <device>            nanokvm-*: the card with the two systems; normally /dev/mmcblk0
   --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep card make` makes one
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
   --screen-minute <ms>       a minute of the time until the tiny screen turns off; normally 60000
@@ -161,6 +166,8 @@ pub struct Options {
     pub software_encoder: bool,
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
+    /// The real card with two systems, and what belongs to it.
+    pub card: board_sg2002::Card,
     /// The simulated card with two systems.
     pub systems: Option<PathBuf>,
     /// Whose signatures count for updates.
@@ -213,6 +220,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let (mut no_images, mut systems, mut look) = (false, None, None);
+    let mut card = board_sg2002::Card::default();
     let (mut video_input, mut software_encoder) = (None, false);
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
@@ -293,6 +301,10 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
             "--systems" => systems = Some(PathBuf::from(value)),
+            "--card" => card.disk = PathBuf::from(value),
+            "--system-version" => card.version = PathBuf::from(value),
+            "--system-stays" => card.stays = PathBuf::from(value),
+            "--restart-with" => card.restart = PathBuf::from(value),
             // Only builds for tests know this, so that nobody can make a released program accept a test key.
             "--update-key" if TEST_KEYS => {
                 let key = gluur_update::package::public_key(value);
@@ -378,6 +390,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         video_input,
         software_encoder,
         versions,
+        card,
         systems,
         update_keys: keys,
         trial_time,
