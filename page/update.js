@@ -110,6 +110,9 @@ function send(permit, file) {
 /** Why a system did not stay. @param {string} version @param {string} why */
 function reason(version, why) {
   switch (why) {
+    case "never": return `System ${version} was not started. The power was gone, or the card could not store that it should start. Install it again.`;
+    case "storage": return `System ${version} worked, but the card could not store that, so this one came back. The card may be worn out.`;
+    case "wrong": return `The update for system ${version} had another system in it, so this one came back. Tell the makers of Gluur.`;
     case "start": return `System ${version} did not start, so this one came back.`;
     case "restart": return `The device restarted before anybody used system ${version}, so this one came back.`;
     case "unused": return `Nobody logged in to system ${version} in time, so this one came back.`;
@@ -175,6 +178,8 @@ export async function hasFailed() {
 export async function install(file, password) {
   const p = await call("POST", "/api/update/permit", { password });
   if (!p.ok) return { problem: problem(p, "The password is not right."), system: false };
+  // If this one goes wrong in the same way as the last one, that is news too.
+  kept(SHOWN, null);
   step("Sending the update\u2026", 0);
   const r = await send(p.data.permit, file);
   step("");

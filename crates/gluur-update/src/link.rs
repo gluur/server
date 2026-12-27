@@ -150,10 +150,12 @@ impl Wish {
 }
 
 /// From the update role to the starting process of the same version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     /// The signature is right. Open the places for a kernel and a system of these sizes.
     Open([u64; 2]),
+    /// This key no longer counts, by its fingerprint.
+    Retire(String),
     /// This version of the server is installed.
     Server(Version),
     /// This system is written and checked.
@@ -161,9 +163,10 @@ pub enum Report {
 }
 
 impl Report {
-    pub fn text(self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Report::Open([k, s]) => format!("open {k} {s}"),
+            Report::Retire(f) => format!("retire {f}"),
             Report::Server(v) => format!("server {v}"),
             Report::System(v) => format!("system {v}"),
         }
@@ -173,6 +176,7 @@ impl Report {
         let words: Vec<&str> = text.split(' ').collect();
         match words[..] {
             ["open", k, s] => Some(Report::Open([k.parse().ok()?, s.parse().ok()?])),
+            ["retire", f] => Some(Report::Retire(f.into())),
             ["server", v] => Some(Report::Server(v.parse().ok()?)),
             ["system", v] => Some(Report::System(v.parse().ok()?)),
             _ => None,
@@ -257,7 +261,12 @@ mod tests {
             assert_eq!(Wish::read(bad), None);
         }
         let open = Report::Open([1, u64::MAX]);
-        for r in [open, Report::Server(new), Report::System(new)] {
+        for r in [
+            open,
+            Report::Retire("00ff".into()),
+            Report::Server(new),
+            Report::System(new),
+        ] {
             assert_eq!(Report::read(&r.text()), Some(r));
         }
         for bad in ["", "open", "open 1", "open 1 -1", "open 1 2 3", "system x"] {

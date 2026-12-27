@@ -526,3 +526,44 @@ async fn a_bad_system_changes_nothing() {
     assert_eq!(install(&mut c, good).await.0, StatusCode::OK);
     d.restarts();
 }
+
+/// A web role that was taken over could ask for that. If it worked, the device would start what was written only in part.
+#[tokio::test]
+async fn nobody_goes_back_to_a_system_that_is_being_overwritten() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut d = Device::with_systems("60");
+    let mut c = d.server.owner().await;
+    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+    d.restarts();
+    let mut c = d.login().await;
+    drop(c.page().await);
+    d.says("start: the new system works and stays", 1);
+
+    let new = system("1.2.0", SERVER, "sim", parts("1.2.0", program()), 0);
+    let (last, first) = new.split_last().unwrap();
+    let allowed = permit(&mut c).await;
+    let head = format!(
+        "PUT /api/update HTTP/1.1\r\nhost: {}\r\norigin: {}\r\ncookie: __Host-gluur={}\r\nupdate-permit: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        c.address,
+        c.origin(),
+        c.cookie.clone().unwrap(),
+        allowed,
+        new.len()
+    );
+    let mut upload = c.connect().await;
+    upload.write_all(head.as_bytes()).await.unwrap();
+    upload.write_all(first).await.unwrap();
+    upload.flush().await.unwrap();
+    for system in [true, false] {
+        let what = json!({ "password": PASSWORD, "system": system });
+        c.call("POST", "/api/update/back", Some(what)).await;
+    }
+    d.says("start: nobody can go back while an update is installed", 1);
+    upload.write_all(&[*last]).await.unwrap();
+    let mut answer = String::new();
+    let _ = upload.read_to_string(&mut answer).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    d.restarts();
+    let mut c = d.login().await;
+    assert_eq!(info(&mut c).await["system"], "1.2.0");
+}

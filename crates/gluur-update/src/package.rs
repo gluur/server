@@ -234,9 +234,9 @@ fn is_fingerprint(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The keys that no longer count on this device. Without the file there are none. A line that is damaged retires nothing: otherwise a
+/// The keys that no longer count on this device, for [`Device::retired`]. Without the file there are none. A line that is damaged retires nothing: otherwise a
 /// damaged disk would end all updates.
-fn retired(versions: &Path) -> Result<Vec<String>, Problem> {
+pub fn retired(versions: &Path) -> Result<Vec<String>, Problem> {
     let text = match fs::read(versions.join(RETIRED)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         t => t.map_err(Problem::writing)?,
@@ -247,7 +247,7 @@ fn retired(versions: &Path) -> Result<Vec<String>, Problem> {
 }
 
 /// Writes down that these keys no longer count, in one step that also survives a power cut.
-fn retire(versions: &Path, new: &[String]) -> Result<(), Problem> {
+pub fn retire(versions: &Path, new: &[String]) -> Result<(), Problem> {
     let mut all = retired(versions)?;
     let old = all.len();
     for n in new {
@@ -279,12 +279,17 @@ pub struct Device<'a> {
     pub system: Option<Version>,
     /// The folder with the versions of the server. With two systems it is the one of the system that runs.
     pub versions: &'a Path,
-    /// Where it is written down which keys no longer count. It is the same folder for both systems.
-    pub common: &'a Path,
+    /// The fingerprints of keys that no longer count.
+    pub retired: &'a [String],
 }
 
-/// Opens the places for a kernel and a system of these sizes.
-pub type Open<'a> = &'a mut dyn FnMut([u64; 2]) -> Result<[File; 2], Problem>;
+/// What the role that installs an update cannot do itself.
+pub trait Helper {
+    /// Opens the places for a kernel and a system of these sizes.
+    fn open(&mut self, sizes: [u64; 2]) -> Result<[File; 2], Problem>;
+    /// Writes down that these keys no longer count, for both systems. See [`retire`].
+    fn retire(&mut self, keys: &[String]) -> Result<(), Problem>;
+}
 
 /// What was installed. It does not run yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,11 +303,10 @@ pub enum Installed {
 pub fn install(
     from: &mut impl Read,
     device: &Device<'_>,
-    open: Open<'_>,
+    helper: &mut dyn Helper,
 ) -> Result<Installed, Problem> {
-    let gone = retired(device.common)?;
     let mut keys = device.keys.to_vec();
-    keys.retain(|k| !gone.contains(&fingerprint(k)));
+    keys.retain(|k| !device.retired.contains(&fingerprint(k)));
     let (list, text) = read_list(from, &keys)?;
     if !list.boards.iter().any(|b| b == device.board) {
         return Err(Problem::Board);
@@ -314,40 +318,105 @@ pub fn install(
         if new <= running || list.version < device.server {
             return Err(Problem::Old);
         }
-        write_system(from, &list, open)?;
-        retire(device.common, &list.retires)?;
+        write_system(from, &list, helper)?;
         return Ok(Installed::System(new));
     }
     if list.version <= device.server {
         return Err(Problem::Old);
     }
-    install_server(from, &list, &text, device)?;
+    install_server(from, &list, &text, device, helper)?;
     Ok(Installed::Server(list.version))
 }
 
+/// How much of a kernel is held back. No kernel can be loaded without its beginning.
+const BEGINNING: usize = 4096;
+
 /// Writes both parts to their places, and reads them back afterwards. The places are opened after everything else was checked.
-fn write_system(from: &mut impl Read, list: &List, open: Open<'_>) -> Result<(), Problem> {
+///
+/// The beginning of the kernel is written last, when everything else is right and on the card. So whatever happens before, and whoever marks
+/// this system for a start: it cannot start.
+fn write_system(from: &mut impl Read, list: &List, helper: &mut dyn Helper) -> Result<(), Problem> {
     let [kernel, system] = &list.files[..] else {
         return Err(Problem::Form);
     };
-    let mut places = open([kernel.size, system.size])?;
-    let parts = || [kernel, system].into_iter();
-    for (part, to) in parts().zip(&mut places) {
-        copy(from, part, to)?;
-    }
+    let [mut to_kernel, mut to_system] = helper.open([kernel.size, system.size])?;
+    let mut beginning = Vec::new();
+    let mut kernel_without = Hold {
+        to: &mut to_kernel,
+        first: &mut beginning,
+    };
+    copy(from, kernel, &mut kernel_without)?;
+    copy(from, system, &mut to_system)?;
     end(from)?;
-    for (part, place) in parts().zip(&mut places) {
-        read_back(place, part)?;
-    }
-    Ok(())
+    read_back(&mut to_kernel, kernel, &beginning)?;
+    read_back(&mut to_system, system, &[])?;
+    helper.retire(&list.retires)?;
+    let write = |place: &mut File| {
+        place.seek(SeekFrom::Start(0))?;
+        place.write_all(&beginning)?;
+        place.sync_all()
+    };
+    write(&mut to_kernel).map_err(Problem::writing)?;
+    read_back(&mut to_kernel, kernel, &[])
 }
 
-/// Whether the card has what we wrote to it. What the memory still has of it says nothing about that.
-fn read_back(place: &mut File, part: &Entry) -> Result<(), Problem> {
+/// Where a file of an update goes.
+trait Target: Write {
+    fn store(&mut self) -> io::Result<()>;
+}
+
+impl Target for File {
+    fn store(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+/// Writes zeros in place of the beginning, and keeps that.
+struct Hold<'a> {
+    to: &'a mut File,
+    first: &'a mut Vec<u8>,
+}
+
+impl Write for Hold<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let left = BEGINNING - self.first.len();
+        if left == 0 {
+            return self.to.write(data);
+        }
+        let data = &data[..data.len().min(left)];
+        self.to.write_all(&vec![0; data.len()])?;
+        self.first.extend(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
+impl Target for Hold<'_> {
+    fn store(&mut self) -> io::Result<()> {
+        self.to.store()
+    }
+}
+
+/// Whether the card has what we wrote to it. What the memory still has of it says nothing about that. The card has zeros where `held` belongs.
+fn read_back(place: &mut File, part: &Entry, held: &[u8]) -> Result<(), Problem> {
     let mut check = || -> io::Result<bool> {
         rustix::fs::fadvise(&*place, 0, None, rustix::fs::Advice::DontNeed)?;
         place.seek(SeekFrom::Start(0))?;
         let (mut data, mut left, mut hash) = (vec![0; BLOCK], part.size, Sha256::new());
+        if !held.is_empty() {
+            let zeros = data
+                .get_mut(..held.len())
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            place.read_exact(zeros)?;
+            if zeros.iter().any(|b| *b != 0) {
+                return Ok(false);
+            }
+            hash.update(held);
+            left = left.saturating_sub(held.len() as u64);
+        }
         while left > 0 {
             let part = &mut data[..left.min(BLOCK as u64) as usize];
             place.read_exact(part)?;
@@ -371,6 +440,7 @@ fn install_server(
     list: &List,
     text: &[u8],
     device: &Device<'_>,
+    helper: &mut dyn Helper,
 ) -> Result<(), Problem> {
     let (versions, running) = (device.versions, device.server);
     // Before anything is removed: an update that does not fit must not cost the way back.
@@ -383,7 +453,7 @@ fn install_server(
     let folder = versions.join(UNFINISHED);
     let result = fill(from, list, text, &folder).and_then(|()| {
         // Before the new version can run: also if that does not work, the key must not count any more.
-        retire(device.common, &list.retires)?;
+        helper.retire(&list.retires)?;
         let place = versions.join(list.version.to_string());
         let done = fs::rename(&folder, place).and_then(|()| File::open(versions)?.sync_all());
         done.map_err(Problem::writing)
@@ -464,7 +534,7 @@ fn tidy(versions: &Path, keep: Version) -> io::Result<()> {
 }
 
 /// Copies one file of an update and checks it. All of it is on the card afterwards.
-fn copy(from: &mut impl Read, part: &Entry, to: &mut File) -> Result<(), Problem> {
+fn copy(from: &mut impl Read, part: &Entry, to: &mut impl Target) -> Result<(), Problem> {
     let mut data = vec![0; BLOCK];
     let (mut left, mut waiting, mut hash) = (part.size, 0, Sha256::new());
     while left > 0 {
@@ -475,14 +545,14 @@ fn copy(from: &mut impl Read, part: &Entry, to: &mut File) -> Result<(), Problem
         left -= block.len() as u64;
         waiting += block.len() as u64;
         if waiting >= TOGETHER {
-            to.sync_data().map_err(Problem::writing)?;
+            to.store().map_err(Problem::writing)?;
             waiting = 0;
         }
     }
     if hex(&hash.finalize()) != part.sha256 {
         return Err(Problem::Damaged);
     }
-    to.sync_all().map_err(Problem::writing)
+    to.store().map_err(Problem::writing)
 }
 
 /// Nothing may follow after the last file.
@@ -666,6 +736,17 @@ pub(crate) mod tests {
 
     type Files<'a> = [(&'a str, &'a [u8])];
 
+    /// Does what the starting process does.
+    pub struct With<'a, F>(pub F, pub &'a Path);
+    impl<F: FnMut([u64; 2]) -> Result<[File; 2], Problem>> Helper for With<'_, F> {
+        fn open(&mut self, sizes: [u64; 2]) -> Result<[File; 2], Problem> {
+            (self.0)(sizes)
+        }
+        fn retire(&mut self, keys: &[String]) -> Result<(), Problem> {
+            retire(self.1, keys)
+        }
+    }
+
     /// On a device with one system.
     fn install(
         from: &mut impl Read,
@@ -680,9 +761,10 @@ pub(crate) mod tests {
             server,
             system: None,
             versions,
-            common: versions,
+            retired: &retired(versions)?,
         };
-        match super::install(from, &device, &mut |_| panic!("it has no systems"))? {
+        let open = |_| panic!("it has no systems");
+        match super::install(from, &device, &mut With(open, versions))? {
             Installed::Server(v) => Ok(v),
             i => panic!("{i:?}"),
         }
@@ -883,7 +965,7 @@ pub(crate) mod tests {
             fs::write(p, vec![0xee; size]).unwrap();
         }
         let mut opened = false;
-        let mut open = |sizes: [u64; 2]| {
+        let open = |sizes: [u64; 2]| {
             if sizes[0] > 3000 || sizes[1] > 5000 {
                 return Err(Problem::Large);
             }
@@ -897,9 +979,9 @@ pub(crate) mod tests {
             server: v(server),
             system: system.map(v),
             versions: &dir.0.join("a"),
-            common: &dir.0,
+            retired: &[],
         };
-        let r = super::install(&mut &u[..], &device, &mut open);
+        let r = super::install(&mut &u[..], &device, &mut With(open, &dir.0));
         let there = [&paths[0], &paths[1]].map(|p| fs::read(p).unwrap());
         (r, opened.then_some(there))
     }
@@ -945,7 +1027,15 @@ pub(crate) mod tests {
             let (r, there) = ask(&bad);
             assert!(r.is_err(), "byte {i}");
             assert_eq!(there.is_some(), i >= head, "byte {i}");
-            assert_eq!(ask(&u[..i]).0, Err(Problem::Cut), "cut at {i}");
+            if let Some([kernel, _]) = there {
+                assert_eq!(kernel[..50], [0; 50], "it could start, byte {i}");
+            }
+            let (r, there) = ask(&u[..i]);
+            assert_eq!(r, Err(Problem::Cut), "cut at {i}");
+            // The old kernel there cannot start any more either, as soon as something is written.
+            if let Some([kernel, _]) = there.filter(|_| i > head + 50) {
+                assert_eq!(kernel[..50], [0; 50], "cut at {i}");
+            }
         }
         assert_eq!(ask(&[&u[..], b"x"].concat()).0, Err(Problem::Damaged));
     }
@@ -968,20 +1058,27 @@ pub(crate) mod tests {
             size,
             sha256: hex(&Sha256::digest(vec![3; 300_000])),
         };
-        assert_eq!(read_back(&mut open(), &part(300_000)), Ok(()));
+        assert_eq!(read_back(&mut open(), &part(300_000), &[]), Ok(()));
         // Something behind it does not count, something missing does.
         assert_eq!(
-            read_back(&mut open(), &part(299_999)),
+            read_back(&mut open(), &part(299_999), &[]),
             Err(Problem::Written)
         );
         assert_eq!(
-            read_back(&mut open(), &part(300_001)),
+            read_back(&mut open(), &part(300_001), &[]),
             Err(Problem::Written)
         );
         use std::os::unix::fs::FileExt;
+        open().write_all_at(&[0; 9], 0).unwrap();
+        assert_eq!(read_back(&mut open(), &part(300_000), &[3; 9]), Ok(()));
+        for held in [&[4; 9][..], &[3; 8], &[3; 10], &[]] {
+            let r = read_back(&mut open(), &part(300_000), held);
+            assert_eq!(r, Err(Problem::Written));
+        }
+        open().write_all_at(&[3; 9], 0).unwrap();
         open().write_all_at(&[4], 299_999).unwrap();
         assert_eq!(
-            read_back(&mut open(), &part(300_000)),
+            read_back(&mut open(), &part(300_000), &[]),
             Err(Problem::Written)
         );
         // A real write to a device that is full.

@@ -270,7 +270,7 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 continue;
             }
             // Not for this role.
-            Some(ToRole::Buttons(_) | ToRole::Place(_) | ToRole::Part(_) | ToRole::NoParts(_)) => {
+            Some(ToRole::Buttons(_) | ToRole::Place(_) | ToRole::Part(_) | ToRole::Answer(_)) => {
                 continue;
             }
         };

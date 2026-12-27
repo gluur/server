@@ -101,7 +101,8 @@ impl Place {
             Role::Input | Role::Screen => options.state.join(NOTHING),
             Role::Drive => options.state.join(DRIVE),
             Role::Update => match &options.versions {
-                Some(f) => f.clone(),
+                // Not the servers of the other system, and not what is written down about both.
+                Some(f) => options.info.slot.map_or(f.clone(), |s| f.join(s.name())),
                 None => options.state.join(NOTHING),
             },
             Role::Net if options.is_simulated() => options.state.join("net"),

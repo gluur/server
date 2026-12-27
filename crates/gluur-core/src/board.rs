@@ -210,7 +210,7 @@ pub struct Start {
 pub struct Mark {
     /// Starts normally. If its kernel cannot be loaded, the other one starts.
     pub kept: Slot,
-    /// The next start uses the other one. The boot loader clears this **before** it starts it.
+    /// The next start uses the other one. The boot loader clears this **before** it starts it. If it cannot do that, it starts the kept one.
     pub once: bool,
 }
 
@@ -221,10 +221,11 @@ pub trait TwoSystems {
     /// The version of the system that runs, from a file in it.
     fn version(&self) -> io::Result<String>;
 
-    /// `InvalidData`: it is damaged. Then the boot loader starts A, and B only if that kernel cannot be loaded.
+    /// `InvalidData`: all copies of it are damaged. Then the boot loader starts A, and B only if that kernel cannot be loaded.
     fn mark(&self) -> io::Result<Mark>;
 
-    /// Replaces the mark in one step. After a power cut it is the old one, the new one, or damaged. It is on the card when this returns.
+    /// Replaces the mark in one step: after a power cut it is the old one or the new one. So the card needs two copies with a number and a
+    /// checksum, and the boot loader must write in the same way. It is on the card when this returns.
     fn set_mark(&mut self, mark: Mark) -> io::Result<()>;
 
     /// The places for the kernel and for the rest of the system that does **not** run, to write and to read back. The size of a place is

@@ -12,8 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gluur_core::handoff;
+use gluur_update::Version;
 use gluur_update::link::{self, Info, Wish};
-use gluur_update::systems::{Status, Systems, Why};
+use gluur_update::systems::{Failed, Status, Systems, Why};
 use gluur_update::versions::{Chosen, Versions};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -31,6 +32,8 @@ enum Next {
     Ended,
     /// The device must restart.
     Restart,
+    /// The device must restart with the other system: this new one, or the one before.
+    Other(Option<Version>),
 }
 
 /// The system in which we are, if there are two.
@@ -38,14 +41,52 @@ struct This {
     systems: Systems,
     /// Until when somebody must have used it.
     trial: Option<Instant>,
+    /// Somebody did, but that is not stored. When to try that again.
+    unsaved: Option<Instant>,
+    /// A system that could not be started, because that could not be stored.
+    never: Option<Failed>,
+}
+
+/// To store again what could not be stored.
+const AGAIN: Duration = Duration::from_secs(60);
+
+impl This {
+    fn keep(&mut self) {
+        self.trial = None;
+        self.unsaved = match self.systems.keep() {
+            Ok(()) => {
+                gluur_core::log!("start: the new system works and stays");
+                None
+            }
+            Err(e) => {
+                gluur_core::log!(
+                    "start: the new system works, but that cannot be stored, so it is gone after a restart: {e}"
+                );
+                Some(Instant::now() + AGAIN)
+            }
+        };
+    }
 }
 
 pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
     let mut this = crate::boards::systems(options).map(|mut systems| {
         let trial = systems.begin(options.trial_time).trial;
         let trial = trial.map(|left| Instant::now() + left);
-        This { systems, trial }
+        This {
+            systems,
+            trial,
+            unsaved: None,
+            never: None,
+        }
     });
+    if let Some(t) = &mut this
+        && t.trial.is_some()
+        && t.systems.is_wrong()
+    {
+        gluur_core::log!("start: the new system has another version than its update said");
+        t.systems.give_up(Why::Wrong);
+        return t.systems.restart();
+    }
     let mut versions = match &this {
         Some(t) => Versions::open(&t.systems.versions()),
         None => Versions::open(folder),
@@ -56,6 +97,9 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         let mut chosen = versions.choose();
         if let Some(t) = &mut this {
             describe(&mut chosen.info, t.systems.begin(options.trial_time));
+            if t.never.is_some() {
+                chosen.info.system_failed = t.never;
+            }
         }
         let v = chosen.info.version;
         gluur_core::log!(
@@ -89,6 +133,15 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         let status = end(&mut child)?;
         match next? {
             Next::Again => {}
+            // Only now, when nobody can have the other system open for writing any more.
+            Next::Other(new) => {
+                if let Some(t) = &mut this
+                    && other(t, &mut versions, new)
+                {
+                    gluur_core::log!("start: the device restarts with the other system");
+                    return t.systems.restart();
+                }
+            }
             Next::Restart => {
                 gluur_core::log!("start: the device restarts");
                 return match &mut this {
@@ -102,6 +155,24 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
             }
         }
     }
+}
+
+/// Marks the other system for the next start. The server that runs was good enough to ask for that. It must be there when somebody comes back.
+fn other(this: &mut This, versions: &mut Versions, new: Option<Version>) -> bool {
+    let done = versions.keep().and_then(|()| match new {
+        Some(v) => this.systems.try_other(v).map(|()| true),
+        None => this.systems.back(),
+    });
+    match done {
+        Ok(true) => return true,
+        Ok(false) => gluur_core::log!("start: there is no system to go back to"),
+        Err(e) => {
+            gluur_core::log!("start: cannot start the other system: {e}");
+            let why = Why::Never;
+            this.never = new.map(|version| Failed { version, why });
+        }
+    }
+    false
 }
 
 /// Adds what a version should know about the system.
@@ -145,12 +216,17 @@ fn follow(
     let mut trial = chosen.info.trial;
     loop {
         let mut fds = [PollFd::new(control, PollFlags::IN)];
-        let system_end = this.as_ref().and_then(|t| t.trial);
+        let system_end = this.as_ref().and_then(|t| t.trial.or(t.unsaved));
         let first = trial.then_some(end).into_iter().chain(system_end).min();
         let left = first.map(|t| t.saturating_duration_since(Instant::now()));
         let timeout = left.map(|l| l.try_into()).transpose();
         match poll(&mut fds, timeout.map_err(io::Error::other)?.as_ref()) {
             Ok(0) => {
+                if let Some(t) = this
+                    && t.unsaved.is_some_and(|at| Instant::now() >= at)
+                {
+                    t.keep();
+                }
                 if let Some(t) = this
                     && t.trial.is_some_and(|end| Instant::now() >= end)
                 {
@@ -180,33 +256,9 @@ fn follow(
                     t.systems.give_up(Why::Ended);
                     return Ok(Next::Restart);
                 }
-                Some(Some(Wish::Keep)) if t.trial.is_some() => {
-                    match t.systems.keep() {
-                        Ok(()) => gluur_core::log!("start: the new system works and stays"),
-                        Err(e) => gluur_core::log!(
-                            "start: the new system works, but that cannot be stored, so it is gone after a restart: {e}"
-                        ),
-                    }
-                    t.trial = None;
-                }
-                Some(Some(Wish::TrySystem(new))) => {
-                    // The server that runs was good enough to install it. It must be there when somebody goes back.
-                    let done = versions.keep().and_then(|()| t.systems.try_other(*new));
-                    match done {
-                        Ok(()) => return Ok(Next::Restart),
-                        Err(e) => gluur_core::log!("start: cannot try the system {new}: {e}"),
-                    }
-                }
-                Some(Some(Wish::BackSystem)) => {
-                    let done = versions.keep().and_then(|()| t.systems.back());
-                    match done {
-                        Ok(true) => return Ok(Next::Restart),
-                        Ok(false) => gluur_core::log!("start: there is no system to go back to"),
-                        Err(e) => {
-                            gluur_core::log!("start: cannot go back to the other system: {e}")
-                        }
-                    }
-                }
+                Some(Some(Wish::Keep)) if t.trial.is_some() => t.keep(),
+                Some(Some(Wish::TrySystem(new))) => return Ok(Next::Other(Some(*new))),
+                Some(Some(Wish::BackSystem)) => return Ok(Next::Other(None)),
                 _ => {}
             }
         }

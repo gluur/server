@@ -88,8 +88,7 @@ fn a_release_is_signed_by_openssl() {
     assert!(!f.sign("test-key daily.pem").0);
 
     // A whole system. The way of the signature is the same.
-    let (ok, text) =
-        f.sign("prepare --system 2.0.0 1.2.3 nanokvm-cube s.tosign program other");
+    let (ok, text) = f.sign("prepare --system 2.0.0 1.2.3 nanokvm-cube s.tosign program other");
     assert!(ok, "{text}");
     f.openssl("dgst -sha384 -sign daily.pem -passin pass:for-this-test -out s.sig s.tosign");
     for bad in [

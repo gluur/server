@@ -101,32 +101,58 @@ pub fn program_file(folder: &Path) -> PathBuf {
     folder.join("program")
 }
 
+/// Each copy has a sector of its own.
+const SECTOR: usize = 512;
+
+/// The copies with their numbers, and `None` for a damaged one.
+fn copies(folder: &Path) -> io::Result<[Option<(u32, Mark)>; 2]> {
+    let mut data = fs::read(mark_file(folder)).or_else(|e| match e.kind() {
+        io::ErrorKind::NotFound => Ok(Vec::new()),
+        _ => Err(e),
+    })?;
+    data.resize(2 * SECTOR, 0);
+    let read = |at: usize| {
+        let data = &data[at..at + SECTOR];
+        let n = MARK.len() + 6;
+        let good = data.starts_with(MARK) && checksum(&data[..n]) == data[n..n + 8];
+        let rest = &data[MARK.len()..n];
+        let kept = [Slot::A, Slot::B][usize::from(rest[4] == 1)];
+        let once = rest[5] == 1;
+        let number = u32::from_le_bytes(rest[..4].try_into().ok()?);
+        good.then_some((number, Mark { kept, once }))
+    };
+    Ok([read(0), read(SECTOR)])
+}
+
+/// Replaces the older or damaged copy, so that the other one stays whole until this one is.
 fn write_mark(folder: &Path, mark: Mark) -> io::Result<()> {
+    let numbers = copies(folder)?.map(|c| c.map(|c| c.0));
+    let place = usize::from(numbers[1] < numbers[0]);
+    let number = numbers.into_iter().flatten().max().unwrap_or(0) + 1;
     let mut data = MARK.to_vec();
+    data.extend(number.to_le_bytes());
     data.extend([mark.kept as u8, mark.once.into()]);
     data.extend(checksum(&data));
-    data.resize(512, 0);
+    data.resize(SECTOR, 0);
     let mut o = OpenOptions::new();
     let f = o.write(true).create(true).truncate(false);
     let f = f.open(mark_file(folder))?;
-    f.write_all_at(&data, 0)?;
+    f.write_all_at(&data, (place * SECTOR) as u64)?;
     f.sync_all()
 }
 
+/// The power goes while the mark is written.
+pub fn tear_mark(folder: &Path) -> io::Result<()> {
+    let numbers = copies(folder)?.map(|c| c.map(|c| c.0));
+    let place = usize::from(numbers[1] < numbers[0]);
+    let f = OpenOptions::new().write(true).open(mark_file(folder))?;
+    f.write_all_at(b"torn", (place * SECTOR) as u64)
+}
+
 fn read_mark(folder: &Path) -> io::Result<Mark> {
-    let data = fs::read(mark_file(folder))?;
-    let n = MARK.len() + 2;
-    let good =
-        data.len() == 512 && data.starts_with(MARK) && checksum(&data[..n]) == data[n..n + 8];
-    let kept = match data.get(MARK.len()) {
-        Some(0) => Slot::A,
-        _ => Slot::B,
-    };
-    good.then(|| Mark {
-        kept,
-        once: data[MARK.len() + 1] == 1,
-    })
-    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the mark is damaged"))
+    let newest = copies(folder)?.into_iter().flatten().max_by_key(|c| c.0);
+    let newest = newest.map(|c| c.1);
+    newest.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the mark is damaged"))
 }
 
 /// Does what the boot loader and the start of the kernel do. An error means that the device is dead, and only somebody with the card in

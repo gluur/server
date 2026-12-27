@@ -110,10 +110,14 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
         }
         "update" => {
             let place = Place::new(Role::Update, options);
+            // The role cannot reach this file when there are two systems, because it counts for both.
+            let versions = options.versions.as_deref();
+            let retired = gluur_update::package::retired(versions.unwrap_or(&place.inside))
+                .map_err(|_| io::Error::other("the list of the ended keys cannot be read"))?;
             // Root starts these files, so nobody else may write them.
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
             sandbox::enter(&place, layers)?;
-            update(&control, options, &place)
+            update(&control, options, &place, &retired)
         }
         "net" => {
             let place = Place::new(Role::Net, options);
@@ -194,49 +198,78 @@ impl io::Read for Patient {
 }
 
 /// Checks and installs one update.
-fn update(control: &OwnedFd, options: &Options, place: &Place) -> io::Result<()> {
+/// Asks the starting process for what this role cannot do.
+struct Asking<'a>(&'a OwnedFd);
+
+impl Asking<'_> {
+    fn ask(&self, what: &gluur_update::link::Report) -> io::Result<ToRole> {
+        gluur_update::link::send(self.0, &what.text())?;
+        self.next()
+    }
+
+    fn next(&self) -> io::Result<ToRole> {
+        let next = handoff::receive_in_role(self.0)?;
+        next.ok_or_else(|| io::Error::other("the starting process is gone"))
+    }
+}
+
+/// The reason in an answer that should have been something else.
+fn refusal(answer: io::Result<ToRole>) -> gluur_update::package::Problem {
+    use gluur_update::package::Problem;
+    let known = |n| Problem::ALL.into_iter().find(|p| *p as u8 == n);
+    match answer {
+        Ok(ToRole::Answer(n)) => known(n).unwrap_or(Problem::Storage),
+        Ok(_) => Problem::Storage,
+        Err(e) => {
+            gluur_core::log!("update: {e}");
+            Problem::Storage
+        }
+    }
+}
+
+impl gluur_update::package::Helper for Asking<'_> {
+    fn open(&mut self, sizes: [u64; 2]) -> Result<[File; 2], gluur_update::package::Problem> {
+        let part = |answer| match answer {
+            Ok(ToRole::Part(fd)) => Ok(File::from(fd)),
+            other => Err(refusal(other)),
+        };
+        let kernel = part(self.ask(&gluur_update::link::Report::Open(sizes)))?;
+        Ok([kernel, part(self.next())?])
+    }
+
+    fn retire(&mut self, keys: &[String]) -> Result<(), gluur_update::package::Problem> {
+        for k in keys {
+            match self.ask(&gluur_update::link::Report::Retire(k.clone())) {
+                Ok(ToRole::Answer(0)) => {}
+                other => return Err(refusal(other)),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn update(
+    control: &OwnedFd,
+    options: &Options,
+    place: &Place,
+    retired: &[String],
+) -> io::Result<()> {
     use gluur_update::link::{self, Report};
-    use gluur_update::package::{Device, Installed, Problem, install};
+    use gluur_update::package::{Device, Installed, install};
     let Some(ToRole::Update(from)) = handoff::receive_in_role(control)? else {
         return Ok(());
     };
     let mut from = Patient(from.into());
     let info = &options.info;
-    let versions = match info.slot {
-        Some(slot) => place.inside.join(slot.name()),
-        None => place.inside.clone(),
-    };
     let device = Device {
         keys: &options.update_keys,
         board: &options.board,
         server: info.version,
         system: info.system,
-        versions: &versions,
-        common: &place.inside,
+        versions: &place.inside,
+        retired,
     };
-    // The starting process gives us the places of the system that does not run, and nothing before the signature was right.
-    let mut open = |sizes| {
-        let ask = || -> io::Result<Result<[File; 2], Problem>> {
-            link::send(control, &Report::Open(sizes).text())?;
-            let part = || match handoff::receive_in_role(control)? {
-                Some(ToRole::Part(fd)) => Ok(Ok(File::from(fd))),
-                Some(ToRole::NoParts(why)) => {
-                    let why = Problem::ALL.into_iter().find(|p| *p as u8 == why);
-                    Ok(Err(why.unwrap_or(Problem::Storage)))
-                }
-                _ => Err(io::Error::other("no places for a system")),
-            };
-            Ok(match part()? {
-                Ok(kernel) => part()?.map(|system| [kernel, system]),
-                Err(p) => Err(p),
-            })
-        };
-        ask().unwrap_or_else(|e| {
-            gluur_core::log!("update: {e}");
-            Err(Problem::Storage)
-        })
-    };
-    let done = install(&mut from, &device, &mut open);
+    let done = install(&mut from, &device, &mut Asking(control));
     let answer = match done {
         Ok(Installed::Server(v)) => [b"\0server ", v.to_string().as_bytes()].concat(),
         Ok(Installed::System(v)) => [b"\0system ", v.to_string().as_bytes()].concat(),
@@ -413,7 +446,7 @@ fn wait<M: Message>(
                 | ToRole::Screen(_)
                 | ToRole::Place(_)
                 | ToRole::Part(_)
-                | ToRole::NoParts(_),
+                | ToRole::Answer(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {
                 *link = Some(Link {

@@ -39,8 +39,8 @@ pub enum ToRole {
     VideoStuck(bool),
     /// For the update role: the place for the kernel, and then in another message the one for the rest of the system.
     Part(OwnedFd),
-    /// For the update role: there are no places, and the number of the reason.
-    NoParts(u8),
+    /// For the update role: 0 when it was done, or the number of the reason why not.
+    Answer(u8),
 }
 
 /// From the web role.
@@ -93,7 +93,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             return Ok(());
         }
         ToRole::Part(fd) => (10, fd),
-        ToRole::NoParts(why) => {
+        ToRole::Answer(why) => {
             rustix::net::send(to, &[11, *why], SendFlags::NOSIGNAL)?;
             return Ok(());
         }
@@ -167,7 +167,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (7, fd) => Ok(Some(ToRole::Buttons(fd))),
         (8, Some(fd)) => Ok(Some(ToRole::Screen(fd))),
         (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
-        (11, None) => Ok(Some(ToRole::NoParts(data[1]))),
+        (11, None) => Ok(Some(ToRole::Answer(data[1]))),
         (9, None) => {
             let name = std::str::from_utf8(&data[7..got.bytes]).unwrap_or("\n");
             if !Place::is_name(name) || data[1] > 1 || data[2] > 1 {
@@ -307,11 +307,11 @@ mod tests {
         let (starter, role) = pair().unwrap();
         let (a, _b) = stream_pair().unwrap();
         send_to_role(&starter, ToRole::Part(a)).unwrap();
-        send_to_role(&starter, ToRole::NoParts(9)).unwrap();
+        send_to_role(&starter, ToRole::Answer(9)).unwrap();
         let got = receive_in_role(&role).unwrap();
         assert!(matches!(got, Some(ToRole::Part(_))));
         let got = receive_in_role(&role).unwrap();
-        assert!(matches!(got, Some(ToRole::NoParts(9))));
+        assert!(matches!(got, Some(ToRole::Answer(9))));
         for bad in [&[10][..], &[11], &[11, 1, 1]] {
             rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
             assert!(receive_in_role(&role).is_err(), "{bad:?}");

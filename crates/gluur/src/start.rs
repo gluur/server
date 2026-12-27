@@ -461,6 +461,8 @@ struct Updating<'a> {
     opened: bool,
     /// What it installed.
     done: Option<Wish>,
+    /// The launcher was asked for another version or system. From then on nothing may change here.
+    over: bool,
     /// What to tell the launcher, and when: the browser should hear first how it went.
     wish: Option<(Wish, Instant)>,
 }
@@ -469,8 +471,11 @@ const ANSWER: Duration = Duration::from_secs(1);
 
 impl Updating<'_> {
     fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
-        if self.launcher.is_none() || self.role.is_some() || self.wish.is_some() {
+        if self.launcher.is_none() || self.role.is_some() || self.wish.is_some() || self.over {
             return Ok(());
+        }
+        if let (Some(slot), Some(versions)) = (options.info.slot, &options.versions) {
+            folder(&versions.join(slot.name()))?;
         }
         let role = spawn("update", options, None)?;
         let (a, b) = handoff::stream_pair()?;
@@ -482,7 +487,7 @@ impl Updating<'_> {
     }
 
     /// What the role has said so far. It says two things at most, and one that says more must not keep us busy.
-    fn listen(&mut self) {
+    fn listen(&mut self, options: &Options) {
         for _ in 0..4 {
             let Some((_, control)) = &self.role else {
                 return;
@@ -492,8 +497,7 @@ impl Updating<'_> {
                 return;
             };
             match Report::read(&text) {
-                Some(Report::Open(sizes)) if !self.opened => {
-                    self.opened = true;
+                Some(Report::Open(sizes)) if !self.opened && self.done.is_none() => {
                     let result = match &mut self.systems {
                         Some(s) => s.open_other(sizes),
                         None => Err(Problem::Systems),
@@ -501,15 +505,24 @@ impl Updating<'_> {
                     // If this fails, the role has just ended.
                     let _ = match result {
                         Ok([kernel, system]) => {
+                            self.opened = true;
                             handoff::send_to_role(control, ToRole::Part(kernel.into())).and_then(
                                 |()| handoff::send_to_role(control, ToRole::Part(system.into())),
                             )
                         }
-                        Err(p) => handoff::send_to_role(control, ToRole::NoParts(p as u8)),
+                        Err(p) => handoff::send_to_role(control, ToRole::Answer(p as u8)),
                     };
                 }
-                Some(Report::Server(v)) => self.done = Some(Wish::Try(v)),
-                Some(Report::System(v)) if self.opened => self.done = Some(Wish::TrySystem(v)),
+                Some(Report::Retire(key)) if self.done.is_none() => {
+                    let answer = retire(&key, options).map_or_else(|p| p as u8, |()| 0);
+                    let _ = handoff::send_to_role(control, ToRole::Answer(answer));
+                }
+                Some(Report::Server(v)) if self.done.is_none() && !self.opened => {
+                    self.done = Some(Wish::Try(v));
+                }
+                Some(Report::System(v)) if self.done.is_none() && self.opened => {
+                    self.done = Some(Wish::TrySystem(v));
+                }
                 _ => gluur_core::log!("start: refused a message from the update role"),
             }
         }
@@ -519,13 +532,22 @@ impl Updating<'_> {
         self.wish = Some((wish, Instant::now() + ANSWER));
     }
 
-    fn work(&mut self) -> io::Result<()> {
+    /// Going back is not possible while an update is written: perhaps over the system to which that would lead.
+    fn back(&mut self, wish: Wish) {
+        if self.role.is_some() || self.wish.is_some() || self.over {
+            gluur_core::log!("start: nobody can go back while an update is installed");
+        } else {
+            self.soon(wish);
+        }
+    }
+
+    fn work(&mut self, options: &Options) -> io::Result<()> {
         let ended = match &mut self.role {
             Some((child, _)) => child.try_wait()?.is_some(),
             None => false,
         };
         // Only this role says that something is installed, and never the web role.
-        self.listen();
+        self.listen(options);
         if ended {
             self.role = None;
             if let Some(wish) = self.done.take() {
@@ -536,6 +558,7 @@ impl Updating<'_> {
             && Instant::now() >= at
         {
             self.wish = None;
+            self.over = true;
             self.tell(wish);
         }
         Ok(())
@@ -547,6 +570,18 @@ impl Updating<'_> {
             let _ = link::send(l, &wish.text());
         }
     }
+}
+
+/// The key that signed the update does not say this about itself, so one is always left. A role that was taken over must not end all updates.
+fn retire(key: &str, options: &Options) -> Result<(), Problem> {
+    use gluur_update::package::{fingerprint, retire, retired};
+    let folder = options.versions.as_deref().ok_or(Problem::Storage)?;
+    let gone = retired(folder)?;
+    let mut left = options.update_keys.iter().map(fingerprint);
+    if !left.any(|k| k != key && !gone.contains(&k)) {
+        return Err(Problem::Form);
+    }
+    retire(folder, &[key.to_owned()])
 }
 
 /// How long the display may take to go dark at the end.
@@ -608,6 +643,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         role: None,
         opened: false,
         done: None,
+        over: false,
         wish: None,
     };
     let mut stuck = Stuck::default();
@@ -627,7 +663,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             roles[VIDEO].restart(next);
         }
         let mut new = [false; NAMES.len()];
-        updating.work()?;
+        updating.work(options)?;
         if watch.too_long() {
             gluur_core::log!("start: a power button is down for too long");
             watch.release();
@@ -738,8 +774,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 }
             }
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),
-            Ok(Some(FromWeb::Back)) => updating.soon(Wish::Back),
-            Ok(Some(FromWeb::BackSystem)) => updating.soon(Wish::BackSystem),
+            Ok(Some(FromWeb::Back)) => updating.back(Wish::Back),
+            Ok(Some(FromWeb::BackSystem)) => updating.back(Wish::BackSystem),
             // It ended; `check` sees that next time.
             Ok(None) => std::thread::sleep(wait),
             Err(e) => {
