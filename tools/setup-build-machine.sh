@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepare the build machine: pinned Rust, cargo-deny and a cross C compiler, all under /home/claude/nk.
+# Prepare the build machine: pinned Rust, cargo-deny and a cross C compiler, all in the folder of tools/env.sh.
 # Safe to run again.
 set -euo pipefail
 cd "$(dirname "$0")/.."

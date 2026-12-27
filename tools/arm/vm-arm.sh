@@ -6,9 +6,9 @@
 # atx: `--board jetkvm` with a simulated ATX board; the steps are those of `tools/test-gpio.sh`.
 # Other programs: T=<folder>. Our own kernel in place of Debian's: KERNEL=<build folder>.
 set -euo pipefail
-J=${J:-/home/claude/nk/jetkvm}
 S=$(cd "$(dirname "$0")/../.." && pwd)
 . "$S/tools/arm/env.sh"
+J=${J:-$NK/jetkvm}
 T=${T:-$J/target/$ARM/debug}
 KERNEL=${KERNEL:-}
 R=$J/vm-arm/root
@@ -117,7 +117,7 @@ reboot -f
 I
 chmod 755 "$W/disk/init"
 (cd "$W/disk" && find . | cpio -o -H newc --quiet | gzip -1) >"$W/disk.gz"
-export LD_LIBRARY_PATH=/home/claude/nk/machine/root/usr/lib/x86_64-linux-gnu
+export LD_LIBRARY_PATH=$NK/machine/root/usr/lib/x86_64-linux-gnu
 timeout "${LIMIT:-200}" "$J/vm-arm/host/usr/bin/qemu-system-arm" -machine virt -cpu cortex-a7 -m 768 -smp 2 -nographic -no-reboot -nic none \
     -kernel "$([ -n "$KERNEL" ] && echo "$KERNEL/arch/arm/boot/zImage" || ls "$R"/boot/vmlinuz-*)" -initrd "$W/disk.gz" -append "console=ttyAMA0 quiet panic=-1 mode=$MODE" </dev/null |
     tr -d '\r' >"$J/logs/vm-$MODE$TAG.txt" || true

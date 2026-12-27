@@ -1,5 +1,6 @@
-# Source this on the build machine. Everything lives under /home/claude/nk; nothing is installed system-wide.
-NK=/home/claude/nk
+# Source this on the build machine. Everything lives in one folder, `nk` in the home folder or the one in $NK; nothing is
+# installed system-wide.
+export NK=${NK:-$HOME/nk}
 # The lock of the build machine comes with an open file. A process that a test leaves behind must not hold it.
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 export RUSTUP_HOME=$NK/rustup CARGO_HOME=$NK/cargo CARGO_TARGET_DIR=$NK/server-target

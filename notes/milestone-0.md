@@ -4,10 +4,10 @@
 
 ## Toolchain
 
-- Rust 1.101.0, pinned in `rust-toolchain.toml`. `tools/setup-build-machine.sh` prepares everything under `/home/claude/nk`,
+- Rust 1.101.0, pinned in `rust-toolchain.toml`. `tools/setup-build-machine.sh` prepares everything in one folder, see `tools/env.sh`,
   `tools/build.sh` builds for the PC and the SG2002 side by side.
 - Linking uses Rust's own `rust-lld` and the musl files that come with the toolchain. The result is fully static.
-- `ring` has some C. For that, Debian's riscv64 gcc is unpacked (not installed) under `/home/claude/nk/cross-riscv64`.
+- `ring` has some C. For that, Debian's riscv64 gcc is unpacked (not installed) under `cross-riscv64` there.
 - The files are built for plain rv64gc and ran under `qemu` with the vector unit switched off.
 
 | Static riscv64 program | Size |

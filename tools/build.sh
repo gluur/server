@@ -11,10 +11,18 @@ export GLUUR_VERSION
 # Public test keys, only for the server for tests below. See notes/signing-keys.md.
 TEST_KEYS=${GLUUR_TEST_KEYS:-}
 unset GLUUR_TEST_KEYS
+# No folder of this machine gets into a program: neither from Rust nor from the C parts.
+export GLUUR_SOURCE=$PWD RUSTC_WRAPPER=$PWD/tools/rustc-neutral.sh
+for t in riscv64gc_unknown_linux_musl aarch64_unknown_linux_musl; do
+    f=CFLAGS_$t
+    export "$f=${!f} -ffile-prefix-map=$HOME=/build"
+done
+export CFLAGS_x86_64_unknown_linux_gnu="-ffile-prefix-map=$HOME=/build"
 RV=riscv64gc-unknown-linux-musl
 [ $# -gt 0 ] || set -- --workspace
 # Side by side, each in its own folder: cargo would otherwise make one wait for the other.
-T=$CARGO_TARGET_DIR
+# Cargo does not see that the wrapper is new, so nothing that was built without it may be there.
+T=$CARGO_TARGET_DIR/neutral
 CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV "$@" & card=$!
 CARGO_TARGET_DIR=$T cargo build -q -j 4 --release --locked "$@" & pc=$!
 wait $card; wait $pc
@@ -44,6 +52,9 @@ if [ "$*" = --workspace ]; then
     cp "$T/watch/$PC/release/gluur" out/test/x86_64/
     out/test/x86_64/gluur --version | grep -q tests
 fi
+for f in out/{riscv64,x86_64,aarch64}/gluur*; do
+    if grep -qaF -e "$HOME/" -e "$NK/" -e "$PWD/" "$f"; then echo "$f has a folder of this machine in it" >&2; exit 1; fi
+done
 for f in out/riscv64/* out/aarch64/*; do
     file "$f" 2>/dev/null || true
     if "$X/bin/riscv64-linux-gnu-readelf" -l "$f" | grep -q INTERP; then echo "$f is not static" >&2; exit 1; fi
