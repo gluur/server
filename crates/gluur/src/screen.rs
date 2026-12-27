@@ -6,7 +6,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gluur_core::board::DeviceButton;
@@ -74,6 +74,9 @@ pub fn open(options: &Options) -> Option<Parts> {
 /// Looks from time to time how the device can be reached. That is part of the starting process, so it also works without other roles.
 pub struct Finder {
     listen: SocketAddr,
+    name_file: Option<PathBuf>,
+    /// The log says once that the file cannot be used.
+    complained: bool,
     next: Instant,
     /// What the role was told.
     told: Option<Place>,
@@ -83,9 +86,11 @@ pub struct Finder {
 const LOOK: Duration = Duration::from_secs(2);
 
 impl Finder {
-    pub fn new(listen: SocketAddr) -> Self {
+    pub fn new(listen: SocketAddr, name_file: Option<PathBuf>) -> Self {
         Finder {
             listen,
+            name_file,
+            complained: false,
             next: Instant::now(),
             told: None,
         }
@@ -104,34 +109,57 @@ impl Finder {
             return None;
         }
         self.next = now + LOOK;
-        let place = place(self.listen.ip());
+        let place = place(self.listen.ip(), self.name());
         (self.told.as_ref() != Some(&place)).then_some(place)
     }
 
     pub fn told(&mut self, place: Place) {
         self.told = Some(place);
     }
+
+    fn name(&mut self) -> String {
+        let Some(file) = &self.name_file else {
+            return String::new();
+        };
+        let name = announced(file);
+        if let Err(e) = &name
+            && !self.complained
+        {
+            gluur_core::log!("screen: no name from {}: {e}", file.display());
+        }
+        self.complained = name.is_err();
+        name.unwrap_or_default()
+    }
 }
 
-fn place(listen: IpAddr) -> Place {
-    let host = rustix::system::uname();
-    let host = host.nodename().to_str().unwrap_or("");
-    let name = match host {
-        "" | "localhost" => "gluur.local".to_owned(),
-        h if h.contains('.') => h.to_owned(),
-        h => format!("{h}.local"),
+/// The name that the system announces, or nothing. The host name of the system says nothing about that: the network may not know it, or
+/// another device may have the same.
+fn announced(file: &Path) -> io::Result<String> {
+    let text = match gluur_look::small_file(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        text => text?,
     };
+    let name = text.trim();
+    let part = |p: &str| {
+        !p.is_empty()
+            && !p.starts_with('-')
+            && !p.ends_with('-')
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !name.is_empty() && !(Place::is_name(name) && name.split('.').all(part)) {
+        return Err(io::Error::other("that is not the name of a device"));
+    }
+    Ok(name.to_owned())
+}
+
+fn place(listen: IpAddr, name: String) -> Place {
     let (address, v6) = match listen {
         IpAddr::V4(a) if !a.is_unspecified() => (Some(a), false),
         IpAddr::V6(a) if !a.is_unspecified() => (None, true),
         _ => (v4(), listen.is_ipv6() && v6()),
     };
     Place {
-        name: if Place::is_name(&name) {
-            name
-        } else {
-            "gluur.local".into()
-        },
+        name,
         address,
         v6: v6 && address.is_none(),
     }
@@ -530,11 +558,48 @@ mod tests {
 
     #[test]
     fn a_fixed_address_is_the_one_that_is_shown() {
-        let p = place("127.0.0.1".parse().unwrap());
+        let p = place("127.0.0.1".parse().unwrap(), "gluur.local".into());
         assert_eq!(p.address, Some(Ipv4Addr::LOCALHOST));
-        assert!(!p.v6 && !p.name.is_empty() && Place::is_name(&p.name));
-        let p = place("::1".parse().unwrap());
+        assert_eq!((p.v6, &*p.name), (false, "gluur.local"));
+        let p = place("::1".parse().unwrap(), String::new());
         assert_eq!((p.address, p.v6), (None, true));
+    }
+
+    #[test]
+    fn only_a_name_that_the_system_announces_is_shown() {
+        let dir = std::env::temp_dir().join(format!("gluur-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("name");
+        let at = "127.0.0.1:443".parse().unwrap();
+        // Not the host name of this computer.
+        assert_eq!(Finder::new(at, None).look().unwrap().name, "");
+        let mut f = Finder::new(at, Some(file.clone()));
+        let mut name = || {
+            f.forget();
+            f.look().unwrap().name
+        };
+        assert_eq!(name(), "");
+        for good in ["gluur.local", "gluur-2.local", "kvm-1.example.org"] {
+            std::fs::write(&file, format!("{good}\n")).unwrap();
+            assert_eq!(name(), good);
+        }
+        let long = "x".repeat(Place::NAME_MAX + 1);
+        for bad in [
+            "", "\n", "a b", "a\nb", "-a.local", "a-.local", "a..local", ".local", "a.local.", "é",
+            &long,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(name(), "", "{bad:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        // Neither a folder nor a pipe can stop us.
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(name(), "");
+        std::fs::remove_dir(&file).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&file).status();
+        assert!(made.unwrap().success());
+        assert_eq!(name(), "");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Works, breaks, and works again.

@@ -75,6 +75,8 @@ Usage: gluur run --board <name> --state <folder> [options]
                              of an input device and the code of a key, like gpio-keys:431
   --screen-first-page <n>    0, or 8 for modules that show nothing otherwise; `gluur test-screen` helps to find out
   --screen-upside-down       `on`: turn the picture around
+  --name-file <file>         the system writes there the name that it announces in the network, like gluur.local, for the tiny screen. The file
+                             may change and disappear at any time. Without it, the screen shows only the address
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
@@ -151,6 +153,8 @@ pub struct Options {
     /// The tiny screen on the device. `None`: there is none, or it stays off.
     pub screen: Option<screen::Wiring>,
     pub screen_minute: Duration,
+    /// Where the system says under which name the network finds the device.
+    pub name_file: Option<PathBuf>,
     /// The device from which the picture comes, on a board where there can be several.
     pub video_input: Option<PathBuf>,
     /// Encode with the processor, also if a chip could do it.
@@ -205,7 +209,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
         (None, None, 5, false, None);
     let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
-    let mut model_file = None;
+    let (mut model_file, mut name_file) = (None, None);
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
     let (mut no_images, mut systems, mut look) = (false, None, None);
@@ -248,6 +252,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--serial-line" => serial_line = Some(PathBuf::from(value)),
             "--gpio-chip" => gpio_chip = Some(value.clone()),
             "--model-file" => model_file = Some(PathBuf::from(value)),
+            "--name-file" => name_file = Some(PathBuf::from(value)),
             "--screen" => match value.as_str() {
                 "ssd1306" => display.controller = Some(tiny_screen::Controller::Ssd1306),
                 "sh1106" => display.controller = Some(tiny_screen::Controller::Sh1106),
@@ -369,6 +374,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         atx_board,
         serial_line,
         model_file,
+        name_file,
         video_input,
         software_encoder,
         versions,

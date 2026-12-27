@@ -111,6 +111,9 @@ Turn on I2C with "sudo raspi-config", under Interface Options. Then try the disp
 If it is right, add "--screen ssd1306 --screen-button 17:low" to GLUUR_OPTIONS in /etc/default/gluur, and restart the service. Other sizes, addresses
 and buses have options too: gluur --help. The page has the time after which the display turns off.
 
+The display shows the address, and no name. If this Pi announces a name that works in your network, such as kvm.local, write it into a file and
+add "--name-file /etc/gluur-name" with the path of that file.
+
 This was tested with a simulated display only, not with a real one.
 
 

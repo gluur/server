@@ -31,24 +31,23 @@ const SIM: Seen = Seen {
 };
 
 fn place() -> Place {
-    let host = rustix::system::uname();
-    let host = host.nodename().to_str().unwrap();
     Place {
-        name: if host.contains('.') {
-            host.into()
-        } else {
-            format!("{host}.local")
-        },
+        // Nobody says what the network calls this computer.
+        name: String::new(),
         address: Some([127, 0, 0, 1].into()),
         v6: false,
     }
 }
 
 /// The page after so many presses.
-fn page(seen: Seen, presses: usize, (w, h): (u16, u16)) -> Vec<u8> {
+fn page(seen: Seen, presses: usize, size: (u16, u16)) -> Vec<u8> {
+    page_at(place(), seen, presses, size)
+}
+
+fn page_at(place: Place, seen: Seen, presses: usize, (w, h): (u16, u16)) -> Vec<u8> {
     let now = Instant::now();
     let mut k = Keeper::new(0, now);
-    k.place(place(), now);
+    k.place(place, now);
     k.seen(seen, true, now);
     for _ in 0..presses {
         k.press(now);
@@ -137,6 +136,27 @@ async fn the_button_goes_through_the_pages() {
         assert!(server.typed().is_empty());
         assert!(server.power().iter().all(|l| l.ends_with("up")));
     }
+}
+
+#[tokio::test]
+async fn it_shows_the_name_that_the_system_announces_now() {
+    let folder = common::Dir::new();
+    let file = folder.0.join("name");
+    let server = Server::with(&["--name-file", file.to_str().unwrap()]);
+    let _owner = server.owner().await;
+    let named = |name: &str| {
+        let name = name.to_owned();
+        page_at(Place { name, ..place() }, SIM, 0, LARGE)
+    };
+    shows(&server, "no name yet", &named(""));
+    for name in ["gluur.local", "gluur-2.local"] {
+        let new = folder.0.join("new");
+        std::fs::write(&new, format!("{name}\n")).unwrap();
+        std::fs::rename(&new, &file).unwrap();
+        shows(&server, name, &named(name));
+    }
+    std::fs::remove_file(&file).unwrap();
+    shows(&server, "no name any more", &named(""));
 }
 
 #[tokio::test]

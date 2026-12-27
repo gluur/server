@@ -100,13 +100,14 @@ impl Look {
     }
 }
 
-/// Another role may have written this file, and we still have all rights here. So it cannot make us wait, and not fill the memory.
-fn small_file(path: &Path) -> io::Result<String> {
+/// Reads the first 8 KB. Another program may have written this file, and we have all rights here. So it cannot make us wait, and not
+/// fill the memory.
+pub fn small_file(path: &Path) -> io::Result<String> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("the list of resolvers is not a file"));
+        return Err(io::Error::other("this is not a file"));
     }
     let mut text = Vec::new();
     file.take(8192).read_to_end(&mut text)?;

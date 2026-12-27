@@ -19,6 +19,20 @@ The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who 
 
 The role keeps the time itself, with the monotonic clock, so a changed date does not matter. It needs neither the web nor the network role for the time and the button.
 
+## The name
+
+The display shows a name only if the system says that it announces it. The host name is not enough: on our own system it is made for each device, such as `gluur-1a2b`, while the network knows the device as `gluur.local`, or as `gluur-2.local` if there is another one.
+
+The system writes the name into a file and gives the server its path with `--name-file FILE`:
+
+- It holds one line with the complete name, such as `gluur.local`. Letters, digits, `-` and `.` are allowed, 70 characters at most.
+- It may appear, change and disappear at any time. The server reads it every 2 s. Write a new file next to it and rename that, so that the server never sees half a name.
+- Remove it, or leave it empty, while nothing is announced.
+
+Without the option, without the file, or with something else in it, the display shows only the address. With only an IPv6 address and no name, it says `IPV6 ONLY`.
+
+The page never shows a name of the device. The certificate is made once, at the first start, for `gluur.local`, the host name, and the host name with `.local`. It does not follow later names, because a new one would have another fingerprint, and browsers and programs that trust the old one would warn. For another name, give the server your own certificate.
+
 ## When something is wrong
 
 Nobody waits for the display. The messages to the role are dropped if it does not read them. If the display does not answer, the role tries again after 10 s, then less and less often up to 5 minutes, and at each press of the button. The page says that the display does not work.

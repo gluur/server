@@ -61,6 +61,7 @@ fn fitted(m: &mut Mono, y: i32, styles: &[Style], text: &str) {
 }
 
 struct Words {
+    /// Empty if the device has none in the network.
     name: String,
     /// With the port, if there is room.
     address: String,
@@ -95,9 +96,13 @@ fn words(k: &Keeper, m: &Mono) -> Words {
             }
             _ => text.to_owned(),
         };
-        w.name = with_port(&p.name);
+        if !p.name.is_empty() {
+            w.name = with_port(&p.name);
+        }
         (w.address, w.short_address) = match p.address {
             Some(a) => (with_port(&a.to_string()), a.to_string()),
+            // Too long for the screen, but without a name something has to stand there.
+            None if p.v6 && p.name.is_empty() => ("IPV6 ONLY".into(), "IPV6".into()),
             None if p.v6 => (String::new(), "IPV6".into()),
             None => ("NO NETWORK".into(), "NONE".into()),
         };
@@ -120,7 +125,11 @@ pub fn draw(k: &Keeper, width: u16, height: u16, now: Instant) -> Mono {
 }
 
 fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
-    let w = words(k, m);
+    let mut w = words(k, m);
+    if w.name.is_empty() {
+        // The address is the only way in, so it gets the best place.
+        w.name = std::mem::take(&mut w.address);
+    }
     let closed = k.seen.is_some_and(|s| s.setup == Setup::Closed);
     let width = m.width();
     if l.large {
@@ -145,10 +154,17 @@ fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
 
 fn address(m: &mut Mono, l: &Layout, k: &Keeper) {
     let w = words(k, m);
-    fitted(m, l.at(1, 3), l.names, &w.name);
-    fitted(m, l.at(12, 30), l.names, &w.address);
     let line = l.at(23, 24);
-    d::line(m, (0, line), (m.width() - 1, line), true);
+    if w.name.is_empty() {
+        // The address alone, above the line.
+        fitted(m, l.at(7, 14), l.names, &w.address);
+        let line = l.at(23, 46);
+        d::line(m, (0, line), (m.width() - 1, line), true);
+    } else {
+        fitted(m, l.at(1, 3), l.names, &w.name);
+        fitted(m, l.at(12, 30), l.names, &w.address);
+        d::line(m, (0, line), (m.width() - 1, line), true);
+    }
     let Some(s) = &k.seen else { return };
     let y = l.at(27, 53);
     let picture = if s.signal == Signal::None {
@@ -417,6 +433,57 @@ mod tests {
         // Before the web role has said something, nothing is claimed.
         let m = draw(&keeper(None, place("10.0.0.1"), 0, now), 64, 32, now);
         assert!(!has(&m, S1, "NO PICTURE"));
+    }
+
+    #[test]
+    fn without_a_name_the_address_stands_alone() {
+        let now = Instant::now();
+        let unnamed = |address| Place {
+            name: String::new(),
+            ..place(address)
+        };
+        let large = |m: &Mono, text| has(m, M1, text) || has(m, M2, text);
+        for (w, h) in [(64, 32), (128, 64), (128, 32), (64, 48)] {
+            // The setup and the first page.
+            for seen in [None, Some(nothing())] {
+                let v6 = Place {
+                    v6: true,
+                    ..unnamed("")
+                };
+                for (place, text) in [
+                    (unnamed("10.0.0.1"), "10.0.0.1"),
+                    (unnamed(""), "NO NETWORK"),
+                    (v6, "IPV6 ONLY"),
+                ] {
+                    let m = draw(&keeper(seen, place, 0, now), w, h, now);
+                    assert!(large(&m, text), "{text} {m:?}");
+                }
+            }
+        }
+        let long = unnamed("192.168.100.200");
+        let m = draw(&with_port(8443, None, long.clone(), 0, now), 128, 64, now);
+        assert!(has(&m, M1, "192.168.100.200:8443"), "{m:?}");
+        let m = draw(&with_port(8443, None, long, 0, now), 64, 32, now);
+        assert!(has(&m, S1, "192.168.100.200"), "{m:?}");
+        // As a picture for a person, like all pages.
+        if let Some(folder) = std::env::var_os("GLUUR_PAGES") {
+            for (w, h) in [(64, 32), (128, 64)] {
+                for (what, seen) in [("setup", Setup::Open), ("address", Setup::Done)] {
+                    let seen = Seen {
+                        setup: seen,
+                        ..states()[1]
+                    };
+                    let m = draw(
+                        &keeper(Some(seen), unnamed("192.0.2.134"), 0, now),
+                        w,
+                        h,
+                        now,
+                    );
+                    let file = format!("unnamed-{what}-{w}.png");
+                    std::fs::write(std::path::Path::new(&folder).join(file), m.to_png(4)).unwrap();
+                }
+            }
+        }
     }
 
     #[test]

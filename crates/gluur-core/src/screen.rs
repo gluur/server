@@ -45,7 +45,7 @@ impl Dark {
 /// Where the device can be found. The starting process says that, so it also works without the web and net roles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Place {
-    /// Like `gluur.local`.
+    /// Like `gluur.local`. Empty if no name is known under which the network finds the device.
     pub name: String,
     pub address: Option<Ipv4Addr>,
     /// Without an address of IPv4 it has one of IPv6, which is too long for the screen.

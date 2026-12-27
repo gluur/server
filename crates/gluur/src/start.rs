@@ -716,7 +716,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     };
     let mut stuck = Stuck::default();
     let mut looking = Looking::default();
-    let mut finder = Finder::new(options.listen);
+    let mut finder = Finder::new(options.listen, options.name_file.clone());
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
         name,
