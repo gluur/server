@@ -57,6 +57,13 @@ echo "== without numbers there is no USB device"
 says 'usb-id is missing'
 is "no device" "$(gadget)" ""
 stop
+echo "== a board without power control, although the lines are there"
+down; echo beta >/lines/hw; ./gluur run --board nanokvm-lite --buttons-at /lines --state /t/lite --listen 127.0.0.1:8443 >server.txt 2>&1 & echo $! >server.pid; ready 'web: listening'; sleep 3
+is "the lines stay as they are" "$(levels)" "1 1 "
+is "no process has opened one" "$(ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c 'gpio\|i2c')" 0
+is "no process for a display" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'role [s]creen')" 0
+is "it does not speak of them" "$(grep -c 'button\|display' server.txt)" 0
+stop
 echo "== a line that is not set up"
 echo pcie >/lines/hw; mv /lines/gpio505 /lines/away; server; ready 'web: listening'; sleep 3
 is "the other one stays as it is" "$(cat /lines/gpio503/value)" 1

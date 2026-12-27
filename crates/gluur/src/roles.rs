@@ -59,6 +59,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 hour: options.look.as_ref().map_or(gluur_web::HOUR, |l| l.1),
                 info: options.info,
                 system: options.system.is_some(),
+                power: options.hardware().has_power(),
                 network: options.network,
                 screen: options.screen.is_some(),
                 screen_button: options.screen.as_ref().is_some_and(|s| s.button.is_some()),
@@ -391,11 +392,13 @@ fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
         let boards::Simulated { input, buttons } = boards::simulated_input(options)?;
         return Ok(Hands {
             sink: input,
-            buttons: Some(buttons),
+            buttons,
         });
     }
     let board = options.hardware();
-    let buttons: Option<Box<dyn PowerButtons>> = if board.shares_buttons() {
+    let buttons: Option<Box<dyn PowerButtons>> = if !board.has_power() {
+        None
+    } else if board.shares_buttons() {
         // The starting process has said why there are none.
         lines.and_then(|l| board.shared_buttons(l, options))
     } else {

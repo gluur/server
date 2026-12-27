@@ -1462,6 +1462,39 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_board_without_power_control_does_not_speak_of_it() {
+    let server = Server::with(&["--board", "sim-lite"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.sees("Disk").await;
+    let silent = "!/power|reset/i.test(document.body.innerText)";
+    t.until(silent).await;
+    t.picture("lite").await;
+    t.click("#settings-open").await;
+    t.sees("Administrator").await;
+    t.until(silent).await;
+    t.click("#user-add").await;
+    t.sees("Use the computer: keyboard, mouse and virtual drive")
+        .await;
+    t.write("#user-name", "Anna").await;
+    t.click("label:has(#set-operator)").await;
+    t.click("label:has(#set-custom)").await;
+    t.sees("Insert and eject images").await;
+    t.until(silent).await;
+    t.picture("lite-user").await;
+    t.click("label:has(#set-admin)").await;
+    t.write("#user-secret", "password of Anna").await;
+    t.write("#user-password", PASSWORD).await;
+    t.click("#user button.main").await;
+    t.until("document.querySelectorAll('#users-list li').length === 2")
+        .await;
+    t.until("[...document.querySelectorAll('#users-list li')].every(l => l.textContent.includes('Administrator'))").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_turns_ssh_on_and_off() {
     let d = Device::prepared(|dir| {
         let (cert, key) = certificate("localhost");
@@ -1610,7 +1643,8 @@ async fn a_person_installs_an_update_and_goes_back() {
     let other = folder.0.join("cube.update");
     std::fs::write(&other, updates::signed("9.0.1", "nanokvm-cube", b"x", 0)).unwrap();
     t.choose("#update-file", &other).await;
-    t.sees("This update is for another device").await;
+    t.sees("This update is for nanokvm-cube, and this device is sim.")
+        .await;
     let parts = updates::parts("9.0.1", b"x");
     let other = folder.0.join("system.update");
     std::fs::write(&other, updates::system("9.0.1", "9.0.1", "sim", parts, 0)).unwrap();

@@ -397,7 +397,7 @@ pub async fn run(
                         None => return CLOSE_BAD,
                     },
                     Message::Text(t) => match serde_json::from_str::<FromPage>(&t) {
-                        Ok(m) if !m.needs().allows(who.rights) => return CLOSE_BAD,
+                        Ok(m) if !who.may(m.needs()) => return CLOSE_BAD,
                         Ok(FromPage::Direct) => ToHub::Direct { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Resume) => ToHub::Control { page, again: true },

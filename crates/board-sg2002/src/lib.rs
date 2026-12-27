@@ -115,7 +115,8 @@ const LANES: [i16; 5] = [2, 4, 3, 1, 0];
 /// The wiring of a known board.
 pub fn board(name: &str) -> Option<Receiver> {
     let settle = match name {
-        "nanokvm-cube" => 20,
+        // The Lite has the base hardware of the Cube.
+        "nanokvm-cube" | "nanokvm-lite" => 20,
         "nanokvm-pcie" => 8,
         _ => return None,
     };

@@ -137,6 +137,7 @@ impl From<Denied> for Refusal {
                 Refusal(StatusCode::TOO_MANY_REQUESTS, "wait", Some(t.as_secs() + 1))
             }
             Denied::Busy => Refusal(StatusCode::SERVICE_UNAVAILABLE, "busy", None),
+            Denied::NotHere => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "not-here", None),
             Denied::Unfit => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "unfit", None),
             Denied::State => Refusal(StatusCode::CONFLICT, "state", None),
             Denied::Card => Refusal(StatusCode::FORBIDDEN, "card", None),
@@ -194,7 +195,7 @@ async fn permit(
         let Some(who) = &who else {
             return Refusal(StatusCode::UNAUTHORIZED, "login", None).into_response();
         };
-        if !need.allows(who.rights) {
+        if !who.may(need) {
             return Refusal::from(Denied::Rights).into_response();
         }
     }
@@ -498,7 +499,7 @@ async fn state(
         "setup": app.auth.needs_setup(),
         "card": app.auth.closed().map(crate::import::Closed::word),
         "signedIn": who.is_ok(),
-        "user": who.ok().map(|w| json!({ "id": w.user, "name": w.name, "rights": w.rights })),
+        "user": who.ok().map(|w| json!({ "id": w.user, "name": w.name, "rights": w.shown(), "offered": w.offered })),
         "passkeys": site.is_ok_and(|s| app.auth.has_passkeys(&s)),
     });
     Json(state).into_response()

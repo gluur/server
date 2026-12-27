@@ -46,7 +46,7 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-video <seconds> --board <name> --state <folder> [options]
        gluur test-screen <seconds> --board <name> --state <folder> [options]
 
-  --board   the hardware: nanokvm-pcie, nanokvm-cube, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm, or
+  --board   the hardware: nanokvm-pcie, nanokvm-cube, nanokvm-lite, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm, or
             `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443.

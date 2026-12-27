@@ -90,6 +90,7 @@ export function problem(reply, wrong) {
     case "network-now": return "Other new settings are being tried, or it is too late. Look at the network again.";
     case "form": return "This file is not an update for Gluur.";
     case "signature": return "This update is not signed by the makers of Gluur, so it was not installed.";
+    case "not-here": return "This device does not have that permission.";
     case "board": return "This update is for another device.";
     case "old": return "This version is not newer than the one that runs.";
     case "no-systems": return "This update replaces the whole system. This device can only get a new version of the server.";

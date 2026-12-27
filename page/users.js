@@ -4,8 +4,8 @@
 import { call, problem } from "./api.js";
 import { get } from "./dom.js";
 
-/** @typedef {{ id: string, name: string, rights: string[] }} Me */
-/** @typedef {Me & { enabled: boolean, passkeys: number, codes: boolean, me: boolean, mine: boolean }} User */
+/** @typedef {{ id: string, name: string, rights: string[], offered: string[] }} Me What this device has at all is in `offered`. */
+/** @typedef {{ id: string, name: string, rights: string[], enabled: boolean, passkeys: number, codes: boolean, me: boolean, mine: boolean }} User */
 
 /** @type {[string, string][]} */
 const RIGHTS = [
@@ -18,13 +18,14 @@ const RIGHTS = [
   ["updates", "Install updates"],
   ["users", "Manage users"],
 ];
-const ALL = RIGHTS.map(([r]) => r);
+/** Those that this device has. */
+let ALL = RIGHTS.map(([r]) => r);
 /** Useless without the screen. */
 const SEEING = ["input", "power", "drive"];
-/** @type {[string, string, string[]][]} */
-const SETS = [
+/** @type {() => [string, string, string[]][]} */
+const sets = () => [
   ["viewer", "Viewer", ["watch"]],
-  ["operator", "Operator", ["watch", "input", "power", "drive"]],
+  ["operator", "Operator", ["watch", "input", "power", "drive"].filter((r) => ALL.includes(r))],
   ["admin", "Administrator", ALL],
 ];
 
@@ -47,7 +48,7 @@ const remove = get("user-delete", HTMLButtonElement);
 const formProblem = /** @type {HTMLElement} */ (form.querySelector(".problem"));
 
 /** @type {Me} */
-let me = { id: "", name: "", rights: [] };
+let me = { id: "", name: "", rights: [], offered: ALL };
 /** @type {User | undefined} The one that is changed now. Without one it is a new user. */
 let user;
 let sure = false;
@@ -55,13 +56,15 @@ let sure = false;
 /** Whoever uses the page now. @param {Me} who */
 export function setMe(who) {
   me = who;
+  ALL = RIGHTS.map(([r]) => r).filter((r) => who.offered.includes(r));
+  for (const [r] of RIGHTS) get(`right-${r}`, HTMLElement).closest("label")?.classList.toggle("forbidden", !ALL.includes(r));
 }
 
 /** @param {string[]} a @param {string[]} b */
 const same = (a, b) => a.length === b.length && a.every((r) => b.includes(r));
 
 /** @param {string[]} rights */
-const setOf = (rights) => SETS.find(([, , all]) => same(all, rights))?.[0] ?? "custom";
+const setOf = (rights) => sets().find(([, , all]) => same(all, rights))?.[0] ?? "custom";
 
 /** @param {string} right */
 const box = (right) => get(`right-${right}`, HTMLInputElement);
@@ -91,10 +94,10 @@ function tick(rights) {
   for (const r of ALL) box(r).checked = rights.includes(r);
 }
 
-for (const [set, , rights] of [...SETS, /** @type {[string, string, string[]]} */ (["custom", "", []])]) {
+for (const set of [...sets().map(([name]) => name), "custom"]) {
   get(`set-${set}`, HTMLInputElement).addEventListener("change", () => {
     custom.hidden = set !== "custom";
-    if (set !== "custom") tick(rights);
+    if (set !== "custom") tick(sets().find(([name]) => name === set)?.[2] ?? []);
   });
 }
 
@@ -108,7 +111,7 @@ function open(who) {
   nameField.value = who?.name ?? "";
   tick(has);
   for (const r of ALL) box(r).disabled = !gives(r) && !has.includes(r);
-  for (const [set, , rights] of SETS) {
+  for (const [set, , rights] of sets()) {
     get(`set-${set}`, HTMLInputElement).disabled = !rights.every((r) => gives(r) || has.includes(r));
   }
   const set = setOf(has);
@@ -198,7 +201,7 @@ export async function listUsers() {
     const li = document.createElement("li");
     const about = document.createElement("div");
     const more = document.createElement("span");
-    const set = SETS.find(([name]) => name === setOf(u.rights))?.[1];
+    const set = sets().find(([name]) => name === setOf(u.rights))?.[1];
     const texts = RIGHTS.filter(([name]) => u.rights.includes(name)).map(([, text]) => text);
     const may = set ?? (texts.join(", ") || "No permissions");
     more.textContent = [u.me && "You", !u.enabled && "Disabled", may].filter(Boolean).join(". ");

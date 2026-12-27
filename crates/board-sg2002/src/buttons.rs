@@ -206,6 +206,8 @@ mod tests {
             ("alpha\n", "nanokvm-pcie"),
             ("beta\n", "nanokvm-pcie"),
             ("", "nanokvm-cube"),
+            // The Lite has none, whatever the device says.
+            ("beta\n", "nanokvm-lite"),
             ("beta\n", "sim"),
         ] {
             let f = Fake::new("other", kind);

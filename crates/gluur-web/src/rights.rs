@@ -44,6 +44,11 @@ impl Rights {
         (Self::USERS, "users"),
     ];
 
+    /// Those of both.
+    pub fn only(self, these: Rights) -> Rights {
+        Rights(self.0 & these.0)
+    }
+
     /// All of these.
     pub fn has(self, these: Rights) -> bool {
         self.0 & these.0 == these.0
@@ -114,6 +119,14 @@ impl Need {
             Need::Any(these) => rights.any(these),
         }
     }
+
+    /// Whether it exists on a board that offers these permissions. An administrator is one on each board.
+    pub fn exists(self, offered: Rights) -> bool {
+        match self {
+            Need::All(Rights::ALL) => true,
+            need => need.allows(offered),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -138,5 +151,8 @@ mod tests {
         }
         assert!(Rights::ALL.has(Rights::NONE) && !Rights::ALL.any(Rights::NONE));
         assert!(!Rights::WATCH.any(Rights::CONTROL));
+        let less = Rights::ALL.without(Rights::POWER);
+        assert!(!Need::All(Rights::POWER).exists(less) && Need::Any(Rights::CONTROL).exists(less));
+        assert!(Need::All(Rights::ALL).exists(less) && Need::Login.exists(less));
     }
 }

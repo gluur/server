@@ -188,10 +188,10 @@ pub async fn answer(agent: Agent, headers: &HeaderMap, body: &[u8]) -> Response 
         Err(e) => return reply(id, Err(e)),
     };
     let mut result = match method {
-        "initialize" if !modern => Ok(initialize(params)),
+        "initialize" if !modern => Ok(initialize(params, agent.who.offered)),
         "ping" if !modern => Ok(json!({})),
-        "server/discover" if modern => Ok(discover()),
-        "tools/list" => Ok(json!({ "tools": list(agent.who.rights) })),
+        "server/discover" if modern => Ok(discover(agent.who.offered)),
+        "tools/list" => Ok(json!({ "tools": list(|n| agent.who.may(n), agent.who.offered) })),
         "tools/call" => call(&agent, params).await,
         _ => {
             // The older versions have no other status for this.
@@ -218,7 +218,7 @@ fn server_info() -> Value {
     json!({ "name": "gluur", "title": "Gluur", "version": gluur_update::this().to_string() })
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, offered: Rights) -> Value {
     let wanted = params["protocolVersion"].as_str();
     let version = OLDER
         .into_iter()
@@ -228,16 +228,16 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": server_info(),
-        "instructions": INSTRUCTIONS,
+        "instructions": here(INSTRUCTIONS, offered),
     })
 }
 
-fn discover() -> Value {
+fn discover(offered: Rights) -> Value {
     json!({
         "supportedVersions": versions(),
         "capabilities": { "tools": {} },
         "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
-        "instructions": INSTRUCTIONS,
+        "instructions": here(INSTRUCTIONS, offered),
     })
 }
 
@@ -472,13 +472,25 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
+/// The same text for a device without power buttons, so that a program does not look for them.
+fn here(text: &str, offered: Rights) -> String {
+    if offered.has(Rights::POWER) {
+        return text.to_owned();
+    }
+    text.replace("mouse, power button and", "mouse and")
+        .replace(
+            "press the power or reset button or do something else",
+            "do something",
+        )
+}
+
 /// Only what the user may do now, always in the same order.
-fn list(rights: Rights) -> Vec<Value> {
-    let mine = TOOLS.iter().filter(|t| t.needs.allows(rights));
+fn list(may: impl Fn(Need) -> bool, offered: Rights) -> Vec<Value> {
+    let mine = TOOLS.iter().filter(|t| may(t.needs));
     let tool = |t: &Tool| {
         json!({
             "name": t.name,
-            "description": t.about,
+            "description": here(t.about, offered),
             "inputSchema": {
                 "type": "object",
                 "properties": (t.properties)(),
@@ -661,7 +673,7 @@ async fn call(agent: &Agent, params: &Value) -> Result<Value, Bad> {
     // What this user may not do does not exist for the agent.
     let tool = TOOLS
         .iter()
-        .find(|t| t.name == name && t.needs.allows(agent.who.rights));
+        .find(|t| t.name == name && agent.who.may(t.needs));
     let Some(tool) = tool else {
         return Err(Bad(
             StatusCode::OK,
@@ -845,7 +857,7 @@ fn status(agent: &Agent) -> Value {
     let (screen, desk) = (*agent.app.screen.borrow(), agent.app.desk.borrow().clone());
     let mut s = json!({
         "user": agent.who.name,
-        "permissions": rights.names(),
+        "permissions": agent.who.shown(),
         "version": agent.app.updates.info.version.to_string(),
     });
     // The page shows the rest only to who may watch, too.
@@ -882,6 +894,9 @@ fn status(agent: &Agent) -> Value {
         Some(Usb::Ready) => "ready",
     }
     .into();
+    if !agent.who.offered.has(Rights::POWER) {
+        return rest(s, desk);
+    }
     s["computer"] = match desk.power.map(|p| p.computer) {
         None => "no power button on this device",
         Some(Computer::Unknown) => "unknown",
@@ -890,6 +905,10 @@ fn status(agent: &Agent) -> Value {
         Some(Computer::Blinking) => "the power light blinks, it probably sleeps",
     }
     .into();
+    rest(s, desk)
+}
+
+fn rest(mut s: Value, desk: crate::hub::Desk) -> Value {
     s["drive"] = match desk.drive {
         None => "no virtual drive".into(),
         Some(d) => match d.inserted {
@@ -948,7 +967,7 @@ mod tests {
             table.iter().map(|(n, _)| *n).collect::<Vec<_>>()
         );
         for (right, name) in Rights::NAMES {
-            let got: Vec<_> = list(right)
+            let got: Vec<_> = list(|n| n.allows(right), Rights::ALL)
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_owned())
                 .collect();
@@ -959,7 +978,17 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "{name}");
         }
-        assert_eq!(list(Rights::NONE).len(), 1);
+        assert_eq!(list(|n| n.allows(Rights::NONE), Rights::ALL).len(), 1);
+    }
+
+    #[test]
+    fn without_power_buttons_no_text_speaks_of_them() {
+        let less = Rights::ALL.without(Rights::POWER);
+        let tools = list(|n| n.exists(less), less);
+        assert_eq!(tools.len(), TOOLS.len() - 1);
+        let text = json!([tools, here(INSTRUCTIONS, less)]).to_string();
+        assert!(!text.contains("power") && !text.contains("reset"), "{text}");
+        assert!(here(INSTRUCTIONS, Rights::ALL) == INSTRUCTIONS && INSTRUCTIONS.contains("power"));
     }
 
     #[test]

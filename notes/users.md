@@ -22,6 +22,10 @@ single permissions. The device knows no sets: an administrator is somebody who h
 - The video choice needs `settings` and also control of the computer, because it is the same for all viewers. So an operator cannot change it.
 - A page gets control by itself only if its user has `input`. Others with `power`, `drive` or `settings` can take it. Whoever may only watch never has it.
 
+On a board without power control, `power` does not exist: the page does not offer it, a request with it is refused, and nobody can press anything. Whoever gets everything else is an
+administrator there, and is stored with all permissions, so the file means the same on another board. If the file comes from a board with buttons, all users keep their login, and only an
+administrator is one afterwards. The others lose `power`, also for later.
+
 ## Rules for managing users
 
 - It needs the own password, each time.

@@ -563,7 +563,7 @@ impl Agent {
             return Err(unusable(mode));
         }
         Err(if screen.stuck {
-            "The video hardware of the device does not answer. The device must be restarted. Keyboard, mouse and power still work."
+            "The video hardware of the device does not answer. The device must be restarted. Keyboard and mouse still work."
         } else if screen.signal == Signal::None {
             "There is no picture: the computer is off, sleeps or is not connected. A key press may wake it."
         } else {
@@ -588,7 +588,7 @@ pub fn unusable(m: Mode) -> String {
         (Why::Signal, _) => format!("a kind of signal at {size}{fps}"),
     };
     format!(
-        "There is no picture: the computer uses {what} that this device cannot show. Set the computer to 1920x1080 with 60 pictures per second. Keyboard, mouse and power still work."
+        "There is no picture: the computer uses {what} that this device cannot show. Set the computer to 1920x1080 with 60 pictures per second. Keyboard and mouse still work."
     )
 }
 

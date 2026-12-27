@@ -210,11 +210,16 @@ const TOO_LONG: Duration = Duration::from_millis(7500);
 
 impl Watch {
     fn new(options: &Options) -> Self {
-        let buttons = match options.hardware().buttons(options) {
+        let board = options.hardware();
+        if !board.has_power() {
+            let (buttons, down) = (None, None);
+            return Watch { buttons, down };
+        }
+        let buttons = match board.buttons(options) {
             Ok(b) => Some(b),
             Err(e) => {
                 // Otherwise the input role opens them too, and says why there are none.
-                if options.hardware().shares_buttons() {
+                if board.shares_buttons() {
                     gluur_core::log!("start: no power buttons: {e}");
                 }
                 None

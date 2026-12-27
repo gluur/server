@@ -18,7 +18,7 @@ use crate::codes::{self, Checked, Codes, Secret};
 use crate::files::{self, hex, random, unhex};
 use crate::import::Closed;
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
-use crate::rights::Rights;
+use crate::rights::{Need, Rights};
 use crate::system::root_hash;
 
 pub const PASSWORD_MIN: usize = 10;
@@ -45,6 +45,8 @@ const WAITING_MAX: usize = 4;
 /// Why somebody was not let in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Denied {
+    /// This board does not have that permission.
+    NotHere,
     /// Wrong password or code.
     Wrong,
     /// The password was right, but it also needs a code from the app.
@@ -504,11 +506,22 @@ pub struct SignedIn {
     pub user: String,
     pub name: String,
     pub rights: Rights,
+    /// The permissions that this board has at all.
+    pub offered: Rights,
     /// Its `changed` fails when the session ends or when the rights change.
     pub alive: watch::Receiver<()>,
 }
 
 impl SignedIn {
+    pub fn may(&self, need: Need) -> bool {
+        need.exists(self.offered) && need.allows(self.rights)
+    }
+
+    /// The permissions to show.
+    pub fn shown(&self) -> Rights {
+        self.rights.only(self.offered)
+    }
+
     /// It may have ended while something took long.
     pub fn still(&self) -> Result<(), Denied> {
         self.alive
@@ -588,6 +601,8 @@ pub struct Auth {
     file: PathBuf,
     /// The first administrator's password is the one of `root` too.
     system: bool,
+    /// The permissions that this board has. An administrator still has all of them in the file, so that the file means the same on each board.
+    offered: Rights,
     root_changes: watch::Sender<()>,
     /// Only matters while there is no user.
     closed: Option<Closed>,
@@ -629,7 +644,7 @@ fn fit(password: &str) -> Result<(), Denied> {
 }
 
 impl Auth {
-    pub fn load(state: &Path, cost: Cost, system: bool) -> io::Result<Self> {
+    pub fn load(state: &Path, cost: Cost, system: bool, offered: Rights) -> io::Result<Self> {
         let file = state.join("auth.toml");
         let (mut saved, old) = match std::fs::read_to_string(&file) {
             Ok(s) => {
@@ -640,6 +655,12 @@ impl Auth {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
             Err(e) => return Err(e),
         };
+        // The file can come from another board. Nobody becomes an administrator by that.
+        for u in saved.iter_mut().flat_map(|f| &mut f.users) {
+            if u.rights != Rights::ALL {
+                u.rights = u.rights.only(offered);
+            }
+        }
         // From before this was there, or from an older version that dropped it: whoever did the setup is still at the top.
         let mut new = false;
         if let Some(f) = saved.as_mut().filter(|f| system && f.root.is_none()) {
@@ -662,6 +683,7 @@ impl Auth {
         Ok(Auth {
             file,
             system,
+            offered,
             root_changes: watch::Sender::new(()),
             closed: Closed::load(state),
             cost,
@@ -1309,12 +1331,21 @@ impl Auth {
 
     // ---- Users ----
 
+    /// What the page has chosen. Everything that this board has makes an administrator.
+    fn given(&self, rights: Rights) -> Result<Rights, Denied> {
+        match rights.complete() {
+            r if !self.offered.has(r) => Err(Denied::NotHere),
+            r if r == self.offered => Ok(Rights::ALL),
+            r => Ok(r),
+        }
+    }
+
     pub fn users(&self, who: &SignedIn) -> Result<Vec<UserInfo>, Denied> {
         let inner = self.inner();
         let info = inner.file()?.users.iter().map(|u| UserInfo {
             id: u.id.clone(),
             name: u.name.clone(),
-            rights: u.rights,
+            rights: u.rights.only(self.offered),
             enabled: u.enabled,
             passkeys: u.passkeys.len(),
             codes: u.codes.is_some(),
@@ -1334,7 +1365,7 @@ impl Auth {
         secret: String,
     ) -> Result<(), Denied> {
         fit(&secret)?;
-        let rights = rights.complete();
+        let rights = self.given(rights)?;
         may_give(who, Rights::NONE, rights)?;
         // Before the slow part, and once more after it.
         self.inner().file()?.name(name, None)?;
@@ -1369,6 +1400,7 @@ impl Auth {
     ) -> Result<String, Denied> {
         // Without this, a stranger's password would be hashed for nothing.
         may_change(who, self.inner().file()?.user(id)?)?;
+        let rights = change.rights.map(|r| self.given(r)).transpose()?;
         let password = match change.secret {
             Some(s) => {
                 fit(&s)?;
@@ -1384,7 +1416,7 @@ impl Auth {
         let name = change.name.map(|n| file.name(&n, Some(id))).transpose()?;
         let user = file.user_mut(id)?;
         let old = user.name.clone();
-        if let Some(rights) = change.rights.map(Rights::complete) {
+        if let Some(rights) = rights {
             may_give(who, user.rights, rights)?;
             user.rights = rights;
         }
@@ -1463,6 +1495,7 @@ impl Auth {
             user: s.user.clone(),
             name: user.name.clone(),
             rights: user.rights,
+            offered: self.offered,
             alive: s.alive.subscribe(),
         })
     }
@@ -1578,6 +1611,7 @@ impl Auth {
             user: user.id.clone(),
             name: format!("{} with the token {}", user.name, token.name),
             rights: user.rights.without(Rights::USERS),
+            offered: self.offered,
             alive: used.alive.subscribe(),
         })
     }
@@ -1707,7 +1741,7 @@ mod tests {
     }
 
     async fn ready(dir: &Dir) -> (Auth, String) {
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         let cookie = a.setup(IP, "Test", FIRST, PASSWORD.into()).await.unwrap();
         (a, cookie)
     }
@@ -1715,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_visitor_is_the_owner_and_only_that_one() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         assert_eq!(
             a.login(IP, "", "", PASSWORD.into(), None).await,
             Err(Denied::State)
@@ -1733,7 +1767,7 @@ mod tests {
         assert!(!a.needs_setup());
 
         // After a restart the password is still there and nobody can do the setup again.
-        let b = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let b = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         assert!(!b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
         assert!(b.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
@@ -1742,7 +1776,7 @@ mod tests {
     #[tokio::test]
     async fn two_setups_at_once_give_one_owner() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         let (x, y) = tokio::join!(
             a.setup(IP, "", "one", "first password".into()),
             a.setup(OTHER, "", "two", "second password".into())
@@ -1755,7 +1789,7 @@ mod tests {
         let dir = Dir::new();
         for text in ["password = 3", "", "\0\0\0"] {
             std::fs::write(dir.0.join("auth.toml"), text).unwrap();
-            assert!(Auth::load(&dir.0, CHEAP, false).is_err());
+            assert!(Auth::load(&dir.0, CHEAP, false, Rights::ALL).is_err());
         }
     }
 
@@ -1901,7 +1935,7 @@ mod tests {
         assert!(!a.has_passkeys(&Site::new("other.example.org").unwrap()));
 
         // They are still there after a restart and with a new password.
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         let first = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let me = a.session(&first).unwrap();
         let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
@@ -1966,7 +2000,7 @@ mod tests {
             let mut ids = Vec::new();
             // The second time it is a new file already.
             for _ in 0..2 {
-                let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+                let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
                 assert!(!a.needs_setup());
                 assert_ne!(std::fs::read_to_string(&path).unwrap(), text);
                 // The version before can still read it.
@@ -2117,7 +2151,7 @@ mod tests {
         a.change_user(IP, &admin, &id, change).await.unwrap();
         assert!(a.session(&c).is_none());
         // Also after a restart.
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         let r = a
             .login(IP, "", "one more", "a new password".into(), None)
             .await;
@@ -2169,7 +2203,7 @@ mod tests {
             memory_kib: 8 * 1024,
             passes: 2,
         };
-        let a = Auth::load(&dir.0, cost, false).unwrap();
+        let a = Auth::load(&dir.0, cost, false, Rights::ALL).unwrap();
         let bad = ["", " ", "a\nb", "a\"b", &"x".repeat(33)[..]];
         for name in bad {
             let r = a.setup(IP, "", name, PASSWORD.into()).await;
@@ -2294,7 +2328,7 @@ mod tests {
         // Also after a restart it does not work again, and neither does a recovery code.
         let used = login(&a, PASSWORD, Some(&recovery[0].to_lowercase())).await;
         assert_eq!(used, Ok(()));
-        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
         for c in [&code, &recovery[0]] {
             assert_eq!(login(&a, PASSWORD, Some(c)).await, Err(Denied::WrongCode));
         }

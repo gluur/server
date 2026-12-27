@@ -28,7 +28,8 @@ pub struct Crypto {
 /// The parts that a simulated board has instead of the ones of Linux.
 pub struct Simulated {
     pub input: Box<dyn InputSink>,
-    pub buttons: Box<dyn PowerButtons>,
+    /// `None`: the board has no power control.
+    pub buttons: Option<Box<dyn PowerButtons>>,
 }
 
 /// What the starting process and the roles need to know about a board.
@@ -53,6 +54,12 @@ pub trait Board: Sync {
 
     fn crypto(&self) -> Option<Crypto> {
         None
+    }
+
+    /// Whether this board can have power control. If not, nobody looks for buttons, and the page, the permissions and programs do not know it.
+    /// A board on which the owner may still connect them has it.
+    fn has_power(&self) -> bool {
+        true
     }
 
     /// The requests that [`PowerButtons`] makes after they were opened, for the filter of the input role.
@@ -97,14 +104,7 @@ pub trait Board: Sync {
 
     /// The tiny screen on the device, with what the owner says about it. `Ok(None)`: there is none. An error is for the owner.
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
-        let nothing = Wanted {
-            on: None,
-            ..wanted.clone()
-        };
-        if wanted.on == Some(true) || nothing != Wanted::default() {
-            return Err("this board has no display".into());
-        }
-        Ok(None)
+        no_screen(wanted)
     }
 
     /// Opens it, and sends nothing yet.
@@ -137,8 +137,10 @@ pub trait Board: Sync {
 /// `None`: there is no such board.
 pub fn find(name: &str) -> Option<&'static dyn Board> {
     match name {
-        "sim" => Some(&Sim),
-        "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002),
+        "sim" => Some(&Sim { bare: false }),
+        "sim-lite" => Some(&Sim { bare: true }),
+        "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002 { bare: false }),
+        "nanokvm-lite" => Some(&Sg2002 { bare: true }),
         "raspberry-pi" => Some(&RaspberryPi),
         "jetkvm" => Some(&JetKvm),
         "pikvm-v3" => Some(&PIKVM_V3),
@@ -162,7 +164,10 @@ pub fn systems(options: &Options) -> Option<io::Result<Systems>> {
 
 // ---- The simulated computer ----
 
-struct Sim;
+struct Sim {
+    /// Without power control and display, as the NanoKVM Lite.
+    bare: bool,
+}
 
 fn sim_folder(options: &Options) -> PathBuf {
     options.state.join("sim")
@@ -181,6 +186,10 @@ impl Board for Sim {
         true
     }
 
+    fn has_power(&self) -> bool {
+        !self.bare
+    }
+
     fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
         let card = options.systems.as_deref()?;
         let open = board_sim::systems::SimSystems::open(card);
@@ -188,6 +197,9 @@ impl Board for Sim {
     }
 
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        if self.bare {
+            return no_screen(wanted);
+        }
         if wanted.on == Some(false) {
             return Ok(None);
         }
@@ -220,6 +232,11 @@ impl Board for Sim {
 
 pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
     let sim = sim_folder(options);
+    let input = Box::new(board_sim::input(&sim)?);
+    if !options.hardware().has_power() {
+        let buttons = None;
+        return Ok(Simulated { input, buttons });
+    }
     let mut buttons = board_sim::power(&sim)?;
     let pins = &options.pins;
     if !pins.is_empty() {
@@ -230,8 +247,8 @@ pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
         );
     }
     Ok(Simulated {
-        input: Box::new(board_sim::input(&sim)?),
-        buttons: Box::new(buttons),
+        input,
+        buttons: Some(Box::new(buttons)),
     })
 }
 
@@ -250,7 +267,24 @@ fn panel(controller: Controller, width: u16, height: u16) -> Result<Panel, Strin
 
 // ---- Boards with the SG2002 ----
 
-struct Sg2002;
+struct Sg2002 {
+    /// The hardware of the Cube without power control and display. The device cannot say that itself, so the image does.
+    bare: bool,
+}
+
+const NO_DISPLAY: &str = "this board has no display";
+
+/// The answer of a board that has none.
+fn no_screen(wanted: &Wanted) -> Result<Option<Wiring>, String> {
+    let nothing = Wanted {
+        on: None,
+        ..wanted.clone()
+    };
+    if wanted.on == Some(true) || nothing != Wanted::default() {
+        return Err(NO_DISPLAY.into());
+    }
+    Ok(None)
+}
 
 impl Board for Sg2002 {
     fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
@@ -274,6 +308,10 @@ impl Board for Sg2002 {
         board_sg2002::video_user()
     }
 
+    fn has_power(&self) -> bool {
+        !self.bare
+    }
+
     fn firmware(&self) -> Option<&'static str> {
         Some(board_sg2002::FIRMWARE)
     }
@@ -289,6 +327,9 @@ impl Board for Sg2002 {
     /// s10-display-and-key.md, 2 to 4. The bus and the address are never options here: the HDMI receiver and other parts of the board are
     /// on such buses too.
     fn screen(&self, name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        if self.bare {
+            return no_screen(wanted);
+        }
         let fixed = wanted.controller.is_some() || wanted.size.is_some();
         if fixed || wanted.bus.is_some() || wanted.address.is_some() || wanted.button.is_some() {
             let text = "the display of this board is known, so it needs only --screen on or off, --screen-first-page and --screen-upside-down";
@@ -647,8 +688,12 @@ mod tests {
 
     #[test]
     fn each_board_is_complete() {
-        for name in ["nanokvm-cube", "nanokvm-pcie"] {
+        for name in ["nanokvm-cube", "nanokvm-pcie", "nanokvm-lite"] {
             let b = find(name).unwrap();
+            let lite = name == "nanokvm-lite";
+            assert_eq!((b.has_power(), b.shares_buttons()), (!lite, false));
+            // The same wiring of the video as the Cube.
+            assert!(board_sg2002::board(name).is_some());
             assert!(
                 !b.is_simulated() && !b.video_requests().is_empty(),
                 "{name}"
@@ -678,6 +723,19 @@ mod tests {
                 ..none.clone()
             };
             assert_eq!(at(name, &off), Ok(None));
+        }
+        for name in ["nanokvm-lite", "sim-lite"] {
+            assert!(!find(name).unwrap().has_power());
+            assert_eq!(at(name, &none), Ok(None));
+            for on in [Some(true), None] {
+                let first_page = on.is_none().then_some(8);
+                let some = Wanted {
+                    on,
+                    first_page,
+                    ..none.clone()
+                };
+                assert!(at(name, &some).is_err());
+            }
         }
         assert_eq!(at("raspberry-pi", &none), Ok(None));
         let on = Wanted {

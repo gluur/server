@@ -81,6 +81,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 |---|---|---|
 | NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
+| NanoKVM Lite (never tried) | `nanokvm-lite` | The same. Without power buttons and display |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
 

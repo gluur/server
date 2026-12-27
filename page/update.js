@@ -55,7 +55,7 @@ export async function explain() {
   if (!file) return "";
   const u = await read(file).catch(() => null);
   if (!u) return "This file is not an update for Gluur.";
-  if (!u.boards.includes(device.board)) return "This update is for another device.";
+  if (!u.boards.includes(device.board)) return `This update is for ${u.boards.join(", ") || "another device"}, and this device is ${device.board}.`;
   if (u.system && !device.system) return "This update replaces the whole system. This device can only get a new version of the server.";
   text.textContent = u.system
     ? `This is system ${u.system}, with version ${u.version} of the server. The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Log in within 10 minutes afterwards, or the old system comes back.`

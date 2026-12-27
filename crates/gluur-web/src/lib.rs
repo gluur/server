@@ -66,6 +66,8 @@ pub struct Config {
     pub info: gluur_update::link::Info,
     /// The system lets us turn SSH on and set the password of root.
     pub system: bool,
+    /// The board can have buttons for power and reset. Without that nothing here speaks of them.
+    pub power: bool,
     /// There is a role for the network settings.
     pub network: bool,
     /// There is a tiny screen on the device, with a role of its own.
@@ -190,7 +192,11 @@ async fn web(
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
     let images = media::Images::load(config.images.as_deref());
-    let auth = Auth::load(&config.state, Cost::default(), config.system)?;
+    let offered = match config.power {
+        true => Rights::ALL,
+        false => Rights::ALL.without(Rights::POWER),
+    };
+    let auth = Auth::load(&config.state, Cost::default(), config.system, offered)?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
     let udp = UdpSocket::from_std(udp)?;

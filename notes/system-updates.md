@@ -11,6 +11,8 @@ connects within 10 minutes. If not, the device restarts into the one before. For
 The form did not change, and updates of the server look exactly as before. An update of a system has one more line in the signed list, `system = "1.3.0"`, and then it has exactly
 two files: `kernel` and `system`. `version` is still the version of the server, which is inside of that system. A program from before this change refuses such a file.
 
+- The signed list names the boards. A device takes nothing that does not name its own. A system for the NanoKVM Lite names only `nanokvm-lite`, and the one for the Cube and the PCIe card only
+  those two. An update of the server alone can name all three: `nanokvm-cube,nanokvm-pcie,nanokvm-lite`.
 - **System and server have versions of their own**, because the image and the server have tags of their own.
 - There is no file with a system and a separate server. The server is part of the system, so it would be there twice.
 - A system must be newer than the one that runs, and its server not older than the server that runs. So a new system never brings back an old hole.

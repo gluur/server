@@ -15,6 +15,7 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `pins` | The pins of the buttons, if they are always the same | The owner chooses them, or the board opens them itself |
 | `start` | Lines of the board that must keep one level while the server runs | Nothing is touched |
 | `usb_help` | What to do so that the USB port can be a device | The log says only that there is none |
+| `has_power` | Power control: the page, the permission `power` and the tool for programs exist. If not, nobody looks for buttons | The board can have it |
 | `has_free_pins` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
 | `shares_buttons`, `shared_buttons` | Only the starting process can open the buttons, and gives a copy to the input role | The input role opens them itself |
 | `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
@@ -36,6 +37,15 @@ The USB keyboard, mouse, and drive need no code for a board. They use the USB ga
 5. Run `tools/check.sh`, and then `gluur test-roles` and `gluur test-video 20` on the device.
 
 `next_picture` must return after about the given time, also without a picture. An error ends the capture, and the server tries again later.
+
+## NanoKVM Lite
+
+`nanokvm-lite` has the hardware of the Cube without power control and display. The device cannot say that it is a Lite, so the image chooses the name. It uses the code of the Cube
+for video, keyboard, mouse, drive, network and the two systems. `has_power` is false and it has no display, so no process for a display starts and no line for buttons is opened,
+even if it is there. `sim-lite` is the same for the simulator.
+
+Nobody has tried it on a Lite. Tested: with `sim-lite` in `crates/gluur/tests/lite.rs` and in a browser, and `nanokvm-lite` in the virtual machine of `tools/test-hands.sh`, where the
+lines for the buttons are there and stay as they are.
 
 ## Raspberry Pi
 

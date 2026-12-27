@@ -89,27 +89,31 @@ pub struct Device {
 
 impl Device {
     pub fn start(trial: &str) -> Self {
-        Self::new(trial, None, None)
+        Self::new(trial, None, None, "sim")
     }
 
     /// With two systems. The version of the first is 1.0.0.
     pub fn with_systems(trial: &str) -> Self {
-        Self::with_card(trial, None)
+        Self::with_card(trial, None, "sim")
     }
 
     /// With two systems, and a site for the list of updates.
     pub fn looking(site: &str) -> Self {
-        Self::with_card("60", Some(site))
+        Self::with_card("60", Some(site), "sim")
     }
 
-    fn with_card(trial: &str, site: Option<&str>) -> Self {
+    pub fn with_systems_for(board: &str) -> Self {
+        Self::with_card("60", None, board)
+    }
+
+    fn with_card(trial: &str, site: Option<&str>, board: &str) -> Self {
         let card = Dir::new();
         systems::make(&card.0, "1.0.0", program()).unwrap();
         systems::boot(&card.0).unwrap();
-        Self::new(trial, Some(card), site)
+        Self::new(trial, Some(card), site, board)
     }
 
-    fn new(trial: &str, card: Option<Dir>, site: Option<&str>) -> Self {
+    fn new(trial: &str, card: Option<Dir>, site: Option<&str>, board: &str) -> Self {
         let versions = Dir::new();
         let public =
             [0, 1].map(|n| -> String { public(n).iter().map(|b| format!("{b:02x}")).collect() });
@@ -128,6 +132,8 @@ impl Device {
             trial,
             "--listen",
             &listen,
+            "--board",
+            board,
         ];
         if let Some(s) = site {
             options.extend(["--look-instead", s]);

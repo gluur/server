@@ -72,7 +72,7 @@ async function start() {
 }
 
 /** @type {import("./users.js").Me} Whoever is logged in. */
-let me = { id: "", name: "", rights: [] };
+let me = { id: "", name: "", rights: [], offered: [] };
 
 /** @param {string} right */
 const may = (right) => me.rights.includes(right);
@@ -83,6 +83,9 @@ function enter(who) {
   setMe(me);
   for (const e of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-needs]"))) {
     e.classList.toggle("forbidden", !(e.dataset.needs ?? "").split(" ").some(may));
+  }
+  for (const e of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-offered]"))) {
+    e.classList.toggle("forbidden", !me.offered.includes(e.dataset.offered ?? ""));
   }
   // For programs that keep passwords. The attribute stays when a form is reset.
   for (const e of document.querySelectorAll("input[name=username][hidden]")) e.setAttribute("value", me.name);
@@ -233,7 +236,7 @@ function drawState(state) {
     connecting: "Connecting\u2026",
     live: "",
     looking: "Looking for a signal\u2026",
-    stuck: "The video hardware of the device does not answer. Restart the device. Keyboard, mouse and power still work.",
+    stuck: "The video hardware of the device does not answer. Restart the device. Keyboard and mouse still work.",
     "no-signal": "",
     "no-picture": `The computer sends a signal, but no picture arrives.`,
     "wrong-size": "",
