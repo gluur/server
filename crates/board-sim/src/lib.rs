@@ -70,7 +70,11 @@ pub fn video(state: &Path, rate: Rate, size: Option<Next>) -> io::Result<SimVide
 
 /// Opens the simulated keyboard and mouse.
 pub fn input(state: &Path) -> io::Result<SimInput> {
-    SimInput::new(&record_file(state), screen_socket(state))
+    SimInput::new(
+        &record_file(state),
+        screen_socket(state),
+        &computer_file(state),
+    )
 }
 
 /// Where the drive role records what was in the drive, over all its restarts.

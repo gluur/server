@@ -26,6 +26,8 @@ what was not is at the end.
 - **What is left:** if both are killed in the same moment, or the card restarts in the middle of a press, the button stays down until the server
   starts again. Only the hardware or the kernel could prevent that. Step `restart` shows how bad it is.
 - The light says on or off after 3 s without a change, and "blinking" after two changes in less. The page then says that the computer probably sleeps.
+- A dark light can also be one that nobody connected. So "off" is only said when the light was on for 3 s at some time since the server or the input role started; until then it is "unknown".
+- While the computer sends a picture or uses our keyboard, the page, MCP and the display say "unknown" instead of "off" or "blinking". Whoever believes a wrong "off" presses the button and shuts the computer down.
 
 ## USB device
 

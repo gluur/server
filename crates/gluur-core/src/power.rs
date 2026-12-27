@@ -83,6 +83,15 @@ impl Computer {
         Computer::Blinking,
     ];
 
+    /// What may be said when the computer shows that it `runs`: it sends a picture or uses our keyboard. A light that says something else is
+    /// wrong or not connected. Whoever believes it may press the button to turn the computer on, and that would shut it down.
+    pub fn checked(self, runs: bool) -> Self {
+        match self {
+            Computer::Off | Computer::Blinking if runs => Computer::Unknown,
+            c => c,
+        }
+    }
+
     pub(crate) fn from_number(n: u8) -> Option<Self> {
         Computer::ALL.get(usize::from(n)).copied()
     }
@@ -99,6 +108,8 @@ pub struct Light {
     since: Option<Instant>,
     /// Changes since it was steady.
     changes: u32,
+    /// It was on at some time, so there is one. A dark light can also be one that nobody connected.
+    exists: bool,
 }
 
 impl Default for Light {
@@ -108,6 +119,7 @@ impl Default for Light {
             lit: false,
             since: None,
             changes: 0,
+            exists: false,
         }
     }
 }
@@ -121,7 +133,12 @@ impl Light {
         }
         if self.since.is_some_and(|t| now >= t + STEADY) {
             self.changes = 0;
-            self.says = if lit { Computer::On } else { Computer::Off };
+            self.exists |= lit;
+            self.says = match lit {
+                true => Computer::On,
+                false if self.exists => Computer::Off,
+                false => Computer::Unknown,
+            };
         } else if self.changes > 1 {
             self.says = Computer::Blinking;
         }
@@ -339,6 +356,38 @@ mod tests {
         }
         assert_eq!(l.note(false, at(19_400)), Computer::Blinking);
         assert_eq!(l.note(false, at(19_500)), Computer::Off);
+    }
+
+    #[test]
+    fn a_light_that_was_never_on_says_nothing() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut l = Light::default();
+        for s in 0..100 {
+            assert_eq!(l.note(false, at(s)), Computer::Unknown);
+        }
+        // Too short to be a light, like a disturbance on an open line.
+        l.note(true, at(100));
+        l.note(false, at(101));
+        assert_eq!(l.note(false, at(105)), Computer::Unknown);
+        l.note(true, at(110));
+        assert_eq!(l.note(true, at(113)), Computer::On);
+        l.note(false, at(114));
+        assert_eq!(l.note(false, at(117)), Computer::Off);
+    }
+
+    #[test]
+    fn a_computer_that_runs_is_never_called_off() {
+        use Computer::{Blinking, Off, On, Unknown};
+        for (light, says) in [
+            (On, On),
+            (Off, Unknown),
+            (Blinking, Unknown),
+            (Unknown, Unknown),
+        ] {
+            assert_eq!(light.checked(true), says);
+            assert_eq!(light.checked(false), light);
+        }
     }
 
     /// Whoever asks all the time gets no more than the limits allow, and no press is longer than it should be.

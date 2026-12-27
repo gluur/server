@@ -23,7 +23,7 @@ They come from the MCP server `gluur`. You see only the ones that the user of th
 | `press_keys` | Keys one after the other: `["ctrl+alt+delete"]`, `["down", "down", "enter"]` |
 | `click`, `move_mouse`, `drag`, `scroll` | The mouse, at pixels of a whole screenshot |
 | `take_control`, `release_control` | Who works the computer, see below |
-| `press_power` | `short`, `long` or `reset` |
+| `press_power` | `short`, `long` or `reset`. `short` shuts down a computer that is on. If `status` says "unknown" for `computer`, the device cannot see whether it is on: look at the screen first, and ask the person |
 | `list_images`, `insert_image`, `eject_image` | The virtual CD and USB disk |
 | `set_video_quality` | `sharp`, `smooth` or `slow`, for everybody who watches |
 

@@ -19,7 +19,7 @@ use tokio::time::{Instant, interval, sleep_until, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::hub::{Desk, Direct, PICTURES_WAITING, PageId, Screen, ToHub};
+use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub};
 use crate::rights::{Need, Rights};
 
 /// The largest message from a page. An offer is a few kilobytes.
@@ -50,7 +50,14 @@ enum FromPage {
     Offer {
         sdp: String,
     },
-    Direct,
+    Direct {
+        #[serde(default)]
+        why: Option<NoRtc>,
+    },
+    /// Until WebRTC has a picture.
+    Meanwhile,
+    /// It has one.
+    Webrtc,
     /// Take control, also from another page.
     Control,
     /// The page knows of this input role, and what it sends from now on is meant for it.
@@ -80,7 +87,10 @@ enum FromPage {
 impl FromPage {
     fn needs(&self) -> Need {
         match self {
-            FromPage::Offer { .. } | FromPage::Direct => Need::All(Rights::WATCH),
+            FromPage::Offer { .. }
+            | FromPage::Direct { .. }
+            | FromPage::Meanwhile
+            | FromPage::Webrtc => Need::All(Rights::WATCH),
             FromPage::Control | FromPage::Resume => Need::Any(Rights::CONTROL),
             FromPage::Heard { .. } => Need::Login,
             FromPage::Press { .. } => Need::All(Rights::POWER),
@@ -431,7 +441,9 @@ pub async fn run(
                     },
                     Message::Text(t) => match serde_json::from_str::<FromPage>(&t) {
                         Ok(m) if !who.may(m.needs()) => return CLOSE_BAD,
-                        Ok(FromPage::Direct) => ToHub::Direct { page },
+                        Ok(FromPage::Direct { why }) => ToHub::Direct { page, why },
+                        Ok(FromPage::Meanwhile) => ToHub::Meanwhile { page },
+                        Ok(FromPage::Webrtc) => ToHub::Webrtc { page },
                         Ok(FromPage::Control) => ToHub::Control { page, again: false },
                         Ok(FromPage::Heard { role }) => {
                             heard.store(role, Ordering::Relaxed);
@@ -542,9 +554,11 @@ mod tests {
     #[test]
     fn every_message_against_every_permission() {
         let all = Rights::NAMES.map(|(_, name)| name);
-        let table: [(&str, &str, &[&str]); 9] = [
+        let table: [(&str, &str, &[&str]); 11] = [
             ("offer", r#","sdp":"""#, &["watch"]),
-            ("direct", "", &["watch"]),
+            ("direct", r#","why":"udp""#, &["watch"]),
+            ("meanwhile", "", &["watch"]),
+            ("webrtc", "", &["watch"]),
             ("control", "", &["input", "power", "drive", "settings"]),
             ("heard", r#","role":1"#, &all),
             ("resume", "", &["input", "power", "drive", "settings"]),
@@ -581,6 +595,7 @@ mod tests {
             r#"{"type":"x"}"#,
             r#"{"type":"offer"}"#,
             r#"{"type":"offer","sdp":"","x":1}"#,
+            r#"{"type":"direct","why":"because"}"#,
             r#"{"type":"press"}"#,
             r#"{"type":"press","press":"forever"}"#,
             r#"{"type":"press","press":"short","seconds":60}"#,

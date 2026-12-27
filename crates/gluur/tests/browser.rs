@@ -269,7 +269,9 @@ impl Tab {
     async fn key(&mut self, kind: &str, code: &str, key: &str, modifiers: u32) {
         self.call(
             "Input.dispatchKeyEvent",
-            json!({ "type": kind, "code": code, "key": key, "modifiers": modifiers }),
+            // With its number, the browser also does what it does itself with Escape.
+            json!({ "type": kind, "code": code, "key": key, "modifiers": modifiers,
+                "windowsVirtualKeyCode": if code == "Escape" { 27 } else { 0 } }),
         )
         .await;
     }
@@ -467,12 +469,181 @@ async fn without_webrtc_the_picture_still_comes() {
         &["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
     )
     .await;
+    // The picture does not wait until WebRTC has failed.
+    let begin = Instant::now();
     t.setup().await;
-    t.sees("without WebRTC").await;
     t.until("document.querySelector('canvas').width === 1280")
         .await;
+    assert!(
+        begin.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begin.elapsed()
+    );
+    assert!(!server.output.text().contains("without WebRTC"));
+    let n = "(async () => { const c = document.querySelector('canvas'), g = c.getContext('2d'); let n = 0, last = ''; for (let i = 0; i < 40; i++) { const now = g.getImageData(0, 0, 1280, 720).data.reduce((a, b, i) => (a + b * (i % 977)) | 0, 0); if (now !== last) n++; last = now; await new Promise((go) => setTimeout(go, 150)); } return n; })()";
+    // It goes on while the page gives up WebRTC, which is after 6 s.
+    let changes = t.js(n).await.as_u64().unwrap();
+    assert!(changes > 20, "{changes}");
+    t.sees("without WebRTC: no connection over UDP").await;
+    eventually("it is in the log", || {
+        (server.output.text().contains("without WebRTC: no packet")).then_some(())
+    });
+    let log = server.output.text();
+    let line = log
+        .lines()
+        .find(|l| l.contains("gets the picture without WebRTC"));
+    let line = line.unwrap();
+    assert!(
+        line.contains(&format!(
+            "no packet over UDP came from the browser to {}",
+            server.address
+        )),
+        "{line}"
+    );
+    t.until(ABOUT_30).await;
     t.click("#stage").await;
     t.picture("live-direct").await;
+    t.no_errors(&[]);
+}
+
+/// As on a device: a private address, and the page on port 443. Browsers ignore this port for WebRTC there, and say nothing. The other tests use
+/// high ports, so none of them saw that. `tools/test-browser.sh` makes a network for this one.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_page_on_port_443_gets_webrtc_on_another_port() {
+    let server = Server::with(&["--listen", "10.9.9.9:443"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.until("!document.querySelector('video').hidden && document.querySelector('video').videoWidth === 1280")
+        .await;
+    // Longer than the page waits before it gives up.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let text = t.js("document.querySelector('#status').textContent").await;
+    assert!(!text.as_str().unwrap().contains("without"), "{text}");
+    assert!(server.output.text().contains("over UDP port 8443"));
+    assert!(!server.output.text().contains("without WebRTC"));
+    t.no_errors(&[]);
+
+    // This browser does ignore port 443 there, so the test above can see the fault. It sends to another one.
+    for (port, comes) in [(443, false), (3478, true)] {
+        let socket = std::net::UdpSocket::bind(("10.9.9.9", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let other = format!(
+            "const now = RTCPeerConnection.prototype.setRemoteDescription; RTCPeerConnection.prototype.setRemoteDescription = function (d) {{ return now.call(this, {{ type: d.type, sdp: d.sdp.replace(/ 8443 typ/g, ' {port} typ') }}); }};"
+        );
+        let added = t
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": other }),
+            )
+            .await;
+        t.call("Page.reload", json!({})).await;
+        t.sees("without WebRTC: no connection over UDP port 8443")
+            .await;
+        assert_eq!(socket.recv(&mut [0; 2000]).is_ok(), comes, "{port}");
+        t.call("Page.removeScriptToEvaluateOnNewDocument", added)
+            .await;
+    }
+    let says = "gets the picture without WebRTC: no packet over UDP came from the browser to 10.9.9.9:8443";
+    eventually("both are in the log", || {
+        (server.output.text().matches(says).count() == 2).then_some(())
+    });
+}
+
+/// The page says how many pictures arrive. The simulated computer sends 60 to the device, and the device 30 to the page.
+const ABOUT_30: &str = "(() => { const n = document.querySelector('#status').textContent.match(/, ([0-9]+) pictures per second/); return Boolean(n) && n[1] > 10 && n[1] < 45; })()";
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn when_webrtc_needs_long_the_picture_comes_the_other_way_until_then() {
+    let server = Server::start();
+    let mut t = Tab::empty(&[]).await;
+    let slow = "const now = RTCPeerConnection.prototype.setRemoteDescription; RTCPeerConnection.prototype.setRemoteDescription = async function (d) { await new Promise((go) => setTimeout(go, 3500)); return now.call(this, d); };";
+    t.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": slow }),
+    )
+    .await;
+    t.go(&server.address.to_string()).await;
+    t.setup().await;
+    t.until("!document.querySelector('canvas').hidden && document.querySelector('canvas').width === 1280")
+        .await;
+    t.until("document.querySelector('canvas').hidden && document.querySelector('video').videoWidth === 1280")
+        .await;
+    t.until(ABOUT_30).await;
+    let text = t.js("document.querySelector('#status').textContent").await;
+    assert!(!text.as_str().unwrap().contains("without"), "{text}");
+    // The time to give up is over.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    t.until("!document.querySelector('video').hidden").await;
+    assert!(!server.output.text().contains("without WebRTC"));
+    t.no_errors(&[]);
+}
+
+/// macOS does not tell the browser that the keys of its own shortcuts went up.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_modifier_that_nobody_holds_is_released() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.click("#stage").await;
+    let ends = |text: &str| {
+        let text = format!("{text}\n");
+        let what = format!("{text:?} at the end of {}", server.record());
+        eventually(&what, || server.record().ends_with(&text).then_some(()));
+    };
+    for (code, key, bit) in [
+        ("ControlLeft", "Control", 2),
+        ("ShiftLeft", "Shift", 10),
+        ("MetaLeft", "Meta", 14),
+    ] {
+        t.key("rawKeyDown", code, key, bit).await;
+    }
+    recorded(&server, "keyboard 0b");
+    // The next key comes alone.
+    t.key("rawKeyDown", "KeyA", "a", 0).await;
+    ends("keyboard 00 04");
+    t.key("keyUp", "KeyA", "a", 0).await;
+    ends("keyboard 00");
+    // Or the mouse moves.
+    t.key("rawKeyDown", "ShiftRight", "Shift", 8).await;
+    ends("keyboard 20");
+    let at = json!([400, 300]);
+    t.mouse("mouseMoved", &at, 0).await;
+    eventually("shift is released", || {
+        let all = server.record();
+        let last = all.lines().rfind(|l| l.starts_with("keyboard"));
+        (last?.trim() == "keyboard 00").then_some(())
+    });
+    // What is held stays: a click with Shift, and AltGr, which is no Alt on Linux.
+    t.key("rawKeyDown", "ShiftLeft", "Shift", 8).await;
+    t.key("rawKeyDown", "KeyB", "B", 8).await;
+    ends("keyboard 02 05");
+    t.key("keyUp", "KeyB", "B", 8).await;
+    ends("keyboard 02");
+    t.key("keyUp", "ShiftLeft", "Shift", 0).await;
+    let altgr = "import('/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
+    assert_eq!(
+        t.js(altgr).await,
+        json!(["1 64 0", "1 64 20", "1 64 0", "1 0 0"])
+    );
+    // Closing a window with the keyboard or by its button gives the keys back to the computer.
+    for close in ["Escape", "button"] {
+        t.click("#drive-open").await;
+        t.until("document.querySelector('#drive').matches(':popover-open')")
+            .await;
+        if close == "Escape" {
+            t.key("rawKeyDown", "Escape", "Escape", 0).await;
+            t.key("keyUp", "Escape", "Escape", 0).await;
+        } else {
+            t.click("#drive-open").await;
+        }
+        t.until("!document.querySelector('#drive').matches(':popover-open') && document.activeElement === document.querySelector('#stage')")
+            .await;
+    }
     t.no_errors(&[]);
 }
 

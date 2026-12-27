@@ -87,6 +87,8 @@ pub struct Viewer {
     local: SocketAddr,
     video: Option<(Mid, Pt)>,
     created: Instant,
+    /// A packet of the browser arrived.
+    heard: bool,
     connected: bool,
     gone: bool,
     /// Skip pictures until a complete one, because an earlier one was lost.
@@ -140,6 +142,7 @@ impl Viewer {
             local,
             video: None,
             created: now,
+            heard: false,
             connected: false,
             gone: false,
             need_complete: true,
@@ -167,6 +170,7 @@ impl Viewer {
 
     /// Handles a packet for which [`Viewer::accepts`] was true.
     pub fn receive(&mut self, from: SocketAddr, data: &[u8], now: Instant) {
+        self.heard = true;
         if let (Some(t), None, true) = (self.first_message, self.round_trip, is_dtls(data)) {
             let time = now.saturating_duration_since(t);
             self.round_trip = Some(time);
@@ -335,6 +339,10 @@ impl Viewer {
                 self.protected.software += 1;
             }
         }
+    }
+
+    pub fn was_heard(&self) -> bool {
+        self.heard
     }
 
     pub fn is_connected(&self) -> bool {

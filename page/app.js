@@ -192,6 +192,10 @@ const TRY = 10_000;
 let [shown, coming] = ["", ""];
 let settling = 0;
 
+const rate = document.createElement("span");
+// The line is read aloud when it changes, and this changes all the time.
+rate.setAttribute("aria-hidden", "true");
+
 /** @param {import("./live.js").State} state */
 function showState(state) {
   const now = JSON.stringify([state, state === "wrong-size" && live.signal.wrong]);
@@ -225,7 +229,7 @@ function drawState(state) {
   clearTimeout(settling);
   coming = "";
   shown = JSON.stringify([state, state === "wrong-size" && live.signal.wrong]);
-  const { width, height, fps } = live.signal;
+  const { width, height } = live.signal;
   const eyes = state === "no-signal"
     ? { asleep: true, size: "No signal", what: "The computer sends no picture", advice: "Turn it on or wake it, and check the HDMI cable." }
     : state === "wrong-size" ? wrongTexts() : null;
@@ -259,12 +263,34 @@ function drawState(state) {
   showControl(live.control);
   noticeText.textContent = texts[state];
   noticeButton.hidden = state !== "full" && state !== "unsupported";
-  const how = live.way === "direct" ? ", without WebRTC" : "";
   const more = document.createElement("span");
   more.className = "more";
-  more.textContent = `, ${fps} pictures per second${how}`;
+  more.append(rate, live.why ? `, without WebRTC: ${NO_WEBRTC[live.why]}${live.why === "udp" ? ` ${live.port}` : ""}` : "");
   statusLine.replaceChildren(...(state === "live" && width ? [`${width} \u00d7 ${height}`, more] : []));
 }
+
+/** @type {Record<import("./live.js").Why, string>} */
+const NO_WEBRTC = {
+  none: "this browser does not have it, or it is switched off",
+  refused: "the device could not use what this browser offers",
+  answer: "this browser could not use the answer of the device",
+  udp: "no connection over UDP port",
+  picture: "its picture did not appear",
+};
+
+// The rate of what arrives here. The signal of the computer can have another one.
+let counted = { way: "", pictures: 0, at: 0 };
+setInterval(() => {
+  const now = { way: live.way, pictures: live.pictures(), at: performance.now() };
+  const [before, more] = [counted, now.pictures - counted.pictures];
+  // A page that nobody sees may not draw.
+  counted = document.hidden || !live.shown ? { way: "", pictures: 0, at: 0 } : now;
+  if (counted.way && before.way === now.way && more >= 0) {
+    rate.textContent = `, ${Math.round((1000 * more) / (now.at - before.at))} pictures per second`;
+  } else {
+    rate.textContent = "";
+  }
+}, 2000);
 
 noticeButton.addEventListener("click", () => live.start());
 

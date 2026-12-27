@@ -429,9 +429,20 @@ impl Hands {
     async fn light(&mut self) {
         // As if the computer goes off and then sleeps: 1 is off.
         let light = self.lines.join("gpio504/value");
+        // A light that was never on could be missing.
+        std::fs::write(&light, "0").unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
         std::fs::write(&light, "1").unwrap();
-        self.hears("the computer is off", |v| v["power"]["computer"] == "off")
-            .await;
+        // While the computer uses our keyboard, it cannot be off.
+        let is = |v: &Value, light: &str| {
+            let says = if v["usb"] == "ready" {
+                "unknown"
+            } else {
+                light
+            };
+            v["power"]["computer"] == says
+        };
+        self.hears("the light is off", |v| is(v, "off")).await;
         let blinking = format!(
             "for i in 1 2 3 4 5 6 7 8; do echo $((i % 2)) >{}; sleep 1; done",
             light.display()
@@ -440,8 +451,7 @@ impl Hands {
             .args(["-c", &blinking])
             .spawn()
             .unwrap();
-        self.hears("the light blinks", |v| v["power"]["computer"] == "blinking")
-            .await;
+        self.hears("the light blinks", |v| is(v, "blinking")).await;
         blinks.wait().unwrap();
         self.hears("the computer is on", |v| v["power"]["computer"] == "on")
             .await;

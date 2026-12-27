@@ -229,7 +229,7 @@ When there is a signal but no picture for 3 s while somebody watches, the page s
 | Role | User and group | Needs |
 |---|---|---|
 | start | root | starts the others; later the small screen |
-| web | `gluur-web`, 8101 | its state folder; opened as root: port 443 (TCP and UDP), `/dev/nk-srtp` |
+| web | `gluur-web`, 8101 | its state folder; opened as root: port 443 (TCP), 8443 (UDP), `/dev/nk-srtp` |
 | video | `gluur-video`, 8102 | opened as root: `/dev/cvi-base`, `cvi-sys`, `cvi-vi`, `cvi-vpss`, `cvi-mipi-rx`, `cvi_vc_enc0`, `/proc/cvitek/vi_dbg`, `/dev/mem` (for writing only while it starts); `/proc/cvitek/vb` |
 | input | `gluur-input`, 8103 | the USB keyboard and mouse devices, in a later milestone |
 

@@ -691,6 +691,27 @@ async fn an_agent_can_do_what_its_user_can_at_that_moment() {
     assert_eq!(admin.status().await, StatusCode::OK);
 }
 
+/// The light says off, because nobody connected it. Whoever believes that presses the button, and the computer shuts down.
+#[tokio::test]
+async fn a_computer_that_runs_is_never_called_off() {
+    let (server, c, p) = begin().await;
+    let mut page = c.page().await;
+    assert_eq!(p.looks().await["computer"], "on");
+    std::fs::write(server.dir.0.join("sim/sim-dark"), "dark").unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while p.looks().await["computer"] == "on" {
+        assert!(std::time::Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(p.looks().await["computer"], "unknown");
+    // A page hears the same, and never the other word.
+    hears(&mut page, "unknown", |v| {
+        assert_ne!(v["power"]["computer"], "off");
+        v["power"]["computer"] == "unknown"
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_agent_uses_power_drive_and_quality() {
     let (server, mut c, p) = begin().await;

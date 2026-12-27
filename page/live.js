@@ -4,6 +4,10 @@
 
 /** Give WebRTC this long to show a picture. */
 const PATIENCE = 6000;
+/** After this the picture comes the other way until WebRTC has one. */
+const MEANWHILE = 1000;
+
+/** @typedef {"none" | "refused" | "answer" | "udp" | "picture"} Why why there is no WebRTC; the device writes it into its log */
 
 /** @typedef {"connecting" | "live" | "looking" | "stuck" | "no-signal" | "wrong-size" | "no-picture" | "lost" | "full" | "login" | "rights" | "unsupported"} State */
 
@@ -37,6 +41,12 @@ export class Live {
     this.signal = { known: false, stuck: false, width: 0, height: 0, fps: 0, wrong: null, missing: false };
     /** @type {"" | "webrtc" | "direct"} */
     this.way = "";
+    /** @type {"" | Why} */
+    this.why = "";
+    /** The UDP port of the device. */
+    this.port = "";
+    /** Pictures that the decoder made. */
+    this.decoded = 0;
     this.tries = 0;
     /** @type {WebSocket | undefined} */
     this.socket = undefined;
@@ -49,6 +59,7 @@ export class Live {
     /** @type {string | undefined} */
     this.version = undefined;
     this.timer = 0;
+    this.early = 0;
     this.shown = false;
     /** The device lost the signal, or cannot show it. */
     this.gone = false;
@@ -120,6 +131,11 @@ export class Live {
       : { width: this.video.videoWidth, height: this.video.videoHeight };
   }
 
+  /** How many pictures were shown this way so far. */
+  pictures() {
+    return this.way === "direct" ? this.decoded : this.video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+  }
+
   /** @param {State} state */
   set(state) {
     this.state = state;
@@ -171,9 +187,10 @@ export class Live {
       this.version = m.version;
       this.setControl(m);
     } else if (m.type === "answer") {
-      this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect());
+      this.port = /^a=candidate:(?:\S+ ){5}(\d+) /m.exec(m.sdp)?.[1] ?? "";
+      this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect("answer"));
     } else if (m.type === "refused") {
-      this.useDirect();
+      this.useDirect("refused");
     }
   }
 
@@ -195,26 +212,35 @@ export class Live {
     if (this.shown) return;
     this.shown = true;
     this.tries = 0;
-    clearTimeout(this.timer);
     this.show();
   }
 
   closeVideo() {
-    clearTimeout(this.timer);
     this.shown = false;
     this.way = "";
+    this.why = "";
+    this.closePeer();
+    this.closeDecoder();
+  }
+
+  closePeer() {
+    clearTimeout(this.timer);
+    clearTimeout(this.early);
     this.peer?.close();
     this.peer = undefined;
     this.video.srcObject = null;
+    this.video.hidden = true;
+  }
+
+  closeDecoder() {
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
     this.decoder = undefined;
-    this.video.hidden = true;
     this.canvas.hidden = true;
   }
 
   async startVideo() {
     this.closeVideo();
-    if (!window.RTCPeerConnection) return this.useDirect();
+    if (!window.RTCPeerConnection) return this.useDirect("none");
     const peer = new RTCPeerConnection();
     this.peer = peer;
     this.way = "webrtc";
@@ -225,40 +251,65 @@ export class Live {
       this.video.srcObject = new MediaStream([e.track]);
       this.video.play().catch(() => {});
     };
-    this.video.onresize = () => { if (peer === this.peer && this.video.videoWidth) this.firstPicture(); };
+    this.video.onresize = () => { if (peer === this.peer && this.video.videoWidth) this.useWebrtc(); };
     peer.onconnectionstatechange = () => {
       if (peer !== this.peer) return;
-      if (peer.connectionState === "failed") this.useDirect();
+      if (peer.connectionState === "failed") this.useDirect("udp");
     };
-    this.wait(() => this.useDirect());
+    this.wait(PATIENCE, () => this.useDirect(peer.connectionState === "connected" ? "picture" : "udp"));
+    if ("VideoDecoder" in window) {
+      this.early = setTimeout(() => {
+        if (peer !== this.peer || this.shown || this.stopped) return;
+        // It is above the other one, which stays there and waits.
+        this.way = "direct";
+        this.canvas.hidden = false;
+        this.ask({ type: "meanwhile" });
+      }, MEANWHILE);
+    }
     try {
       peer.addTransceiver("video", { direction: "recvonly" });
       await peer.setLocalDescription();
       if (peer !== this.peer) return;
       this.socket?.send(JSON.stringify({ type: "offer", sdp: peer.localDescription?.sdp }));
     } catch {
-      if (peer === this.peer) this.useDirect();
+      if (peer === this.peer) this.useDirect("none");
     }
   }
 
-  /** Runs `then` if no picture comes in time. Without a signal there is nothing to wait for. @param {() => void} then */
-  wait(then) {
+  /** Runs `then` if no picture comes in time. Without a signal there is nothing to wait for. @param {number} time @param {() => void} then */
+  wait(time, then) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.shown || this.stopped) return;
+      if (this.stopped) return;
       // When the device has no pictures, another way does not help.
       if (this.signal.width && !this.signal.missing) then();
-      else this.wait(then);
-    }, PATIENCE);
+      else this.wait(time, then);
+    }, time);
   }
 
-  useDirect() {
-    this.closeVideo();
+  /** WebRTC has a picture, and nothing else is needed any more. */
+  useWebrtc() {
+    clearTimeout(this.timer);
+    clearTimeout(this.early);
+    if (this.way === "direct") {
+      this.way = "webrtc";
+      this.closeDecoder();
+      this.ask({ type: "webrtc" });
+      this.show();
+    }
+    this.firstPicture();
+  }
+
+  /** WebRTC does not work here. A picture that came the other way in the meantime stays. @param {Why} why */
+  useDirect(why) {
+    if (this.way === "direct") this.closePeer();
+    else this.closeVideo();
+    this.why = why;
     if (!("VideoDecoder" in window)) return this.set("unsupported");
     this.way = "direct";
     this.canvas.hidden = false;
     this.show();
-    this.socket?.send(JSON.stringify({ type: "direct" }));
+    this.ask({ type: "direct", why });
   }
 
   /** Starts again after an error, with a new complete picture. */
@@ -266,7 +317,7 @@ export class Live {
     if (this.way !== "direct") return;
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
     this.decoder = undefined;
-    this.socket?.send(JSON.stringify({ type: "direct" }));
+    this.ask({ type: this.peer ? "meanwhile" : "direct" });
   }
 
   /** A picture from the WebSocket: a mark for complete pictures, the time, and H.264. @param {DataView} m */
@@ -291,6 +342,7 @@ export class Live {
     const decoder = new VideoDecoder({
       output: (frame) => {
         if (decoder === this.decoder && context) {
+          this.decoded++;
           if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
             this.canvas.width = frame.displayWidth;
             this.canvas.height = frame.displayHeight;

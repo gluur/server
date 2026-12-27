@@ -550,7 +550,11 @@ impl Agent {
     /// The next complete picture of the video.
     async fn picture(&self) -> Result<Vec<u8>, Problem> {
         let (joined, mut pictures) = self.join(false).await?;
-        self.send(ToHub::Direct { page: joined.page }).await?;
+        self.send(ToHub::Direct {
+            page: joined.page,
+            why: None,
+        })
+        .await?;
         let complete = async {
             loop {
                 match pictures.recv().await {

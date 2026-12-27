@@ -13,7 +13,7 @@ use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
-use gluur_core::power::{FromInput, PowerState, Press, Usb};
+use gluur_core::power::{Computer, FromInput, PowerState, Press, Usb};
 use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
@@ -80,6 +80,8 @@ pub struct Desk {
     pub heard: bool,
     /// `None`: there are no power buttons.
     pub power: Option<PowerState>,
+    /// What the power light says. `power` has what we believe.
+    pub light: Option<Computer>,
     /// `None`: the computer sees no keyboard and mouse.
     pub usb: Option<Usb>,
     /// `None`: there is no virtual drive.
@@ -104,6 +106,22 @@ pub struct Used {
     pub control: Option<Instant>,
     /// Another number each time that somebody takes control, but not when the same user comes back soon.
     pub taken: u32,
+}
+
+/// Why a page does not use WebRTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoRtc {
+    /// The browser does not have it, or it is switched off.
+    None,
+    /// We refused its offer.
+    Refused,
+    /// It did not take our answer.
+    Answer,
+    /// No connection came.
+    Udp,
+    /// The connection is there, and no picture appeared.
+    Picture,
 }
 
 /// A picture for a page without WebRTC.
@@ -138,8 +156,17 @@ pub enum ToHub {
         reached: IpAddr,
         answer: oneshot::Sender<Option<String>>,
     },
-    /// Send pictures over the page's own connection instead of WebRTC.
+    /// Send pictures over the page's own connection instead of WebRTC. Without a reason it only needs a complete picture.
     Direct {
+        page: PageId,
+        why: Option<NoRtc>,
+    },
+    /// The same while WebRTC still connects, so that nobody waits for a picture.
+    Meanwhile {
+        page: PageId,
+    },
+    /// The picture comes over WebRTC now.
+    Webrtc {
         page: PageId,
     },
     /// The page's own connection is too slow. It skips pictures until a complete one.
@@ -196,6 +223,8 @@ struct Page {
     remote: IpAddr,
     pictures: mpsc::Sender<Direct>,
     viewer: Option<Viewer>,
+    /// The address that the browser got for WebRTC.
+    offered: Option<SocketAddr>,
     direct: bool,
     /// The last input role that it knows of.
     heard: u32,
@@ -213,6 +242,12 @@ impl Page {
 
     fn watches(&self) -> bool {
         self.direct || self.viewer.as_ref().is_some_and(Viewer::is_connected)
+    }
+
+    fn start_direct(&mut self, wanted: &mut Wanted, now: Instant) {
+        self.direct = true;
+        self.need_complete = true;
+        self.ask(wanted, false, now);
     }
 
     /// It needs a complete picture. `alone`: nobody else watches.
@@ -532,6 +567,7 @@ impl Hub {
                         remote,
                         pictures,
                         viewer: None,
+                        offered: None,
                         direct: false,
                         // Whatever it sends is newer than this role.
                         heard: self.desk.borrow().role,
@@ -564,19 +600,46 @@ impl Hub {
             } => {
                 let result = self.pages.get_mut(&page).and_then(|p| {
                     let local = SocketAddr::new(reached, self.port);
-                    let (viewer, sdp) = Viewer::new(&sdp, local, self.crypto, now).ok()?;
-                    p.viewer = Some(viewer);
+                    let made = Viewer::new(&sdp, local, self.crypto, now);
+                    let made = made.map_err(|e| {
+                        // Perhaps it has words of the browser in it.
+                        let e: String = e.to_string().chars().take(200).collect();
+                        p.log(&format!(
+                            "made an offer for WebRTC that does not work: {e:?}"
+                        ));
+                    });
+                    let (viewer, sdp) = made.ok()?;
+                    (p.viewer, p.offered) = (Some(viewer), Some(local));
                     p.direct = false;
                     Some(sdp)
                 });
                 let _ = answer.send(result);
             }
-            ToHub::Direct { page } => {
+            ToHub::Direct { page, why } => {
                 if let Some(p) = self.pages.get_mut(&page) {
-                    p.viewer = None;
-                    p.direct = true;
-                    p.need_complete = true;
-                    p.ask(&mut self.wanted, false, now);
+                    let viewer = p.viewer.take();
+                    if let Some(why) = why {
+                        p.log(&format!(
+                            "gets the picture without WebRTC: {}",
+                            reason(why, viewer.as_ref(), p.offered)
+                        ));
+                    }
+                    // What has begun while WebRTC was tried goes on.
+                    if why.is_none() || !p.direct {
+                        p.start_direct(&mut self.wanted, now);
+                    }
+                }
+            }
+            ToHub::Meanwhile { page } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.start_direct(&mut self.wanted, now);
+                }
+            }
+            ToHub::Webrtc { page } => {
+                if let Some(p) = self.pages.get_mut(&page)
+                    && p.viewer.as_ref().is_some_and(Viewer::is_connected)
+                {
+                    p.direct = false;
                 }
             }
             ToHub::Late { page } => {
@@ -806,7 +869,8 @@ impl Hub {
                     Ok(Some(FromInput::Power(p))) => {
                         i.answers = true;
                         let ready = i.is_ready();
-                        self.show_desk(|d| (d.ready, d.power) = (ready, p));
+                        let light = p.map(|p| p.computer);
+                        self.show_desk(|d| (d.ready, d.power, d.light) = (ready, p, light));
                     }
                     Ok(Some(FromInput::Usb(u))) => self.show_desk(|d| d.usb = u),
                     Ok(None) => return,
@@ -821,9 +885,14 @@ impl Hub {
     }
 
     fn show_desk(&self, change: impl FnOnce(&mut Desk)) {
+        let signal = self.screen.borrow().signal;
         self.desk.send_if_modified(|desk| {
             let old = desk.clone();
             change(desk);
+            if let (Some(p), Some(light)) = (&mut desk.power, desk.light) {
+                let picture = matches!(signal, Signal::Active { .. } | Signal::Unusable(_));
+                p.computer = light.checked(picture || desk.usb == Some(Usb::Ready));
+            }
             *desk != old
         });
     }
@@ -883,11 +952,15 @@ impl Hub {
     }
 
     fn show(&self, change: impl FnOnce(&mut Screen)) {
-        self.screen.send_if_modified(|screen| {
+        let new = self.screen.send_if_modified(|screen| {
             let old = *screen;
             change(screen);
             *screen != old
         });
+        if new {
+            // What the power light says is compared with it.
+            self.show_desk(|_| ());
+        }
     }
 
     fn picture(&mut self, p: Picture, now: Instant) {
@@ -1049,6 +1122,22 @@ fn cannot_group(e: &io::Error) -> bool {
     [Errno::INVAL, Errno::IO, Errno::OPNOTSUPP, Errno::NOPROTOOPT]
         .into_iter()
         .any(|known| e == Some(known))
+}
+
+/// For the log. Only we know whether anything came from the browser.
+fn reason(why: NoRtc, viewer: Option<&Viewer>, offered: Option<SocketAddr>) -> String {
+    let at = offered.map_or(String::new(), |a| format!(" to {a}"));
+    match (why, viewer) {
+        (NoRtc::None, _) => "the browser does not have it".into(),
+        (NoRtc::Refused, _) => "its offer did not work".into(),
+        (NoRtc::Answer, _) => "the browser did not take our answer".into(),
+        (NoRtc::Udp, Some(v)) if !v.was_heard() => {
+            format!("no packet over UDP came from the browser{at}")
+        }
+        (NoRtc::Udp, Some(_)) => format!("packets over UDP came{at}, but no connection"),
+        (NoRtc::Udp, None) => "the connection over UDP ended".into(),
+        (NoRtc::Picture, _) => "it is connected, but the browser showed no picture".into(),
+    }
 }
 
 fn ended(v: &Viewer) {

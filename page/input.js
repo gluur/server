@@ -120,10 +120,32 @@ export class InputSender {
     }
   }
 
+  /**
+   * Lets go of modifiers that nobody holds any more. The browser does not hear of each key that goes up: macOS keeps those of its own shortcuts,
+   * like that for a picture of the screen. But each event says what is held. @param {KeyboardEvent | MouseEvent} e
+   * @param {number} [own] the key of this event, which is handled after this
+   */
+  sync(e, own = 0) {
+    const { ControlLeft, ControlRight, ShiftLeft, ShiftRight, AltLeft, AltRight, MetaLeft, MetaRight } = MODIFIERS;
+    let gone = 0;
+    if (!e.ctrlKey) gone |= ControlLeft | ControlRight;
+    if (!e.shiftKey) gone |= ShiftLeft | ShiftRight;
+    // AltGr can be a key of its own, and then it is no Alt.
+    if (!e.altKey) gone |= AltLeft | (e.getModifierState("AltGraph") ? 0 : AltRight);
+    if (!e.metaKey) gone |= MetaLeft | MetaRight;
+    gone &= this.modifiers & ~own;
+    if (!gone) return;
+    this.modifiers &= ~gone;
+    // As when that key goes up.
+    if (gone & (MetaLeft | MetaRight)) this.down = [];
+    this.report();
+  }
+
   /** @param {KeyboardEvent} e @param {boolean} down */
   key(e, down) {
     if (e.isComposing) return;
     e.preventDefault();
+    this.sync(e, MODIFIERS[e.code]);
     if (down && e.code === "KeyK" && e.ctrlKey && e.altKey && e.shiftKey) {
       this.release();
       this.leave();
@@ -212,6 +234,7 @@ export class InputSender {
 
   /** @param {PointerEvent} e */
   mouse(e) {
+    this.sync(e);
     if (e.type === "pointerdown") {
       e.preventDefault();
       this.stage.focus();
@@ -233,6 +256,7 @@ export class InputSender {
   /** @param {WheelEvent} e */
   scroll(e) {
     e.preventDefault();
+    this.sync(e);
     this.turn(e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY / 100 : e.deltaY / 3);
   }
 

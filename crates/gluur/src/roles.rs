@@ -47,6 +47,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             }
             let web = gluur_web::Web::new(gluur_web::Config {
                 listen: options.listen,
+                rtc_port: options.rtc_port,
                 state: place.inside.clone(),
                 images: match &options.images {
                     _ if options.no_images => None,

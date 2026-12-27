@@ -7,8 +7,8 @@ Date: 2026-12-25. Everything here was tested on a Linux PC, nothing on a device 
 - One program, four processes: the starter, web, video and input. A role that stops is started again, and open pages go on.
 - First start with a setup code (removed on 2026-12-26), then a password (Argon2id). Wrong tries are delayed. Sessions can be listed and ended.
 - HTTPS only (TLS 1.3), with a certificate made at the first start.
-- Live picture over WebRTC. When WebRTC is blocked, H.264 over the WebSocket after 6 seconds.
-- Keyboard, mouse, touch, keys such as Ctrl+Alt+Del. Held keys are released when the page goes away.
+- Live picture over WebRTC. When it has no picture after 1 second, H.264 comes over the WebSocket until it has one. After 6 seconds the page gives up WebRTC, and says why. The log of the server says the same, and whether any packet over UDP came from the browser.
+- Keyboard, mouse, touch, keys such as Ctrl+Alt+Del. Held keys are released when the page goes away. A modifier whose release the browser never reported, as with the shortcuts of macOS, is released at the next key, click or movement.
 
 ## How it was tested
 

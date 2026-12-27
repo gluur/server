@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -14,16 +15,18 @@ pub struct SimInput {
     record: File,
     socket: UnixDatagram,
     screen: PathBuf,
+    computer: File,
 }
 
 impl SimInput {
-    pub(crate) fn new(record: &Path, screen: PathBuf) -> io::Result<Self> {
+    pub(crate) fn new(record: &Path, screen: PathBuf, computer: &Path) -> io::Result<Self> {
         let socket = UnixDatagram::unbound()?;
         socket.set_nonblocking(true)?;
         Ok(SimInput {
             record: File::create(record)?,
             socket,
             screen,
+            computer: open_computer(computer)?,
         })
     }
 }
@@ -63,7 +66,10 @@ impl InputSink for SimInput {
     }
 
     fn usb(&self) -> Option<Usb> {
-        Some(Usb::Ready)
+        let mut state = [0; 3];
+        let read = self.computer.read_at(&mut state, 0);
+        let off = read.is_ok() && state == *b"off";
+        Some(if off { Usb::Unplugged } else { Usb::Ready })
     }
 }
 
@@ -72,6 +78,8 @@ pub struct SimPower {
     record: File,
     /// `off`, or anything else for on. The simulated screen reads it too.
     computer: File,
+    /// With anything in this file, the power light stays dark, as if nobody had connected it.
+    dark: File,
     on: bool,
     /// The power button is down, and the computer was on before.
     down: Option<bool>,
@@ -90,12 +98,14 @@ impl SimPower {
 
     pub(crate) fn new(record: &Path, computer: &Path) -> io::Result<Self> {
         let record = OpenOptions::new().append(true).create(true).open(record)?;
+        let dark = open_computer(&computer.with_file_name("sim-dark"))?;
         let mut computer = open_computer(computer)?;
         let mut state = String::new();
         computer.read_to_string(&mut state)?;
         Ok(SimPower {
             record,
             computer,
+            dark,
             on: state != "off",
             down: None,
             there: [true; 3],
@@ -149,7 +159,7 @@ impl PowerButtons for SimPower {
     fn computer(&mut self, _: Instant) -> Computer {
         if !self.there[2] {
             Computer::Unknown
-        } else if self.on {
+        } else if self.on && !matches!(self.dark.read_at(&mut [0], 0), Ok(1)) {
             Computer::On
         } else {
             Computer::Off

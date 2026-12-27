@@ -50,8 +50,10 @@ pub use look::HOUR;
 pub use rights::{Need, Rights};
 
 pub struct Config {
-    /// Where to listen, for HTTPS and with the same port number for WebRTC over UDP.
+    /// Where to listen, for HTTPS.
     pub listen: SocketAddr,
+    /// The UDP port for WebRTC. See [`rtc_port`].
+    pub rtc_port: Option<u16>,
     /// A folder that only this role can read, by the name it has once the role has given up its rights.
     pub state: PathBuf,
     /// Where the images for the virtual drive are. `None`: their storage cannot be used.
@@ -126,11 +128,14 @@ impl Web {
             // For one password check, one upload, and other work with images.
             .max_blocking_threads(3)
             .build()?;
-        let (listener, udp) = match sockets(config.listen) {
+        let (listener, udp) = match sockets(config.listen, config.rtc_port) {
             // The kernel may have no IPv6.
             Err(e) if config.listen.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) => {
                 log(&format!("only IPv4: {e}"));
-                sockets((Ipv4Addr::UNSPECIFIED, config.listen.port()).into())
+                sockets(
+                    (Ipv4Addr::UNSPECIFIED, config.listen.port()).into(),
+                    config.rtc_port,
+                )
             }
             r => r,
         }?;
@@ -150,8 +155,19 @@ impl Web {
     }
 }
 
-/// For HTTPS, and with the same port number for WebRTC. `[::]` takes IPv4 too, whatever the system normally does.
-fn sockets(at: SocketAddr) -> io::Result<(std::net::TcpListener, std::net::UdpSocket)> {
+/// The lowest UDP port at which a browser looks for WebRTC. It ignores lower ones on private addresses without an error, and 443 too.
+pub const RTC_PORT_MIN: u16 = 1024;
+
+/// The UDP port for WebRTC: the number of the page if browsers take it, so that there is only one to remember.
+fn rtc_port(given: Option<u16>, page: u16) -> u16 {
+    given.unwrap_or(if page < RTC_PORT_MIN { 8443 } else { page })
+}
+
+/// For HTTPS, and for WebRTC. `[::]` takes IPv4 too, whatever the system normally does.
+fn sockets(
+    at: SocketAddr,
+    rtc: Option<u16>,
+) -> io::Result<(std::net::TcpListener, std::net::UdpSocket)> {
     let open = |kind, at: SocketAddr| {
         let s = Socket::new(Domain::for_address(at), kind, None)?;
         if at.is_ipv6() {
@@ -168,7 +184,10 @@ fn sockets(at: SocketAddr) -> io::Result<(std::net::TcpListener, std::net::UdpSo
     let tcp = open(Type::STREAM, at)?;
     tcp.listen(1024)?;
     let tcp = std::net::TcpListener::from(tcp);
-    let udp = open(Type::DGRAM, tcp.local_addr()?)?;
+    let mut at = tcp.local_addr()?;
+    at.set_port(rtc_port(rtc, at.port()));
+    let udp = open(Type::DGRAM, at)
+        .map_err(|e| io::Error::new(e.kind(), format!("UDP port {} for WebRTC: {e}", at.port())))?;
     Ok((tcp, udp.into()))
 }
 
@@ -206,6 +225,10 @@ async fn web(
 
     // It keeps the borders between messages, unlike a real stream, but waiting for it works the same.
     let control = Arc::new(stream(config.control)?);
+    log(&format!(
+        "the picture goes over UDP port {}",
+        udp.local_addr()?.port()
+    ));
     log(&format!("listening on https://{address}"));
     log(&format!("certificate SHA-256 {}", certificate.info().0));
     if let Some(why) = auth.closed() {
@@ -309,5 +332,22 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
             }
         };
         hub.send(command).await.map_err(io::Error::other)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webrtc_never_gets_a_port_that_browsers_ignore() {
+        for page in [1, 80, 443, 1023] {
+            assert_eq!(rtc_port(None, page), 8443);
+        }
+        for page in [1024, 3478, 8443, 65535] {
+            assert_eq!(rtc_port(None, page), page);
+        }
+        assert_eq!(rtc_port(Some(5000), 443), 5000);
+        assert_eq!(rtc_port(Some(5000), 8443), 5000);
     }
 }

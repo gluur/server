@@ -49,8 +49,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --board   the hardware: nanokvm-pcie, nanokvm-cube, nanokvm-lite, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm, or
             `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
-  --listen  where to listen, for HTTPS (TCP) and WebRTC (UDP); normally 127.0.0.1:8443.
-            [::]:8443 is every address of the device, IPv6 and IPv4
+  --listen  where to listen, for HTTPS; normally 127.0.0.1:8443. [::]:8443 is every address of the device, IPv6 and IPv4
+  --webrtc-port  the UDP port of the picture, 1024 or higher. A firewall must let it through too. Normally it is the number of --listen, or
+            8443 if that is below 1024: browsers ignore lower ones
   --fps     pictures per second, at most, and
   --kbps    size of the video. With one of these, or --complete-every, nobody can choose the quality in the browser. Normally somebody can,
             and it begins with 30 pictures and 3000 kbit per second
@@ -149,6 +150,8 @@ pub struct Options {
     pub board: String,
     pub state: PathBuf,
     pub listen: SocketAddr,
+    /// The UDP port for WebRTC, if it is given.
+    pub rtc_port: Option<u16>,
     /// For the start, until somebody chooses.
     pub rate: Rate,
     /// For a board that sets up its capture for one size.
@@ -249,6 +252,7 @@ fn built_in_keys() -> Result<Vec<PublicKey>, String> {
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
+    let mut rtc_port = None;
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (None, None, None);
     let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
@@ -277,6 +281,12 @@ fn options(args: &[String]) -> Result<Options, String> {
                 listen = value
                     .parse()
                     .map_err(|_| format!("{value} is not an address with a port"))?
+            }
+            "--webrtc-port" => {
+                let port = value.parse().ok();
+                rtc_port = Some(port.filter(|p| *p >= gluur_web::RTC_PORT_MIN).ok_or_else(|| {
+                    format!("--webrtc-port must be from {} to 65535, because browsers ignore lower ports for WebRTC", gluur_web::RTC_PORT_MIN)
+                })?)
             }
             "--fps" => fps = Some(number(name, value, 1, 60)?),
             "--kbps" => kbps = Some(number(name, value, 100, 50_000)?),
@@ -435,6 +445,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         board,
         state: state.ok_or("--state is missing")?,
         listen,
+        rtc_port,
         rate,
         size,
         choice: video && fps.is_none() && kbps.is_none() && every.is_none(),
@@ -662,6 +673,10 @@ mod tests {
             "--board x --state y",
             "--board sim --state",
             "--board sim --state x --listen 1",
+            "--board sim --state x --webrtc-port 443",
+            "--board sim --state x --webrtc-port 1023",
+            "--board sim --state x --webrtc-port 0",
+            "--board sim --state x --webrtc-port 65536",
             "--board sim --state x --fps 0",
             "--board sim --state x --kbps x",
             "--board sim --state x --engine 1",
