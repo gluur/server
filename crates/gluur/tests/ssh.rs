@@ -466,7 +466,7 @@ async fn an_image_with_a_key_has_ssh_on_without_a_password() {
     for file in ["system/authorized_keys", "built-in-keys"] {
         let mut d = Device::prepared(|dir| {
             fs::create_dir(dir.join("system")).unwrap();
-            fs::write(dir.join(file), "ssh-ed25519 AAAA me\n").unwrap();
+            fs::write(dir.join(file), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me\n").unwrap();
         });
         let mut c = d.server.owner().await;
         let shown = ssh(&mut c).await;

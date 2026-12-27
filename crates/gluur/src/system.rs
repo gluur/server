@@ -15,7 +15,7 @@ use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::{Around, sandbox};
+use crate::{Around, import, sandbox};
 
 /// Names in the folder.
 pub const SSH: &str = "ssh";
@@ -24,11 +24,25 @@ pub const KEYS: &str = "authorized_keys";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
+/// Far more than anybody has.
+const KEYS_MAX: u64 = 64 * 1024;
+
 /// So long the program may take.
 const LONGEST: Duration = Duration::from_secs(30);
 
+/// Whether somebody could log in with a key from this file. As for the system, one wrong line makes the whole file count as nothing.
+fn has_keys(path: &Path) -> bool {
+    let text = read(path, KEYS_MAX);
+    text.is_some_and(|t| import::has_keys(&t))
+}
+
 /// Reads a small file of the system. `None`: it is not there, or it is something else.
 fn small(path: &Path) -> Option<String> {
+    read(path, 1024)
+}
+
+/// What is longer is cut.
+fn read(path: &Path, most: u64) -> Option<String> {
     let mut options = OpenOptions::new();
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = options.read(true).custom_flags(flags.bits() as i32);
@@ -37,7 +51,7 @@ fn small(path: &Path) -> Option<String> {
         return None;
     }
     let mut text = String::new();
-    file.take(1024).read_to_string(&mut text).ok()?;
+    file.take(most).read_to_string(&mut text).ok()?;
     Some(text)
 }
 
@@ -49,8 +63,7 @@ pub fn root(folder: &Path) -> Option<Mark> {
 
 /// `built_in`: a file with keys that the image has.
 fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
-    let there = |f: &Path| fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0);
-    let keys = there(&folder.join(KEYS)) || built_in.is_some_and(there);
+    let keys = has_keys(&folder.join(KEYS)) || built_in.is_some_and(has_keys);
     State {
         done,
         ssh: match small(&folder.join(SSH)).as_deref() {
@@ -275,15 +288,22 @@ mod tests {
         assert_eq!(state(&f.0, None, 0, true).root, None);
 
         // An image with a key and without the file has SSH on.
-        fs::write(f.0.join(KEYS), "key\n").unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
+        fs::write(f.0.join(KEYS), format!("# mine\r\n\r\n{key}\r\n")).unwrap();
         assert!(state(&f.0, None, 0, true).ssh && state(&f.0, None, 0, true).keys);
         fs::remove_file(f.0.join(KEYS)).unwrap();
         // So has one with a key in the system itself.
         let built_in = f.0.join("built-in");
         assert!(!state(&f.0, Some(&built_in), 0, true).ssh);
-        fs::write(&built_in, "").unwrap();
-        assert!(!state(&f.0, Some(&built_in), 0, true).ssh);
-        fs::write(&built_in, "key\n").unwrap();
+        let wrong = format!("{key}\nnot a key\n");
+        for bad in ["", "# only this\n", "key\n", &wrong] {
+            fs::write(&built_in, bad).unwrap();
+            fs::write(f.0.join(KEYS), bad).unwrap();
+            assert!(!state(&f.0, Some(&built_in), 0, true).keys, "{bad:?}");
+        }
+        fs::remove_file(f.0.join(KEYS)).unwrap();
+        fs::write(&built_in, key).unwrap();
         let s = state(&f.0, Some(&built_in), 0, true);
         assert!(s.ssh && s.keys && !state(&f.0, None, 0, true).ssh);
         for bad in ["", "on", "ON\n", "off\n", "on\non\n"] {

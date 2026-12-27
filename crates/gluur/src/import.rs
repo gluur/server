@@ -369,6 +369,11 @@ fn is_host_name(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
+/// Whether a file with this text lets somebody in. One wrong line makes all of it count as nothing.
+pub fn has_keys(text: &str) -> bool {
+    check_keys(text).is_ok_and(|n| n > 0)
+}
+
 /// Keys for SSH, one per line. Options before a key are refused, because they can start programs.
 fn check_keys(text: &str) -> Result<usize, Wrong> {
     use base64::Engine;
