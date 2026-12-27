@@ -469,6 +469,46 @@
     </details>
   </section>
 
+  <section id="ssh" hidden>
+    <h2>SSH</h2>
+    <p id="ssh-state" role="status"></p>
+    <p id="ssh-command-part" class="command" hidden><code id="ssh-command" class="print"></code></p>
+    <p id="ssh-root" hidden></p>
+    <div id="ssh-free" class="trial" hidden>
+      <p>Root has no password, because the first administrator was deleted, disabled or made less. <span id="ssh-free-keys"></span></p>
+      <details id="ssh-free-part">
+      <summary>Use my password for root</summary>
+      <form id="ssh-take">
+        <input type="text" name="username" autocomplete="username" hidden>
+        <p class="hint">You become the first administrator. When you change your password, root has the new one too.</p>
+        <label for="ssh-take-password">Password</label>
+        <input id="ssh-take-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <button class="main">Use my password</button>
+      </form>
+      </details>
+    </div>
+    <p><strong>SSH does not ask for a login code or a passkey, and root can change everything on this device.</strong> Leave it off when you do not need it.</p>
+    <p id="ssh-broken" role="status" hidden>Gluur tries it again by itself. The log of the device says why.</p>
+    <p id="ssh-problem" class="problem" role="alert"></p>
+    <details id="ssh-on-part">
+    <summary>Turn SSH on</summary>
+    <form id="ssh-on">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="ssh-password">Password</label>
+      <input id="ssh-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Turn on</button>
+      <button id="ssh-passkey" type="button" hidden>Use a passkey instead</button>
+    </form>
+    </details>
+    <form id="ssh-off" hidden>
+      <p class="hint">This also ends open SSH connections.</p>
+      <p class="problem" role="alert"></p>
+      <button>Turn SSH off</button>
+    </form>
+  </section>
+
   <section data-needs="settings">
     <h2>Certificate</h2>
     <p id="certificate-state"></p>

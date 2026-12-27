@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use toml::de::{DeTable, DeValue};
 
 use crate::sandbox::{self, Role};
+use crate::system::{self, LOCKED, ROOT};
 
 const CONFIG: &str = "gluur.toml";
 const CHAIN: &str = "tls.crt";
@@ -596,15 +597,18 @@ struct Import<'a> {
     from: &'a Path,
     state: &'a Path,
     system: &'a Path,
+    /// The password of the administrator is for `root` too.
+    root: bool,
     disk: Disk,
 }
 
 /// Imports what is in the folder `from`. Problems with that folder itself are only noted: it can be damaged, and nothing may stop the start.
-pub fn run(from: &Path, state: &Path, system: &Path) -> io::Result<Outcome> {
+pub fn run(from: &Path, state: &Path, system: &Path, root: bool) -> io::Result<Outcome> {
     let mut i = Import {
         from,
         state,
         system,
+        root,
         disk: Disk::default(),
     };
     i.run()
@@ -834,24 +838,38 @@ impl Import<'_> {
             });
         };
 
+        // Whether somebody can log in as `root` with a password afterwards.
+        let mut root_password = self.root && system::root(self.system).is_some();
         if let Some((line, name, password)) = wanted.admin {
+            if self.root {
+                root_password = password.is_for_root();
+            }
             let file = self.state.join("web").join(web::AUTH);
             // One that cannot be read counts as damaged: this is the way back.
             let before = match read(&file) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 r => Some(String::from_utf8(r.unwrap_or_default()).unwrap_or_default()),
             };
-            let made = web::administrator(before.as_deref(), &name, password);
-            let Some((text, damaged)) = made else {
+            let made = web::administrator(before.as_deref(), &name, password, self.root);
+            let Some(made) = made else {
                 let text = "`name` can have 32 letters, digits, spaces and . _ - @";
                 return wrong(CONFIG, line, text);
             };
-            add(file, text.into_bytes(), 0o600, role(Role::Web));
+            add(file, made.text.into_bytes(), 0o600, role(Role::Web));
             report.push(format!(
                 "The user {} is an administrator with the new password. The user's passkeys and login codes were removed.",
                 name.trim()
             ));
-            if damaged {
+            if self.root {
+                let hash = made.root.map(|h| format!("{}\n", h.text()));
+                report.push(match hash {
+                    Some(_) => "The same password is the one of root, for SSH.".into(),
+                    None => "The password of root, for SSH, is locked until this user logs in with the password once.".into(),
+                });
+                let hash = hash.unwrap_or_else(|| LOCKED.into());
+                add(self.system.join(ROOT), hash.into_bytes(), 0o600, None);
+            }
+            if made.damaged {
                 report.push("The list of users was damaged. All other users are gone.".into());
             }
         }
@@ -920,9 +938,14 @@ impl Import<'_> {
         }
         if let Some((line, true)) = wanted.ssh
             && count.is_none()
+            && !root_password
             && state(CONFIG, read_state(&self.system.join(KEYS)))?.is_none()
         {
-            let text = "SSH needs the file authorized_keys with your public key";
+            let text = if self.root {
+                "SSH needs the part [admin] with a `password`, or the file authorized_keys with your public key"
+            } else {
+                "SSH needs the file authorized_keys with your public key"
+            };
             return wrong(CONFIG, line, text);
         }
         if let Some(keys) = keys {
@@ -1024,6 +1047,7 @@ fn unreadable_card(state: &Path) -> io::Result<Outcome> {
         from: Path::new(""),
         state,
         system: Path::new(""),
+        root: false,
         disk: Disk::default(),
     };
     i.close(Closed::Unreadable)?;
@@ -1033,6 +1057,7 @@ fn unreadable_card(state: &Path) -> io::Result<Outcome> {
 /// For [`crate::main`]: `gluur import-config --from <folder> --state <folder> --system-out <folder>`, or with `--unreadable --state <folder>`.
 pub fn command(args: &[String]) -> Result<io::Result<Outcome>, String> {
     let (mut from, mut state, mut system) = (None, None, None);
+    let mut root = true;
     if let [unreadable, name, state] = args
         && (unreadable.as_str(), name.as_str()) == ("--unreadable", "--state")
     {
@@ -1044,6 +1069,14 @@ pub fn command(args: &[String]) -> Result<io::Result<Outcome>, String> {
             "--from" => &mut from,
             "--state" => &mut state,
             "--system-out" => &mut system,
+            "--root-password" => {
+                root = match args.next().map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(format!("{name} must be `on` or `off`")),
+                };
+                continue;
+            }
             _ => return Err(format!("unknown option {name}")),
         };
         *place = Some(PathBuf::from(
@@ -1053,7 +1086,7 @@ pub fn command(args: &[String]) -> Result<io::Result<Outcome>, String> {
     let [Some(from), Some(state), Some(system)] = [from, state, system] else {
         return Err("import-config needs --from, --state and --system-out".into());
     };
-    Ok(run(&from, &state, &system))
+    Ok(run(&from, &state, &system, root))
 }
 
 /// Reads a password from standard input and prints its hash.

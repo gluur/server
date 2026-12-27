@@ -31,6 +31,8 @@ const SETS = [
 const part = get("user-part", HTMLElement);
 const title = get("user-title", HTMLElement);
 const list = get("users-list", HTMLElement);
+/** Something about the users may have changed. */
+export const changed = new EventTarget();
 const wrong = get("users-problem", HTMLElement);
 const form = get("user", HTMLFormElement);
 const custom = get("user-custom", HTMLElement);
@@ -77,6 +79,9 @@ for (const [right, text] of RIGHTS) {
     if (!input.checked && right === "watch") for (const r of SEEING) box(r).checked = false;
   });
 }
+
+/** Whoever may do everything. */
+export const isAdministrator = () => same(me.rights, ALL);
 
 /** Whether we may give this one to somebody who does not have it. @param {string} right */
 const gives = (right) => me.rights.includes(right) && (right !== "users" || same(me.rights, ALL));
@@ -185,6 +190,7 @@ remove.addEventListener("click", async () => {
 });
 
 export async function listUsers() {
+  changed.dispatchEvent(new Event("change"));
   const r = await call("GET", "/api/users");
   wrong.textContent = r.ok ? "" : problem(r, "");
   if (!r.ok) return;

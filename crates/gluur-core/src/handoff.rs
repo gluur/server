@@ -9,6 +9,7 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use crate::screen::Place;
 use crate::sizes::{Next, Size};
+use crate::system::{self, Change, RootHash};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
@@ -43,6 +44,8 @@ pub enum ToRole {
     Look(OwnedFd),
     /// For the update role: 0 when it was done, or the number of the reason why not.
     Answer(u8),
+    /// For the web role: SSH and the password of `root` now.
+    System(system::State),
 }
 
 /// From the web role.
@@ -58,6 +61,8 @@ pub enum FromWeb {
     BackSystem,
     /// Start the role that looks for updates.
     Look,
+    /// Change something in the system.
+    System(Change),
 }
 
 /// Two connected sockets for this link.
@@ -100,6 +105,10 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Look(fd) => (12, fd),
         ToRole::Answer(why) => {
             rustix::net::send(to, &[11, *why], flags)?;
+            return Ok(());
+        }
+        ToRole::System(state) => {
+            rustix::net::send(to, &[&[13], &state.encode()[..]].concat(), flags)?;
             return Ok(());
         }
         ToRole::Buttons(None) => {
@@ -148,6 +157,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     let fits = match data[0] {
         5 | 11 => got.bytes == 2,
         9 => (7..=7 + Place::NAME_MAX).contains(&got.bytes),
+        13 => got.bytes > 1,
         _ => got.bytes == 1,
     };
     if !fits
@@ -169,6 +179,10 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
         (12, Some(fd)) => Ok(Some(ToRole::Look(fd))),
         (11, None) => Ok(Some(ToRole::Answer(data[1]))),
+        (13, None) => match system::State::decode(&data[1..got.bytes]) {
+            Some(state) => Ok(Some(ToRole::System(state))),
+            None => bad("bad state of the system"),
+        },
         (9, None) => {
             let name = std::str::from_utf8(&data[7..got.bytes]).unwrap_or("\n");
             if !Place::is_name(name) || data[1] > 1 || data[2] > 1 {
@@ -193,6 +207,13 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
         FromWeb::Back => data.push(5),
         FromWeb::BackSystem => data.push(6),
         FromWeb::Look => data.push(7),
+        FromWeb::System(Change::SshOn) => data.push(8),
+        FromWeb::System(Change::SshOff) => data.push(9),
+        FromWeb::System(Change::Root(hash)) => {
+            data.push(10);
+            data.extend(hash.text().as_bytes());
+        }
+        FromWeb::System(Change::Locked) => data.push(11),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -267,6 +288,14 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
         [5] => Ok(Some(FromWeb::Back)),
         [6] => Ok(Some(FromWeb::BackSystem)),
         [7] => Ok(Some(FromWeb::Look)),
+        [8] => Ok(Some(FromWeb::System(Change::SshOn))),
+        [9] => Ok(Some(FromWeb::System(Change::SshOff))),
+        [10, hash @ ..] => {
+            let hash = std::str::from_utf8(hash).ok().and_then(RootHash::read);
+            let hash = hash.ok_or_else(bad)?;
+            Ok(Some(FromWeb::System(Change::Root(hash))))
+        }
+        [11] => Ok(Some(FromWeb::System(Change::Locked))),
         _ => Err(bad()),
     }
 }
@@ -356,19 +385,70 @@ mod tests {
     }
 
     #[test]
+    fn the_state_of_the_system_arrives_as_it_is() {
+        let (starter, role) = pair().unwrap();
+        let mark = system::Mark::new(b"0123456789abcde/");
+        for n in 0..16u8 {
+            let state = system::State {
+                done: 250 + n % 6,
+                ssh: n & 1 != 0,
+                keys: n & 2 != 0,
+                works: n & 4 != 0,
+                root: mark.filter(|_| n & 8 != 0),
+            };
+            send_to_role(&starter, ToRole::System(state)).unwrap();
+            let got = receive_in_role(&role).unwrap();
+            assert!(matches!(got, Some(ToRole::System(s)) if s == state));
+        }
+        for bad in [
+            &[13][..],
+            &[13, 0],
+            &[13, 0, 8],
+            &[13, 0, 0, b'a'],
+            &[[13, 0, 0].as_slice(), &[b'!'; 16]].concat(),
+            &[[13, 0, 0].as_slice(), &[b'a'; 17]].concat(),
+        ] {
+            rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
+            assert!(receive_in_role(&role).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn only_known_messages_arrive() {
         let (starter, web) = pair().unwrap();
+        let hash = format!("$6$rounds=100000${}${}", "s".repeat(16), "h".repeat(86));
         for m in [
             FromWeb::Update,
             FromWeb::Keep,
             FromWeb::Back,
             FromWeb::BackSystem,
             FromWeb::Look,
+            FromWeb::System(Change::SshOn),
+            FromWeb::System(Change::SshOff),
+            FromWeb::System(Change::Locked),
+            FromWeb::System(Change::Root(RootHash::read(&hash).unwrap())),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
         }
-        for bad in [&b"\x01"[..], b"\x02", b"\x08", b"\x03x", &[1; 200]] {
+        let long = [b"\x0a", hash.as_bytes(), b"x"].concat();
+        let old = [b"\x0a", hash.replace("$6$", "$1$").as_bytes()].concat();
+        let two = [b"\x0a", hash.as_bytes(), b"\n"].concat();
+        for bad in [
+            &b"\x01"[..],
+            b"\x02",
+            b"\x0c",
+            b"\x03x",
+            b"\x08x",
+            b"\x09\n",
+            b"\x0a",
+            b"\x0a!",
+            b"\x0b!",
+            &long,
+            &old,
+            &two,
+            &[1; 200],
+        ] {
             rustix::net::send(&web, bad, SendFlags::empty()).unwrap();
             assert!(receive_from_web(&starter).is_err(), "{bad:?}");
         }

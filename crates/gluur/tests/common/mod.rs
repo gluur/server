@@ -112,6 +112,17 @@ impl Server {
         }
     }
 
+    /// With a folder that a test has prepared.
+    pub fn in_folder(dir: Dir, options: &[&str]) -> Self {
+        let (child, output, address) = Self::begin(PROGRAM.as_ref(), &dir, options);
+        Server {
+            child,
+            dir,
+            output,
+            address,
+        }
+    }
+
     /// Kills the server, as in a power cut, and starts it again with the same state.
     pub fn restart(&mut self, options: &[&str]) {
         let _ = self.child.kill();

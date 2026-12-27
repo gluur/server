@@ -7,16 +7,17 @@
  * @param {string} method
  * @param {string} path
  * @param {object} [body]
+ * @param {number} [time] how long the device may take, in milliseconds
  * @returns {Promise<Reply>}
  */
-export async function call(method, path, body) {
+export async function call(method, path, body, time = 20000) {
   try {
     const r = await fetch(path, {
       method,
       headers: body ? { "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(time),
     });
     const data = await r.json().catch(() => ({}));
     return { ok: r.ok, data, error: r.ok ? "" : data.error || "other", seconds: data.seconds || 0 };

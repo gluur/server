@@ -55,6 +55,11 @@ const TABLE: &[Row] = &[
     ("post", "/api/network/keep", Ok(&["settings"])),
     ("get", "/api/screen", Ok(&["settings"])),
     ("post", "/api/screen", Ok(&["settings"])),
+    // Only for who has everything, so none of the permissions alone is enough.
+    ("get", "/api/ssh", Ok(&["everything"])),
+    ("post", "/api/ssh", Ok(&["everything"])),
+    ("post", "/api/ssh/confirm", Ok(&["everything"])),
+    ("post", "/api/ssh/root", Ok(&["everything"])),
     ("get", "/api/update", Ok(&["updates"])),
     ("put", "/api/update", Ok(&["updates"])),
     ("post", "/api/update/permit", Ok(&["updates"])),
@@ -116,6 +121,15 @@ async fn every_request_against_every_permission() {
     for (_, name) in Rights::NAMES {
         let mut c = user(&mut admin, name, &[name]).await;
         try_all(&mut c, name, Some(name)).await;
+    }
+    // All but one are not enough either.
+    // `watch` cannot be missing, because the others bring it.
+    for (_, missing) in Rights::NAMES.into_iter().filter(|(_, n)| *n != "watch") {
+        let most = Rights::NAMES.iter().map(|(_, n)| *n);
+        let most: Vec<_> = most.filter(|n| *n != missing).collect();
+        let mut c = user(&mut admin, &format!("no {missing}"), &most).await;
+        let r = c.call("GET", "/api/ssh", None).await;
+        assert_eq!(r.0, StatusCode::FORBIDDEN, "{missing}");
     }
 }
 

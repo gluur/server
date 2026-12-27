@@ -14,7 +14,8 @@ import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./ne
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
 import { explain, goBack, hasFailed, install, lookNow, refreshNews, restarted, setLook, showVersion } from "./update.js";
-import { closeUser, listUsers, sendUser, setMe } from "./users.js";
+import { showSsh, sshOff, sshOn, sshTake } from "./ssh.js";
+import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
 const door = get("door", HTMLElement);
 const setup = get("setup", HTMLFormElement);
@@ -468,6 +469,7 @@ function openSettings() {
   showTokens(may("settings"));
   showPanel(may("settings"));
   if (may("users")) listUsers();
+  else showSsh(false);
   closeUser();
   if (may("updates")) showVersion();
   if (may("settings")) {
@@ -697,6 +699,11 @@ onSubmit(get("agents-allow", HTMLFormElement), () => letIn(true, value("agents-p
 onSubmit(get("agents-off", HTMLFormElement), () => letIn(false, ""));
 onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
+onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
+onSubmit(get("ssh-off", HTMLFormElement), sshOff);
+onSubmit(get("ssh-take", HTMLFormElement), () => sshTake(value("ssh-take-password")));
+// Another user may be the first administrator now, or none.
+changed.addEventListener("change", () => showSsh(isAdministrator()));
 
 get("logout", HTMLButtonElement).addEventListener("click", async () => {
   await call("POST", "/api/logout", {});

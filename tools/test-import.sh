@@ -67,6 +67,7 @@ is "the result is still there after unmounting" "$(grep -c 'kvm-1' /card/result.
 is "no secret is left on the card" "$(grep -c -e 'first password' -e 'PRIVATE KEY' fat)" 0
 for f in web/auth.toml web/own-certificate.pem; do is "$f" "$(owner $f)" "8101:8101 600"; done
 is net/settings "$(owner net/settings)" "8105:8105 600"
+is "the password of root" "$(owner system/root-password) $(cut -c1-3 state/system/root-password)" '0:0 600 $6$'
 is "the host name" "$(owner system/hostname) $(cat state/system/hostname)" "0:0 644 kvm-1"
 is "no note is left" "$(ls state/imported 2>/dev/null)" ""
 
@@ -84,10 +85,11 @@ is "the line is there, and no secret" "$(grep -c 'line 4' /card/result.txt) $(ca
 is "nothing was changed" "$(find state -type f | sort | xargs sha256sum)" "$before"
 
 echo "== the password was forgotten, and the card can only be read"
-admin "second password" >/card/gluur.toml; umount /card; card ,ro
+old=$(cat state/system/root-password); admin "second password" >/card/gluur.toml; umount /card; card ,ro
 import; is "imported" $code 0; cat import.txt
 after=$(sha256sum <state/web/auth.toml)
 import; import; is "not again at each start" "$code $(sha256sum <state/web/auth.toml)" "0 $after"
+is "root has another one too" "$([ "$old" != "$(cat state/system/root-password)" ] && echo yes)" yes
 begin; is "the new password works" "$(login "second password")" 1
 is "the old password no longer works" "$(login "first password")" 0
 stop

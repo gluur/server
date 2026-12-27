@@ -149,6 +149,33 @@ pub fn own_mounts() -> io::Result<()> {
     Ok(())
 }
 
+/// For a program of the system: it and what it starts, such as the SSH server, must not end with us, and see the file system as all others do.
+pub fn on_its_own(command: &mut std::process::Command, mounts: Option<&std::fs::File>) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let mounts = mounts.map(AsRawFd::as_raw_fd);
+    let begin = move || {
+        rustix::process::setsid()?;
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        // What we, or a shell that started us in the background, ignore would go on to the program.
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+            // SAFETY: the normal reaction to a signal has no conditions.
+            if unsafe { libc::signal(signal, libc::SIG_DFL) } == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if let Some(fd) = mounts {
+            // SAFETY: the caller keeps the file open until the program has started. No memory is involved.
+            if unsafe { libc::setns(fd, libc::CLONE_NEWNS) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: this makes only system calls, and takes no memory and no locks.
+    unsafe { command.pre_exec(begin) };
+}
+
 /// Fills the folder of the drive role. The kernel opens an image by the name that the open file has in `proc`; s8-host-control.md, 7.
 pub fn drive_folder(options: &Options, settings: Option<&[PathBuf; 2]>) -> io::Result<()> {
     use rustix::mount::{MountFlags as Flags, mount, mount_bind};

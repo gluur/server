@@ -28,6 +28,7 @@ single permissions. The device knows no sets: an administrator is somebody who h
 - Nobody gives more than they have, and only an administrator gives `users`.
 - Nobody changes a user who may do something that they may not. Otherwise somebody with `users` could set a new password for an administrator and log in with it.
 - They can turn off the login codes of another user, who for example lost the phone, see `codes.md`. A new password alone does not do that.
+- The first administrator has another meaning only for the system: `root` has the same password, see `ssh.md`. SSH is for administrators, who have every permission.
 - The last enabled administrator cannot be deleted, disabled or made less.
 - A new password from somebody else also removes the passkeys and the tokens for programs of that user, because whoever knew the old one may have added one.
 
@@ -41,7 +42,7 @@ login stays and the page comes back by itself with the new rights. A disabled or
 checked again after it.
 
 The other roles cannot check users: they only know the web role. They check what they always did, for example that no press is longer than allowed. So whoever takes over the web role
-has the rights of every user. That was so before too.
+has the rights of every user. That was so before too. With the options for SSH they can also become root, see `ssh.md`.
 
 ## Logging in
 

@@ -174,6 +174,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 
 - [First settings from the card](notes/import.md)
 - [Users and permissions](notes/users.md) and [login codes](notes/codes.md)
+- [SSH and the password of root](notes/ssh.md)
 - [Programs and AI agents](notes/mcp.md)
 - [Screen sizes](notes/sizes.md)
 - [Adding a board, and the Raspberry Pi](notes/boards.md)

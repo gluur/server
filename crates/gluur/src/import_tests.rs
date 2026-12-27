@@ -33,6 +33,10 @@ impl Folders {
 
     /// `left`: the steps until the power is cut.
     fn run_until(&self, left: Option<usize>) -> io::Result<Outcome> {
+        self.run_with(left, true)
+    }
+
+    fn run_with(&self, left: Option<usize>, root: bool) -> io::Result<Outcome> {
         let (from, state, system) = (
             self.0.join("from"),
             self.0.join("state"),
@@ -42,6 +46,7 @@ impl Folders {
             from: &from,
             state: &state,
             system: &system,
+            root,
             disk: Disk { left },
         }
         .run()
@@ -148,6 +153,8 @@ fn check_all(f: &Folders, pair: &(String, String)) {
             .unwrap()
             .contains(KEY_LINE)
     );
+    // Only the hash of the password was given.
+    assert_eq!(f.read("state/system/root-password").unwrap(), "!\n");
     let own = f.read("state/web/own-certificate.pem").unwrap();
     assert!(own.contains(pair.0.trim()) && own.contains(pair.1.trim()));
     let auth = f.read("state/web/auth.toml").unwrap();
@@ -155,7 +162,7 @@ fn check_all(f: &Folders, pair: &(String, String)) {
     // Only the note for the owner is left, and nothing half done.
     let left: Vec<_> = f.all("from").into_keys().collect();
     assert_eq!(left, [f.0.join("from/result.txt")]);
-    assert_eq!(f.all("state").len(), 7, "{:?}", f.all("state").keys());
+    assert_eq!(f.all("state").len(), 8, "{:?}", f.all("state").keys());
 }
 
 #[test]
@@ -199,6 +206,110 @@ fn everything_is_imported_once() {
     f.give("gluur.toml", full());
     assert_eq!(f.run(), Outcome::Done);
     check_all(&f, &pair);
+}
+
+const SSH_ON: &str = "[ssh]\nenabled = true\n";
+
+/// The mark in the list of users, and that of the hash for the system.
+fn marks(f: &Folders) -> (Option<String>, Option<String>) {
+    let auth = f.read("state/web/auth.toml").unwrap_or_default();
+    let mark = auth.lines().find_map(|l| l.strip_prefix("mark = \""));
+    let mark = mark.map(|m| m.trim_end_matches('"').to_owned());
+    let root = system::root(&f.0.join("state/system"));
+    (mark, root.map(|m| m.to_string()))
+}
+
+#[test]
+fn the_administrator_and_root_get_the_same_password() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Folders::new();
+    // Nobody could log in.
+    f.give("gluur.toml", SSH_ON);
+    assert_eq!(f.run(), Outcome::Refused);
+    assert!(f.result().contains("[admin]"), "{}", f.result());
+    let hash = web::Password::new(SECRET).unwrap().hash();
+    let only_hash = format!("[admin]\nname = \"Anna\"\npassword_hash = \"{hash}\"\n");
+    f.give("gluur.toml", format!("{only_hash}{SSH_ON}"));
+    assert_eq!(f.run(), Outcome::Refused);
+
+    f.give("gluur.toml", format!("{ADMIN}{SSH_ON}"));
+    assert_eq!(f.run(), Outcome::Done, "{}", f.result());
+    let (mark, root) = marks(&f);
+    assert!(mark.is_some() && mark == root);
+    assert_eq!(f.read("state/system/ssh").unwrap(), "on\n");
+    let file = fs::metadata(f.0.join("state/system/root-password")).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    let text = f.read("state/system/root-password").unwrap();
+    assert!(!f.result().contains(text.trim()) && f.result().contains("root"));
+    let before = f.read("state/web/auth.toml").unwrap();
+
+    // Now there is a password, so neither a key nor [admin] is needed.
+    f.give("gluur.toml", SSH_ON);
+    assert_eq!(f.run(), Outcome::Done);
+    assert_eq!(marks(&f).1, mark);
+
+    // Another user takes the place, although the first one is still there.
+    f.give(
+        "gluur.toml",
+        ADMIN
+            .replace("hunter2 hunter2", "another one of them")
+            .replace("Ben", "Carl"),
+    );
+    assert_eq!(f.run(), Outcome::Done, "{}", f.result());
+    let (new, root) = marks(&f);
+    assert!(new.is_some() && new == root && new != mark);
+    let first = |t: &str| {
+        t.lines()
+            .find(|l| l.starts_with("user = "))
+            .unwrap()
+            .to_owned()
+    };
+    let after = f.read("state/web/auth.toml").unwrap();
+    assert_ne!(first(&before), first(&after));
+
+    // Only the hash: the old password must not stay.
+    f.give("gluur.toml", only_hash);
+    assert_eq!(f.run(), Outcome::Done);
+    assert_eq!(marks(&f), (None, None));
+    f.give("gluur.toml", SSH_ON);
+    assert_eq!(f.run(), Outcome::Refused);
+    // With a key it is enough.
+    f.give("authorized_keys", KEY_LINE);
+    assert_eq!(f.run(), Outcome::Done);
+}
+
+#[test]
+fn a_system_with_its_own_root_password_is_left_alone() {
+    let f = Folders::new();
+    f.give("gluur.toml", format!("{ADMIN}{SSH_ON}"));
+    assert_eq!(f.run_with(None, false).unwrap(), Outcome::Refused);
+    f.give("gluur.toml", ADMIN);
+    assert_eq!(f.run_with(None, false).unwrap(), Outcome::Done);
+    assert_eq!(f.read("state/system/root-password"), None);
+    assert!(!f.result().contains("root"));
+    assert!(!f.read("state/web/auth.toml").unwrap().contains("[root]"));
+}
+
+/// Both files belong together, whenever the power goes.
+#[test]
+fn a_power_cut_leaves_root_with_the_same_password_or_none() {
+    for left in 0..200 {
+        let f = Folders::new();
+        f.give("gluur.toml", ADMIN);
+        f.run();
+        let old = marks(&f);
+        let new = ADMIN.replace("hunter2 hunter2", "another one of them");
+        f.give("gluur.toml", new);
+        let done = f.run_until(Some(left));
+        f.run();
+        let (mark, root) = marks(&f);
+        assert!(mark.is_some() && mark == root && mark != old.0, "{left}");
+        if matches!(done, Ok(Outcome::Done)) && f.all("from").len() == 1 {
+            assert!(left > 10);
+            return;
+        }
+    }
+    panic!("it never comes to the end");
 }
 
 /// The power is cut before each step, and also a second time during the start after that.
@@ -306,7 +417,6 @@ fn a_mistake_changes_nothing_and_is_explained_without_secrets() {
         ("[ssh]\nenabled = \"hunter2 hunter2\"", 5),
         ("[ssh]\nenabled = hunter2 hunter2", 5),
         ("[ssh]\n", 4),
-        ("[ssh]\nenabled = true", 5),
         ("ssh = \"hunter2 hunter2\"", 4),
         ("\"hunter2 hunter2\" = 1", 4),
         ("password_hash = \"hunter2 hunter2\"", 4),
@@ -422,7 +532,10 @@ fn damaged_folders_do_not_stop_the_start() {
     let f = Folders::new();
     let missing = f.0.join("missing");
     let state = f.0.join("state");
-    assert_eq!(run(&missing, &state, &state).unwrap(), Outcome::Nothing);
+    assert_eq!(
+        run(&missing, &state, &state, true).unwrap(),
+        Outcome::Nothing
+    );
     // Neither a file, a folder nor something that never ends.
     fs::create_dir(f.0.join("from/gluur.toml")).unwrap();
     assert_eq!(f.run(), Outcome::Refused);
@@ -571,14 +684,14 @@ fn a_card_that_cannot_be_read_closes_the_setup() {
     let state = f.0.join("state");
     // No folder: nothing is known, so nothing changes.
     let missing = f.0.join("missing");
-    run(&missing, &state, &state).unwrap();
+    run(&missing, &state, &state, true).unwrap();
     assert_eq!(f.closed(), None);
     f.give("gluur.toml", MISTAKE);
     f.run();
-    run(&missing, &state, &state).unwrap();
+    run(&missing, &state, &state, true).unwrap();
     assert_eq!(f.closed(), Some(Closed::Mistake));
     // Something else than a folder.
-    run(&f.0.join("from/gluur.toml"), &state, &state).unwrap();
+    run(&f.0.join("from/gluur.toml"), &state, &state, true).unwrap();
     assert_eq!(f.closed(), Some(Closed::Unreadable));
     f.only(&[]);
     assert_eq!((f.run(), f.closed()), (Outcome::Nothing, None));

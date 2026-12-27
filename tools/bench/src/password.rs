@@ -1,8 +1,9 @@
-//! Argon2id for a few settings.
+//! Argon2id for a few settings, and the hash that the system needs for `root`.
 
 use std::time::Instant;
 
 use argon2::{Algorithm, Argon2, Params, Version};
+use sha_crypt::{PasswordHasher, ShaCrypt};
 
 use crate::Result;
 
@@ -53,5 +54,13 @@ pub fn run() -> Result<()> {
             break;
         }
     }
+    let rounds = 100_000;
+    let how = sha_crypt::Params::new(rounds).map_err(|e| e.to_string())?;
+    let how = ShaCrypt::new(sha_crypt::Algorithm::Sha512Crypt, how);
+    let start = Instant::now();
+    how.hash_password_with_salt(b"correct horse battery staple", b"0123456789ab")
+        .map_err(|e| e.to_string())?;
+    let t = start.elapsed().as_secs_f64();
+    println!("password SHA-512-crypt, {rounds} rounds: {t:.2} s");
     Ok(())
 }

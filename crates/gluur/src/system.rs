@@ -1,0 +1,302 @@
+//! The files for the system around the server, `ssh` and `root-password`, and the program that applies them.
+//!
+//! Only the starting process, or the import before the server, writes them. The web role can ask for four changes and nothing else.
+//! What the files say counts, so everything here reads them again each time.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use gluur_core::handoff::ToRole;
+use gluur_core::system::{Change, Mark, RootHash, State};
+use rustix::fs::OFlags;
+use rustix::process::{Pid, Signal, kill_process_group};
+
+use crate::sandbox;
+
+/// Names in the folder.
+pub const SSH: &str = "ssh";
+pub const ROOT: &str = "root-password";
+pub const KEYS: &str = "authorized_keys";
+/// `root` has no password. Nothing that somebody types has this as its hash.
+pub const LOCKED: &str = "!\n";
+
+/// So long the program may take.
+const LONGEST: Duration = Duration::from_secs(30);
+
+/// Reads a small file of the system. `None`: it is not there, or it is something else.
+fn small(path: &Path) -> Option<String> {
+    let mut options = OpenOptions::new();
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = options.read(true).custom_flags(flags.bits() as i32);
+    let file = file.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(1024).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Which password `root` has. Whatever is no hash of ours counts as locked, as for the system.
+pub fn root(folder: &Path) -> Option<Mark> {
+    let text = small(&folder.join(ROOT))?;
+    RootHash::read(text.strip_suffix('\n')?).map(|h| h.mark())
+}
+
+fn state(folder: &Path, done: u8, works: bool) -> State {
+    let keys = fs::metadata(folder.join(KEYS)).is_ok_and(|m| m.is_file() && m.len() > 0);
+    State {
+        done,
+        ssh: match small(&folder.join(SSH)).as_deref() {
+            Some("on\n") => true,
+            None => keys,
+            Some(_) => false,
+        },
+        keys,
+        root: root(folder),
+        works,
+    }
+}
+
+/// Replaces a file as a whole. Without a change nothing is written.
+fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+    if small(path).as_deref() == Some(text) {
+        return Ok(());
+    }
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    let new = path.with_extension("new");
+    match fs::remove_file(&new) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = OpenOptions::new();
+    let mut file = options.write(true).create_new(true).mode(mode).open(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&new, path)?;
+    File::open(folder)?.sync_all()
+}
+
+/// What the starting process has to do with it.
+pub struct System {
+    folder: PathBuf,
+    program: PathBuf,
+    /// The view of the file system from before we made our own, for the program and what it starts.
+    mounts: Option<File>,
+    running: Option<(Child, Instant)>,
+    /// Something changed after the program was started.
+    again: bool,
+    /// Those that did not even end when they were killed.
+    lost: Vec<Child>,
+    works: bool,
+    /// The web role waits for an answer.
+    asked: bool,
+    done: u8,
+}
+
+impl System {
+    /// Before the starting process has its own view of the file system.
+    pub fn new(folder: PathBuf, program: PathBuf) -> io::Result<Self> {
+        let mounts = sandbox::is_root().then(|| File::open("/proc/self/ns/mnt"));
+        let mut system = System {
+            folder,
+            program,
+            mounts: mounts.transpose()?,
+            running: None,
+            again: false,
+            lost: Vec::new(),
+            works: true,
+            asked: false,
+            done: 0,
+        };
+        // The program calls a damaged file a mistake. It means the same as this.
+        let there = fs::symlink_metadata(system.folder.join(ROOT)).is_ok();
+        if there && root(&system.folder).is_none() {
+            let written = replace(&system.folder.join(ROOT), LOCKED, 0o600);
+            if let Err(e) = written {
+                gluur_core::log!("start: {ROOT} is damaged and cannot be replaced: {e}");
+            }
+        }
+        // An earlier server may have ended between the file and the program.
+        system.apply();
+        Ok(system)
+    }
+
+    /// For a new web role.
+    pub fn first(&mut self) -> ToRole {
+        self.done = 0;
+        ToRole::System(state(&self.folder, 0, self.works))
+    }
+
+    pub fn change(&mut self, change: &Change) {
+        let file = |name, text: &str, mode| replace(&self.folder.join(name), text, mode);
+        let (what, written) = match change {
+            Change::SshOn => ("SSH is on", file(SSH, "on\n", 0o644)),
+            Change::SshOff => ("SSH is off", file(SSH, "off\n", 0o644)),
+            Change::Root(hash) => {
+                let text = format!("{}\n", hash.text());
+                ("root has a new password", file(ROOT, &text, 0o600))
+            }
+            Change::Locked => ("root has no password", file(ROOT, LOCKED, 0o600)),
+        };
+        match written {
+            Ok(()) => gluur_core::log!("start: {what}"),
+            // The web role sees that nothing changed.
+            Err(e) => gluur_core::log!("start: this cannot be stored: {what}: {e}"),
+        }
+        self.done = self.done.wrapping_add(1);
+        self.asked = true;
+        self.apply();
+    }
+
+    fn apply(&mut self) {
+        if self.running.is_some() {
+            self.again = true;
+            return;
+        }
+        self.again = false;
+        let mut command = Command::new(&self.program);
+        command
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .current_dir("/")
+            .stdin(Stdio::null());
+        sandbox::on_its_own(&mut command, self.mounts.as_ref());
+        match command.spawn() {
+            Ok(child) => self.running = Some((child, Instant::now())),
+            Err(e) => self.failed(&format!("it does not start: {e}")),
+        }
+    }
+
+    fn failed(&mut self, why: &str) {
+        self.works = false;
+        let program = self.program.display();
+        gluur_core::log!("start: {program} did not change the system: {why}");
+    }
+
+    /// What to tell the web role now.
+    pub fn work(&mut self) -> Option<ToRole> {
+        self.lost.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        if let Some((child, since)) = &mut self.running {
+            match child.try_wait() {
+                Ok(None) if since.elapsed() < LONGEST => return None,
+                Ok(None) => {
+                    if let Some((mut child, _)) = self.running.take() {
+                        // With everything that it started.
+                        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+                        let _ = child.kill();
+                        self.lost.push(child);
+                    }
+                    self.failed("it takes too long");
+                }
+                Ok(Some(status)) => {
+                    self.running = None;
+                    if status.success() {
+                        self.works = true;
+                    } else {
+                        self.failed(&status.to_string());
+                    }
+                }
+                Err(e) => {
+                    self.running = None;
+                    self.failed(&e.to_string());
+                }
+            }
+            if self.again {
+                self.apply();
+                if self.running.is_some() {
+                    return None;
+                }
+            }
+        }
+        std::mem::take(&mut self.asked)
+            .then(|| ToRole::System(state(&self.folder, self.done, self.works)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
+        let d = std::env::temp_dir().join(format!("gluur-system-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        Folder(d)
+    }
+
+    fn hash() -> RootHash {
+        let text = format!("$6$rounds=100000${}${}", "s".repeat(16), "h".repeat(86));
+        RootHash::read(&text).unwrap()
+    }
+
+    #[test]
+    fn a_missing_or_damaged_file_is_the_safe_choice() {
+        let f = folder("damaged");
+        let empty = state(&f.0, 0, true);
+        assert_eq!((empty.ssh, empty.keys, empty.root), (false, false, None));
+        fs::create_dir(&f.0).unwrap();
+        let good = format!("{}\n", hash().text());
+        fs::write(f.0.join(ROOT), &good).unwrap();
+        assert_eq!(state(&f.0, 0, true).root, Some(hash().mark()));
+        let long = format!("{good}{}", "x".repeat(5000));
+        let (two, open) = (format!("{good}{good}"), &good[..good.len() - 1]);
+        for bad in ["", "!", "!\n", "\n", "*\n", open, &two, &long, "\u{0}"] {
+            fs::write(f.0.join(ROOT), bad).unwrap();
+            assert_eq!(state(&f.0, 0, true).root, None, "{bad:?}");
+        }
+        fs::write(f.0.join(ROOT), [0xff; 9]).unwrap();
+        assert_eq!(state(&f.0, 0, true).root, None);
+        fs::remove_file(f.0.join(ROOT)).unwrap();
+        fs::write(f.0.join("elsewhere"), &good).unwrap();
+        std::os::unix::fs::symlink(f.0.join("elsewhere"), f.0.join(ROOT)).unwrap();
+        assert_eq!(state(&f.0, 0, true).root, None);
+
+        // An image with a key and without the file has SSH on.
+        fs::write(f.0.join(KEYS), "key\n").unwrap();
+        assert!(state(&f.0, 0, true).ssh && state(&f.0, 0, true).keys);
+        for bad in ["", "on", "ON\n", "off\n", "on\non\n"] {
+            fs::write(f.0.join(SSH), bad).unwrap();
+            assert!(!state(&f.0, 0, true).ssh, "{bad:?}");
+        }
+        fs::write(f.0.join(SSH), "on\n").unwrap();
+        assert!(state(&f.0, 0, true).ssh);
+    }
+
+    #[test]
+    fn a_file_is_replaced_as_a_whole_with_its_mode() {
+        let f = folder("replace");
+        let path = f.0.join("deep").join(ROOT);
+        for text in ["one\n", "two\n"] {
+            replace(&path, text, 0o600).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        // What an earlier try left there does not matter.
+        fs::write(path.with_extension("new"), "half").unwrap();
+        replace(&path, "three\n", 0o600).unwrap();
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        // It cannot be stored, and then the old one is still complete.
+        fs::create_dir(path.with_extension("new")).unwrap();
+        assert!(replace(&path, "four\n", 0o600).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "three\n");
+    }
+}

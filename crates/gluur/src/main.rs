@@ -14,6 +14,7 @@ mod roles;
 mod sandbox;
 mod screen;
 mod start;
+mod system;
 mod test_capture;
 mod test_crypto;
 mod test_video;
@@ -35,7 +36,7 @@ const HELP: &str = "\
 Gluur: see and control a computer from a browser.
 
 Usage: gluur run --board <name> --state <folder> [options]
-       gluur import-config --from <folder> --state <folder> --system-out <folder>
+       gluur import-config --from <folder> --state <folder> --system-out <folder> [--root-password off]
        gluur import-config --unreadable --state <folder>
        gluur hash-password
        gluur test-roles --board <name> --state <folder>
@@ -80,6 +81,10 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
+  --system-settings <folder> `ssh` (`on` or `off`) and `root-password` (a hash, or `!`) are there, for the system. With it administrators can turn
+                             SSH on and off in the browser, and root gets the password of the first administrator
+  --system-changed <program> runs after each change there and at the start, without arguments, as root. It applies the files, gives 0 if
+                             that worked, and ends within 30 seconds. Only for a system that asks for both options
   --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -114,7 +119,8 @@ without the special rights of root, and sees only the folder of the versions. Fo
 not run, as open files. The one that looks for updates, when that is on, is 8107 and runs only for that moment.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
-system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. When gluur.toml has a mistake and
+system has to do itself is in the folder of --system-out afterwards: ssh, root-password, hostname and authorized_keys. With `--root-password off`
+the administrator's password is not for root, and that file is not written. When gluur.toml has a mistake and
 there is no user, nobody can do the setup until it is right or gone. `--unreadable` says that the partition is there but cannot be mounted;
 that closes the setup too. `hash-password` reads a password
 and prints what can stand in gluur.toml instead of it.
@@ -166,6 +172,8 @@ pub struct Options {
     pub software_encoder: bool,
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
+    /// The folder with what the system does for SSH, and the program that applies it.
+    pub system: Option<(PathBuf, PathBuf)>,
     /// The real card with two systems, and what belongs to it.
     pub card: board_sg2002::Card,
     /// The simulated card with two systems.
@@ -225,6 +233,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
     let mut size = None;
+    let (mut system_settings, mut system_changed) = (None, None);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -301,6 +310,8 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--software-encoder" => software_encoder = switch(name, value)?,
             "--versions" => versions = Some(PathBuf::from(value)),
             "--systems" => systems = Some(PathBuf::from(value)),
+            "--system-settings" => system_settings = Some(PathBuf::from(value)),
+            "--system-changed" => system_changed = Some(PathBuf::from(value)),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -351,6 +362,17 @@ fn options(args: &[String]) -> Result<Options, String> {
     if systems.is_some() && (!hardware.is_simulated() || versions.is_none()) {
         return Err("--systems is only for `sim`, and needs --versions".into());
     }
+    let system = match (system_settings, system_changed) {
+        (None, None) => None,
+        (Some(folder), Some(program)) if folder.is_absolute() && program.is_absolute() => {
+            Some((folder, program))
+        }
+        _ => {
+            return Err(
+                "--system-settings and --system-changed need each other, and whole paths".into(),
+            );
+        }
+    };
     let screen = hardware.screen(&board, &display)?;
     // The first bus of the header is on these pins.
     if screen.as_ref().is_some_and(|s| s.bus.ends_with("i2c-1")) && (pins.uses(2) || pins.uses(3)) {
@@ -390,6 +412,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         video_input,
         software_encoder,
         versions,
+        system,
         card,
         systems,
         update_keys: keys,
@@ -613,6 +636,10 @@ mod tests {
             "--x y",
             "--board sim --state x --systems y",
             "--board nanokvm-pcie --state x --versions z --systems y",
+            "--board sim --state x --system-settings /y",
+            "--board sim --state x --system-changed /y",
+            "--board sim --state x --system-settings y --system-changed /z",
+            "--board sim --state x --system-settings /y --system-changed z",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

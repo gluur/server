@@ -146,6 +146,34 @@ is=$(awk '$1 == "Uid:" || $1 == "CapEff:" || $1 == "Seccomp:" { printf "%s ", $2
 if [ "$is" = "8102 0000000000000000 2 " ]; then echo "ok    the new video role has no rights"; else echo "FAIL  the new video role: $is"; fi
 kill $v; wait $v; rm -f gluur-peep.password
 if grep -q '^FAIL' live.txt || ! grep -q 'starts again for 1024x768' live.txt; then echo "FAIL  the script:"; cat live.txt; else echo "ok    sizes: $(grep -c 'starts again for' live.txt) new starts"; fi
+echo "== SSH, and the password of root"
+cat >apply <<'EOF'
+#!/bin/sh
+{ echo "uid $(id -u) mask $(umask) arguments $#"; grep SigIgn /proc/self/status; readlink /proc/self/ns/mnt; env; } >/tmp/test/applied.new
+mv /tmp/test/applied.new /tmp/test/applied; echo run >>/tmp/test/runs
+[ ! -e /tmp/test/fails ]
+EOF
+chmod 755 apply; rm -f gluur-peep.password
+is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: '$2' and not '$3'"; fi; }
+A=127.0.0.1:8448
+./gluur run --board sim --state ssh --system-settings /tmp/test/ssh/system --system-changed /tmp/test/apply --listen $A >ssh.txt 2>&1 & P=$!
+n=0; until grep -q 'web: listening' ssh.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
+is "the program runs at the start" "$(cat runs)" run
+./gluur-peep $A api GET /api/ssh; n=0; until [ -s ssh/system/root-password ] || [ $n = 20 ]; do sleep 1; n=$((n + 1)); done; sleep 1
+is "the hash belongs to root" "$(stat -c '%u:%g %a' ssh/system ssh/system/root-password | tr '\n' ' ')" "0:0 700 0:0 600 "
+is "it is a hash" "$(grep -c '^\$6\$rounds=[1-9][0-9]*\$[./0-9A-Za-z]\{16\}\$[./0-9A-Za-z]\{86\}$' ssh/system/root-password)" 1
+./gluur-peep $A api POST /api/ssh "{\"on\":true,\"password\":\"$(cat gluur-peep.password)\"}"; sleep 1
+is "SSH is on" "$(stat -c '%u:%g %a' ssh/system/ssh) $(cat ssh/system/ssh)" "0:0 644 on"
+is "the program is root" "$(head -n 1 applied)" "uid 0 mask 0022 arguments 0"
+is "it ends when the terminal does" "$(sed -n 2p applied | tr '\t' ' ')" "SigIgn: 0000000000000000"
+is "it sees the files of the system" "$(sed -n 3p applied)" "$(readlink /proc/self/ns/mnt)"
+is "it hears no secret" "$(grep -c -v -e '^PATH=' -e '^PWD=' -e '^SHLVL=' -e '^_=' applied)" 3
+web=$(for p in /proc/[0-9]*; do case "$({ tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null)" in "/tmp/test/gluur role web "*) echo "$p";; esac; done)
+is "the web role does not see the folder" "$(ls "$web/root/system" 2>/dev/null; ls "$web/root")" "$(ls "$web/root")"
+touch fails; ./gluur-peep $A api POST /api/ssh '{"on":false}'; rm fails
+is "it says when the system fails" "$(grep -c 'apply did not change the system' ssh.txt)" 1
+is "no secret in the log" "$(grep -c -e '\$6\$' -e "$(cat gluur-peep.password)" ssh.txt)" 0
+kill $P; wait $P; cat ssh.txt; rm -f gluur-peep.password
 echo "== updates"
 A=127.0.0.1:8446
 if ./gluur run --board sim --state up --update-key "$(cat update.pub)" --listen $A 2>&1 | grep 'unknown option --update-key' >/dev/null; then echo "ok    the released program takes no key for tests"; else echo "FAIL  the released program takes a key for tests"; fi

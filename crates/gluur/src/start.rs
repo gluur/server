@@ -18,6 +18,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use crate::Options;
 use crate::sandbox::{self, Role};
 use crate::screen::Finder;
+use crate::system::System;
 
 const NAMES: [&str; 6] = ["web", "video", "input", "drive", "net", "screen"];
 const WEB: usize = 0;
@@ -703,6 +704,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     options.given.extend(["--info".into(), info.text()]);
     crate::record("start", &options)?;
     folders(&options)?;
+    let places = options.system.clone();
+    let mut system = places.map(|(f, p)| System::new(f, p)).transpose()?;
     if prepare(&options)? == Images::Missing {
         options.no_images = true;
         options.given.extend(["--no-images".into(), "on".into()]);
@@ -781,6 +784,14 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             }
         }
         stuck.tell(&roles[WEB], new[WEB]);
+        if let Some(system) = &mut system {
+            if new[WEB] {
+                roles[WEB].give(system.first());
+            }
+            if let Some(message) = system.work() {
+                roles[WEB].give(message);
+            }
+        }
         if new[SCREEN] {
             finder.forget();
         }
@@ -867,6 +878,10 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),
             Ok(Some(FromWeb::Back)) => updating.back(Wish::Back),
             Ok(Some(FromWeb::BackSystem)) => updating.back(Wish::BackSystem),
+            Ok(Some(FromWeb::System(change))) => match &mut system {
+                Some(s) => s.change(&change),
+                None => gluur_core::log!("start: refused a change of the system"),
+            },
             // It ended; `check` sees that next time.
             Ok(None) => std::thread::sleep(wait),
             Err(e) => {

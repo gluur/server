@@ -3,6 +3,8 @@
 //! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
 
 mod common;
+#[path = "common/device.rs"]
+mod device;
 #[path = "common/site.rs"]
 mod site;
 #[path = "common/updates.rs"]
@@ -13,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use common::{Dir, Output, PASSWORD, Server, code_of, eventually, lines};
+use device::Device;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -386,6 +389,8 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.click("#settings-open").await;
     t.sees("this browser").await;
     t.picture("settings-light").await;
+    // The system around this server does not want it.
+    t.until("document.querySelector('#ssh').hidden").await;
     t.unfold("#password").await;
     t.write("#password-old", "not my password").await;
     t.write("#password-new", "another password").await;
@@ -1453,6 +1458,125 @@ async fn a_person_uses_a_certificate_and_a_passkey() {
         "422 (Unprocessable",
         "401 (Unauthorized)",
     ]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_turns_ssh_on_and_off() {
+    let d = Device::prepared(|dir| {
+        let (cert, key) = certificate("localhost");
+        std::fs::create_dir(dir.join("web")).unwrap();
+        std::fs::write(dir.join("web/own-certificate.pem"), cert + &key).unwrap();
+    });
+    let mut t = Tab::empty(&[]).await;
+    t.dark(false).await;
+    t.call("WebAuthn.enable", json!({})).await;
+    let phone = json!({ "options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": true, "hasUserVerification": true,
+        "isUserVerified": true, "automaticPresenceSimulation": true,
+    }});
+    t.call("WebAuthn.addVirtualAuthenticator", phone).await;
+    t.go(&format!("localhost:{}", d.server.address.port()))
+        .await;
+    t.setup().await;
+    d.root_is(Some(PASSWORD));
+    let top = "document.querySelector('#ssh').scrollIntoView()";
+
+    t.click("#settings-open").await;
+    t.sees("SSH is off.").await;
+    t.sees("The password of root is your password.").await;
+    t.sees("SSH does not ask for a login code or a passkey")
+        .await;
+    t.until("!document.querySelector('#ssh-command').checkVisibility() && !document.querySelector('#ssh-passkey').checkVisibility()").await;
+    t.unfold("#ssh-password").await;
+    t.js(top).await;
+    t.picture("ssh-off").await;
+    t.write("#ssh-password", "not my password").await;
+    t.click("#ssh-on button.main").await;
+    t.sees("The password is not right.").await;
+    t.js("document.querySelector('#ssh-password').value = ''")
+        .await;
+    t.write("#ssh-password", PASSWORD).await;
+    t.click("#ssh-on button.main").await;
+    t.sees("SSH is on.").await;
+    t.sees("ssh root@localhost").await;
+    assert_eq!(d.read("system/ssh").unwrap(), "on\n");
+    let left = "document.querySelector('#ssh-password').value";
+    t.until(&format!("{left} === ''")).await;
+    t.js(top).await;
+    t.picture("ssh-on").await;
+    t.size(360, 740, true).await;
+    t.dark(true).await;
+    t.js(top).await;
+    t.fits(360).await;
+    t.picture("ssh-phone").await;
+    t.size(1280, 800, false).await;
+    t.dark(false).await;
+    t.click("#ssh-off button").await;
+    t.sees("SSH is off.").await;
+
+    // With a passkey instead of the password.
+    t.unfold("#passkey").await;
+    t.write("#passkey-name", "My phone").await;
+    t.write("#passkey-password", PASSWORD).await;
+    t.click("#passkey button").await;
+    t.sees("for localhost").await;
+    t.js("location.reload()").await;
+    t.until("document.querySelector('#status')?.textContent.startsWith('1280') === true")
+        .await;
+    t.click("#settings-open").await;
+    t.sees("SSH is off.").await;
+    t.unfold("#ssh-password").await;
+    t.click("#ssh-passkey").await;
+    t.sees("SSH is on.").await;
+
+    // The system does not do it.
+    d.mode("fail");
+    t.click("#ssh-off button").await;
+    t.sees("The device did not confirm that SSH is off.").await;
+    t.sees("SSH should be off, but the device did not confirm that. It may still be on.")
+        .await;
+    d.mode("");
+    t.click("#ssh-off button").await;
+    t.sees("SSH is off.").await;
+
+    // The first administrator is gone, and another one takes the place.
+    let mut c = d.server.client();
+    assert_eq!(c.login(PASSWORD).await.0, 200);
+    let me = c.call("GET", "/api/state", None).await.1["user"]["id"].clone();
+    let all = gluur_web::Rights::NAMES.map(|(_, n)| n);
+    let mut anna = common::user(&mut c, "Anna", &all).await;
+    common::user(&mut c, "Ben", &["watch", "settings", "users"]).await;
+    let path = format!("/api/users/{}", me.as_str().unwrap());
+    let body = json!({ "password": PASSWORD });
+    assert_eq!(anna.call("DELETE", &path, Some(body)).await.0, 200);
+    d.root_is(None);
+    for (name, sees) in [("Ben", false), ("Anna", true)] {
+        t.until("document.querySelector('#login').checkVisibility()")
+            .await;
+        t.js("document.querySelector('#login-name').value = ''")
+            .await;
+        t.write("#login-name", name).await;
+        t.write("#login-password", PASSWORD).await;
+        t.click("#login button").await;
+        t.sees("1280 \u{d7} 720").await;
+        t.click("#settings-open").await;
+        t.sees(&format!("You are {name}.")).await;
+        if !sees {
+            t.until("document.querySelector('#ssh').hidden").await;
+            t.click("#logout").await;
+        }
+    }
+    t.sees("Root has no password, because the first administrator was deleted")
+        .await;
+    t.unfold("#ssh-take-password").await;
+    t.js(top).await;
+    t.picture("ssh-free").await;
+    t.write("#ssh-take-password", PASSWORD).await;
+    t.click("#ssh-take button").await;
+    t.sees("The password of root is your password.").await;
+    d.root_is(Some(PASSWORD));
+    t.no_errors(&["403 (Forbidden)", "401 (Unauthorized)", "502 (Bad Gateway)"]);
 }
 
 #[tokio::test]

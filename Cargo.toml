@@ -41,6 +41,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 seccompiler = "0.5"
 sha1 = "0.11"
 sha2 = "0.11"
+sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 str0m = { version = "0.26.0", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util", "macros", "sync", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false }
@@ -57,6 +58,13 @@ undocumented_unsafe_blocks = "deny"
 # Full debug information takes many gigabytes on the build machine.
 [profile.dev]
 debug = "line-tables-only"
+
+# Without this one hash of a password takes many seconds in the tests.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.sha-crypt]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

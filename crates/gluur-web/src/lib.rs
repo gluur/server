@@ -24,6 +24,7 @@ mod quality;
 mod rights;
 mod send;
 mod still;
+mod system;
 mod update;
 
 use std::io;
@@ -63,6 +64,8 @@ pub struct Config {
     pub hour: std::time::Duration,
     /// What the starting process says about this version.
     pub info: gluur_update::link::Info,
+    /// The system lets us turn SSH on and set the password of root.
+    pub system: bool,
     /// There is a role for the network settings.
     pub network: bool,
     /// There is a tiny screen on the device, with a role of its own.
@@ -85,6 +88,7 @@ struct App {
     desk: watch::Receiver<hub::Desk>,
     used: watch::Receiver<hub::Used>,
     updates: update::Updates,
+    system: system::System,
     look: look::Look,
     images: media::Images,
     network: network::Net,
@@ -186,7 +190,7 @@ async fn web(
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
     let images = media::Images::load(config.images.as_deref());
-    let auth = Auth::load(&config.state, Cost::default())?;
+    let auth = Auth::load(&config.state, Cost::default(), config.system)?;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
     let udp = UdpSocket::from_std(udp)?;
@@ -229,6 +233,7 @@ async fn web(
         desk,
         used,
         updates: update::Updates::new(config.board, config.info, control.clone()),
+        system: system::System::new(config.system.then(|| control.clone())),
         look,
         images,
         network: network::Net::new(config.network),
@@ -236,6 +241,7 @@ async fn web(
         mcp: mcp::Switch::load(&config.state),
         agents: agent::Agents::new(),
     });
+    tokio::spawn(system::keep(app.clone()));
     tokio::spawn(panel::run(app.clone(), panel_links));
     let looking = app.clone();
     tokio::spawn(async move { looking.look.run(look_links).await });
@@ -269,6 +275,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
             Some(ToRole::Update(fd)) => {
                 app.updates.connected(stream(fd)?);
+                continue;
+            }
+            Some(ToRole::System(state)) => {
+                app.system.told(state);
                 continue;
             }
             Some(ToRole::Look(fd)) => {

@@ -31,7 +31,7 @@ and open https://THIS-DEVICE:8443 at once. Or set the name and the password befo
     sudo install -d -m 700 /root/gluur /root/gluur-system
     sudo cp /usr/share/doc/gluur/gluur.toml.example /root/gluur/gluur.toml
     sudoedit /root/gluur/gluur.toml                    (only the part [admin])
-    sudo gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system
+    sudo gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system --root-password off
     sudo systemctl enable --now gluur
 
 The browser warns about the certificate, because the device made it itself. The log has its SHA-256:

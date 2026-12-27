@@ -14,6 +14,7 @@ memmap2 = "0.9"
 rcgen.workspace = true
 rustix = { version = "1", features = ["fs"] }
 rustls.workspace = true
+sha-crypt.workspace = true
 rustls-rustcrypto = "=0.1.0-pre.0"
 str0m.workspace = true
 tokio.workspace = true

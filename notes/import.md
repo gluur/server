@@ -5,6 +5,9 @@ A small FAT partition can hold files for the first settings: administrator, SSH,
 
 It is also the way back when all administrators lost access: `[admin]` makes that user an enabled administrator with a new password and without passkeys, codes and tokens for programs. Other users stay.
 
+That user also becomes the first administrator, whose password `root` has, see `ssh.md`. With `password`, the import writes the hash for root. With `password_hash` it cannot make one, so root is
+locked until that user logs in once. `--root-password off` leaves root alone, for systems with their own users.
+
 ## How it works
 
 1. Everything is read and checked. After any mistake nothing is changed. `result.txt` names the file, the line and what is wrong, and never what is in the file: the messages of the TOML
@@ -23,6 +26,7 @@ The same file once more is a new wish when the first one was removed: the owner 
 - What the system does itself (SSH, host name, keys) is in a folder that survives a restart. In `/run` a power cut could lose it.
 - The country for the radio is a file of its own, `net/country`. The version before does not know it, and must still be able to read the network settings after an update that failed.
 - A password hash must have the cost of our own. Another one would take another time to check, which would tell a stranger that the user exists.
+- `[ssh] enabled = true` needs a way to log in: a key, now or from before, or a password of root. That is `[admin]` with `password`, or one from before if there is no `[admin]`.
 - Keys for SSH may have no options, because these can start programs.
 
 ## Without `[admin]`
@@ -64,7 +68,7 @@ closes the setup, so `result.txt` asks to remove it.
 
 ## Tests
 
-`crates/gluur/src/import_tests.rs`: a power cut before each single step and a second one at the start after it, 29 mistakes in the settings with the right line and without secrets, wrong
+`crates/gluur/src/import_tests.rs`: a power cut before each single step and a second one at the start after it, 28 mistakes in the settings with the right line and without secrets, wrong
 pairs of certificate and key, files as Windows makes them, damaged folders, a partition that can only be read, and that every setting in the example works. The table above, and that no power cut opens a closed setup.
 
 `tools/test-import.sh`: as root in a virtual machine with the program for the card and a real FAT partition. Owners and modes of the files, the server with the imported settings, a forgotten

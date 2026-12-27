@@ -1,0 +1,117 @@
+//! A server with a program that stands for the system around it, for SSH and the password of `root`.
+
+#![allow(dead_code)]
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::common::{Dir, Server, eventually, lines};
+
+/// Writes down each run with what it found, and then does what the test wants.
+const SYSTEM: &str = r#"#!/bin/sh
+d=${0%/*}
+{ echo "run $# $(cat "$d/system/ssh" 2>/dev/null) $(cat "$d/system/root-password" 2>/dev/null)"; } >>"$d/runs"
+env | sort >"$d/env"
+case $(cat "$d/mode" 2>/dev/null) in
+fail) exit 3 ;;
+hang) sleep 300 & echo $! >"$d/hangs"; wait ;;
+esac
+# Like the one of the image.
+r=$(cat "$d/system/root-password" 2>/dev/null)
+case $r in '' | '!' | '$6$rounds='*) ;; *) exit 4 ;; esac
+if [ "$(cat "$d/system/ssh" 2>/dev/null)" = on ] && [ ! -s "$d/system/authorized_keys" ]; then
+    case $r in '' | '!') exit 5 ;; esac
+fi
+exit 0
+"#;
+
+pub struct Device {
+    pub server: Server,
+    options: Vec<String>,
+}
+
+impl Device {
+    pub fn new() -> Self {
+        Self::prepared(|_| {})
+    }
+
+    /// `before` puts something into the folder first.
+    pub fn prepared(before: impl FnOnce(&Path)) -> Self {
+        let dir = Dir::new();
+        let program = dir.0.join("apply");
+        fs::write(&program, SYSTEM).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        before(&dir.0);
+        let text = |p: &str| dir.0.join(p).to_str().unwrap().to_owned();
+        let options = vec![
+            "--system-settings".into(),
+            text("system"),
+            "--system-changed".into(),
+            text("apply"),
+        ];
+        let words: Vec<_> = options.iter().map(String::as_str).collect();
+        let server = Server::in_folder(dir, &words);
+        Device { server, options }
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.server.dir.0.join(name)
+    }
+
+    pub fn read(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.path(name)).ok()
+    }
+
+    pub fn root(&self) -> Option<String> {
+        self.read("system/root-password")
+    }
+
+    pub fn mode(&self, mode: &str) {
+        fs::write(self.path("mode"), mode).unwrap();
+    }
+
+    pub fn runs(&self) -> Vec<String> {
+        lines(&self.path("runs"))
+    }
+
+    pub fn restart(&mut self) {
+        let options = self.options.clone();
+        let words: Vec<_> = options.iter().map(String::as_str).collect();
+        self.server.restart(&words);
+    }
+
+    /// Waits until `root` has this password, or `None`: no password.
+    pub fn root_is(&self, password: Option<&str>) {
+        eventually(&format!("root has {password:?}"), || {
+            let text = self.root().unwrap_or_else(|| "!\n".into());
+            match password {
+                None => (text == "!\n").then_some(()),
+                Some(p) => (is_hash(&text) && openssl(p, &text) == text).then_some(()),
+            }
+        });
+    }
+}
+
+/// The same hash, made by another program.
+pub fn openssl(password: &str, like: &str) -> String {
+    let salt = like.trim_end().strip_prefix("$6$").unwrap();
+    let salt = salt.rsplit_once('$').unwrap().0;
+    let mut c = Command::new("openssl")
+        .args(["passwd", "-6", "-stdin", "-salt", salt])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = c.stdin.take().unwrap();
+    writeln!(to, "{password}").unwrap();
+    drop(to);
+    String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
+}
+
+/// `$6$rounds=N$SALT$HASH` and a line end.
+fn is_hash(text: &str) -> bool {
+    text.starts_with("$6$rounds=") && text.ends_with('\n') && text.matches('$').count() == 4
+}

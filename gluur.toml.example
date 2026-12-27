@@ -15,7 +15,7 @@
 
 # ---- Who can log in ----
 # This user becomes an administrator. If the user is there already, the password is replaced, and the user's passkeys,
-# login codes and tokens for programs are removed.
+# login codes and tokens for programs are removed. The user root, for SSH, gets the same password.
 # Without this part the first person who opens the page of the device chooses the name and the password of the administrator. So do that soon,
 # or fill in this part if others can reach the device.
 
@@ -25,6 +25,7 @@
 
 # Instead of the password, what `gluur hash-password` printed:
 #password_hash = "$argon2id$..."
+# Then root has no password until this user has logged in to the page with the password once.
 
 
 # ---- The network cable ----
@@ -66,7 +67,9 @@
 
 
 # ---- SSH, for experts ----
-# With keys only, never with a password. Put your public key into a file with the name  authorized_keys  next to this one.
+# Log in as root: with the password of [admin] above, or with a key. For a key, put your public key into a file with the name  authorized_keys  next
+# to this one. SSH needs one of the two. It does not ask for a login code or a passkey, and root can change everything. You can also turn SSH on and
+# off in the browser later.
 
 #[ssh]
 #enabled = true

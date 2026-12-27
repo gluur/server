@@ -58,6 +58,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 board: options.board.clone(),
                 hour: options.look.as_ref().map_or(gluur_web::HOUR, |l| l.1),
                 info: options.info,
+                system: options.system.is_some(),
                 network: options.network,
                 screen: options.screen.is_some(),
                 screen_button: options.screen.as_ref().is_some_and(|s| s.button.is_some()),
@@ -508,6 +509,7 @@ fn wait<M: Message>(
                 | ToRole::Place(_)
                 | ToRole::Part(_)
                 | ToRole::Look(_)
+                | ToRole::System(_)
                 | ToRole::Answer(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {

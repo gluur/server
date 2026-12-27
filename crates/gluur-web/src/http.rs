@@ -43,7 +43,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, live, mcp};
+use crate::{App, files, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 
@@ -357,6 +357,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
     "/peek.js" "peek.js" "text/javascript; charset=utf-8",
@@ -403,6 +404,7 @@ const SETTINGS: Need = Need::All(Rights::SETTINGS);
 const IMAGES: Need = Need::All(Rights::IMAGES);
 const UPDATES: Need = Need::All(Rights::UPDATES);
 const USERS: Need = Need::All(Rights::USERS);
+const ADMINISTRATOR: Need = Need::All(Rights::ALL);
 
 api! {
     get "/api/state" Need::Nothing => state;
@@ -443,6 +445,11 @@ api! {
     post "/api/network/keep" SETTINGS => keep_network;
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
+    // Whoever has SSH and the password of root can do everything.
+    get "/api/ssh" ADMINISTRATOR => show_ssh;
+    post "/api/ssh" ADMINISTRATOR => switch_ssh;
+    post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
+    post "/api/ssh/root" ADMINISTRATOR => take_root;
     get "/api/update" UPDATES => version;
     put "/api/update" UPDATES => update;
     post "/api/update/permit" UPDATES => update_permit;
@@ -1000,6 +1007,137 @@ async fn new_screen(
         ),
     });
     Ok(Json(json!({})).into_response())
+}
+
+fn no_ssh() -> Refusal {
+    Refusal(StatusCode::CONFLICT, "no-ssh", None)
+}
+
+/// The system did not do it, or did not answer.
+fn no_system(_: system::Failed) -> Refusal {
+    Refusal(StatusCode::BAD_GATEWAY, "system", None)
+}
+
+fn ssh(app: &App, who: &SignedIn, site: Option<&Site>) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Ok(Json(json!({ "possible": false })).into_response());
+    }
+    let state = app.system.state().ok_or(Denied::Busy)?;
+    let first = app.auth.first();
+    let passkeys = app.auth.passkeys(who);
+    let info = json!({
+        "possible": true,
+        "on": state.ssh,
+        "keys": state.keys,
+        "root": state.root.is_some(),
+        "works": state.works,
+        "first": first.map(|(id, name)| json!({ "me": id == who.user, "name": name })),
+        "passkey": site.is_some_and(|s| passkeys.iter().any(|p| p.site == s.name)),
+    });
+    Ok(Json(info).into_response())
+}
+
+async fn show_ssh(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    ssh(&app, &who, site(&headers).as_ref())
+}
+
+async fn confirm_question(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    _: Site,
+) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Err(no_ssh());
+    }
+    Ok(Json(json!({ "question": app.auth.confirm_question(&who) })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchSsh {
+    on: bool,
+    /// One of these two, and only to turn it on: the other way must be quick.
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    passkey: Option<Answer>,
+}
+
+async fn switch_ssh(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    Given(b): Given<SwitchSsh>,
+) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Err(no_ssh());
+    }
+    let (ip, site) = (ends.remote.ip(), site(&headers));
+    if b.on {
+        match (b.password, b.passkey) {
+            (Some(password), None) => {
+                app.auth.check(ip, &who, password.clone()).await?;
+                // As at a login: this may be the first time that we see it.
+                app.auth.give_root(&who.user, password).await;
+            }
+            (None, Some(answer)) => {
+                let site = site.as_ref().ok_or(Denied::Name)?;
+                app.auth.confirm(ip, &who, &answer, site)?;
+            }
+            _ => return Err(Denied::Wrong.into()),
+        }
+    }
+    // It goes on when the browser does not wait for it.
+    let (a, w) = (app.clone(), who.clone());
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        w.still()?;
+        if b.on {
+            turn.settle(&a).await.map_err(no_system)?;
+            let state = a.system.state().ok_or(Denied::Busy)?;
+            if state.root.is_none() && !state.keys {
+                return Err(Refusal(StatusCode::CONFLICT, "ssh-nobody", None));
+            }
+            w.still()?;
+        }
+        w.log(if b.on {
+            "turns SSH on"
+        } else {
+            "turns SSH off"
+        });
+        turn.ssh(b.on).await.map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    ssh(&app, &who, site.as_ref())
+}
+
+/// Whoever asks becomes the first administrator, because there is none any more.
+async fn take_root(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    headers: HeaderMap,
+    Given(b): Given<Password>,
+) -> Result<Response, Refusal> {
+    if !app.system.is_possible() {
+        return Err(no_ssh());
+    }
+    app.auth
+        .take_root(ends.remote.ip(), &who, b.password)
+        .await?;
+    who.log("is the first administrator now, so root gets the same password");
+    app.system
+        .turn()
+        .await
+        .settle(&app)
+        .await
+        .map_err(no_system)?;
+    ssh(&app, &who, site(&headers).as_ref())
 }
 
 /// Asks the net role and shows its answer.

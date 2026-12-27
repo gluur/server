@@ -166,7 +166,10 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 .trial { margin-top: .75rem; padding: .875rem; border-left: 4px solid var(--yellow); background: var(--raised); overflow-wrap: anywhere; }
 .trial button { margin-top: .75rem; }
 .trial p + p { margin-top: .5rem; }
-#agents-off .problem:empty { display: none; }
+#agents-off .problem:empty, #ssh-off .problem:empty, #ssh-problem:empty { display: none; }
+#ssh-off button { margin-top: .75rem; }
+#ssh > p + p:not(.problem), #ssh > div + p { margin-top: .75rem; }
+.command { padding: .625rem .75rem; border: 1px solid var(--line); border-radius: .375rem; color: var(--text); }
 #agents-off button { margin: .75rem 0; }
 .sessions { list-style: none; padding: 0; }
 .sessions li { display: flex; align-items: center; gap: 1rem; padding: .625rem 0; }

@@ -64,7 +64,7 @@ echo "== the password before the first start, as in README.Debian"
 install -d -m 700 /root/gluur /root/gluur-system
 cp /usr/share/doc/gluur/gluur.toml.example /root/gluur/gluur.toml
 sed -i 's/^#\[admin\]/[admin]/; /^#\[admin\]\|^\[admin\]/,/^#password = /{s/^#name = /name = /; s/^#password = .*/password = "only for this test"/}' /root/gluur/gluur.toml
-gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system; is "it is taken" $? 0
+gluur import-config --from /root/gluur --state /var/lib/gluur --system-out /root/gluur-system --root-password off; is "it is taken" $? 0
 is "the file with the password is gone" "$(ls /root/gluur/gluur.toml 2>/dev/null)" ""
 sed -i 's/\[::\]:8443"/[::]:8443 --video-input pattern --fps 1"/' /etc/default/gluur
 t=$(date '+%F %T'); systemctl enable --now gluur; wait_for 'web: listening' "$t"

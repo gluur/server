@@ -27,6 +27,7 @@ rusty_h264-decoder = { version = "1", default-features = false, features = ["std
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2.workspace = true
+sha-crypt.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2"
 tokio.workspace = true

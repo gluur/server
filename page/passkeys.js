@@ -70,25 +70,32 @@ export async function addPasskey(name, password, known, me) {
   });
 }
 
-/** Logs in. Returns the text of a problem, or nothing. */
-export async function passkeyLogin() {
-  const r = await call("POST", "/api/passkey-login/new", {});
-  if (!r.ok) return problem(r, "");
+/** Lets a passkey answer a question of the device. `null`: the person did not want to, or could not. @param {string} question */
+export async function answerPasskey(question) {
   /** @type {PublicKeyCredential} */
   let got;
   try {
     got = /** @type {PublicKeyCredential} */ (await navigator.credentials.get({
-      publicKey: { rpId: location.hostname, challenge: decode(r.data.question), userVerification: "required", timeout: TIME },
+      publicKey: { rpId: location.hostname, challenge: decode(question), userVerification: "required", timeout: TIME },
     }));
   } catch {
-    return "You were not logged in. Try again, or use the password.";
+    return null;
   }
   const answer = /** @type {AuthenticatorAssertionResponse} */ (got.response);
-  const s = await call("POST", "/api/passkey-login", {
+  return {
     id: encode(got.rawId),
     client: encode(answer.clientDataJSON),
     data: encode(answer.authenticatorData),
     signature: encode(answer.signature),
-  });
+  };
+}
+
+/** Logs in. Returns the text of a problem, or nothing. */
+export async function passkeyLogin() {
+  const r = await call("POST", "/api/passkey-login/new", {});
+  if (!r.ok) return problem(r, "");
+  const answer = await answerPasskey(r.data.question);
+  if (!answer) return "You were not logged in. Try again, or use the password.";
+  const s = await call("POST", "/api/passkey-login", answer);
   return s.ok ? "" : problem(s, "This device does not know that passkey. Use the password.");
 }

@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use argon2::{Algorithm, Argon2, Params, Version};
+use gluur_core::system::{Change as SystemChange, Mark, RootHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -18,6 +19,7 @@ use crate::files::{self, hex, random, unhex};
 use crate::import::Closed;
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 use crate::rights::Rights;
+use crate::system::root_hash;
 
 pub const PASSWORD_MIN: usize = 10;
 pub const PASSWORD_MAX: usize = 256;
@@ -172,10 +174,23 @@ impl User {
     }
 }
 
+/// Whose password `root` has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Root {
+    /// The id of the first administrator. It stays when that user is gone, so that nobody takes the place without wanting it.
+    pub user: String,
+    /// Tells the hash that belongs to the password of that user from others. `None`: there is none yet, so `root` is locked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+}
+
 /// What is in the file, without what is there only for older versions.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AuthFile {
     pub users: Vec<User>,
+    /// Only where the system asked for it. An older version drops it, and then `root` gets no password until the next login.
+    #[serde(default)]
+    pub root: Option<Root>,
 }
 
 /// The file from before there were users. A new file also has these fields, for one administrator: when an update does not work, the version
@@ -205,7 +220,8 @@ impl AuthFile {
                 codes: None,
                 tokens: Vec::new(),
             };
-            return Some((AuthFile { users: vec![owner] }, true));
+            let users = vec![owner];
+            return Some((AuthFile { users, root: None }, true));
         }
         let file = file.ok().filter(|f| !f.users.is_empty())?;
         Some((file, false))
@@ -216,6 +232,8 @@ impl AuthFile {
         struct Both<'a> {
             #[serde(flatten)]
             old: OneOwner,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            root: &'a Option<Root>,
             users: &'a [User],
         }
         let first = self.users.iter().find(|u| u.is_administrator())?;
@@ -223,8 +241,8 @@ impl AuthFile {
             password: first.password.clone(),
             passkeys: first.passkeys.clone(),
         };
-        let users = &self.users;
-        toml::to_string(&Both { old, users }).ok()
+        let (users, root) = (&self.users, &self.root);
+        toml::to_string(&Both { old, root, users }).ok()
     }
 
     fn user(&self, id: &str) -> Result<&User, Denied> {
@@ -264,6 +282,25 @@ impl AuthFile {
             Some(u) if Some(&u.id[..]) != id => Err(Denied::Taken),
             _ => Ok(name.to_owned()),
         }
+    }
+
+    /// The user whose password `root` has. `None` if that one is gone, disabled or no administrator any more.
+    fn first(&self) -> Option<&User> {
+        let user = self.user(&self.root.as_ref()?.user).ok()?;
+        user.is_administrator().then_some(user)
+    }
+
+    /// Notes which hash `root` has to get after this user got another password.
+    pub fn new_password(&mut self, id: &str, hash: Option<&RootHash>) {
+        if let Some(root) = self.root.as_mut().filter(|r| r.user == id) {
+            root.mark = hash.map(|h| h.mark().to_string());
+        }
+    }
+
+    /// The hash that `root` should have.
+    fn mark(&self) -> Option<Mark> {
+        let root = self.root.as_ref().filter(|_| self.first().is_some())?;
+        Mark::new(root.mark.as_ref()?.as_bytes())
     }
 
     fn administrators(&self) -> usize {
@@ -515,6 +552,8 @@ struct Inner {
     /// Secrets that an app does not know yet.
     new_secrets: Vec<NewSecret>,
     used: Vec<Used>,
+    /// For the system, until it has it.
+    root: Option<RootHash>,
 }
 
 struct NewSecret {
@@ -547,6 +586,9 @@ const LOGIN: &str = "login";
 
 pub struct Auth {
     file: PathBuf,
+    /// The first administrator's password is the one of `root` too.
+    system: bool,
+    root_changes: watch::Sender<()>,
     /// Only matters while there is no user.
     closed: Option<Closed>,
     cost: Cost,
@@ -587,9 +629,9 @@ fn fit(password: &str) -> Result<(), Denied> {
 }
 
 impl Auth {
-    pub fn load(state: &Path, cost: Cost) -> io::Result<Self> {
+    pub fn load(state: &Path, cost: Cost, system: bool) -> io::Result<Self> {
         let file = state.join("auth.toml");
-        let (saved, old) = match std::fs::read_to_string(&file) {
+        let (mut saved, old) = match std::fs::read_to_string(&file) {
             Ok(s) => {
                 let read = AuthFile::read(&s);
                 let (f, old) = read.ok_or_else(|| io::Error::other("auth.toml is damaged"))?;
@@ -598,18 +640,29 @@ impl Auth {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
             Err(e) => return Err(e),
         };
-        if let Some(f) = saved.as_ref().filter(|_| old) {
+        // From before this was there, or from an older version that dropped it: whoever did the setup is still at the top.
+        let mut new = false;
+        if let Some(f) = saved.as_mut().filter(|f| system && f.root.is_none()) {
+            let user = f.users.first().filter(|u| u.is_administrator());
+            let user = user.map(|u| u.id.clone()).unwrap_or_default();
+            f.root = Some(Root { user, mark: None });
+            new = true;
+        }
+        if let Some(f) = saved.as_ref().filter(|_| old || new) {
             let text = f
                 .write()
                 .ok_or_else(|| io::Error::other("no administrator"))?;
             // It replaces the file in one step. If that fails, the next start does it again.
             match files::save(&file, text.as_bytes()) {
-                Ok(()) => crate::log(&format!("the owner is now the user {FIRST:?}")),
+                Ok(()) if old => crate::log(&format!("the owner is now the user {FIRST:?}")),
+                Ok(()) => {}
                 Err(e) => crate::log(&format!("the new form of auth.toml cannot be stored: {e}")),
             }
         }
         Ok(Auth {
             file,
+            system,
+            root_changes: watch::Sender::new(()),
             closed: Closed::load(state),
             cost,
             inner: Mutex::new(Inner {
@@ -625,6 +678,7 @@ impl Auth {
                 wrong_codes: HashMap::new(),
                 new_secrets: Vec::new(),
                 used: Vec::new(),
+                root: None,
             }),
             waiting: Semaphore::new(WAITING_MAX),
             checking: Semaphore::new(1),
@@ -675,11 +729,7 @@ impl Auth {
             return Err(Denied::Card);
         }
         fit(&password)?;
-        let cost = self.cost;
-        let stored = self
-            .slowly(ip, move || Stored::new(&password, cost))
-            .await?
-            .ok_or(Denied::Storage)?;
+        let (stored, root) = self.stored(ip, password, self.system).await?;
         let mut inner = self.inner();
         // Another one may have been faster.
         if inner.saved.is_some() {
@@ -696,14 +746,192 @@ impl Auth {
             tokens: Vec::new(),
         };
         let id = first.id.clone();
-        self.store(&mut inner, AuthFile { users: vec![first] })?;
+        let place = self.system.then(|| Root {
+            user: id.clone(),
+            mark: None,
+        });
+        let mut file = AuthFile {
+            users: vec![first],
+            root: place,
+        };
+        file.new_password(&id, root.as_ref());
+        self.store_root(&mut inner, file, root)?;
         Ok(inner.open(ip, browser, &id, None))
     }
 
-    fn store(&self, inner: &mut Inner, file: AuthFile) -> Result<(), Denied> {
+    /// With another password for `root`, if it is the one of the first administrator.
+    fn store_root(
+        &self,
+        inner: &mut Inner,
+        file: AuthFile,
+        root: Option<RootHash>,
+    ) -> Result<(), Denied> {
+        self.store(inner, file)?;
+        if root.is_some() {
+            inner.root = root;
+        }
+        Ok(())
+    }
+
+    fn store(&self, inner: &mut Inner, mut file: AuthFile) -> Result<(), Denied> {
+        // Later, as an administrator again, that user has to log in once.
+        if file.first().is_none()
+            && let Some(root) = &mut file.root
+        {
+            root.mark = None;
+        }
         let text = file.write().ok_or(Denied::Storage)?;
         files::save(&self.file, text.as_bytes()).map_err(|_| Denied::Storage)?;
         inner.saved = Some(file);
+        // Whoever follows this waits for our lock.
+        self.root_changes.send_replace(());
+        Ok(())
+    }
+
+    // ---- The password of root ----
+
+    /// Tells that something about the users changed.
+    pub fn root_changes(&self) -> watch::Receiver<()> {
+        self.root_changes.subscribe()
+    }
+
+    /// What the system must do, when `root` has the password with this mark now. `None`: all is as it should be.
+    pub fn root_step(&self, has: Option<Mark>) -> Option<SystemChange> {
+        let mut inner = self.inner();
+        let mark = inner.saved.as_ref().and_then(AuthFile::mark);
+        if mark.is_some() && has == mark {
+            inner.root = None;
+            return None;
+        }
+        if let Some(hash) = inner.root.take_if(|h| Some(h.mark()) == mark) {
+            return Some(SystemChange::Root(hash));
+        }
+        if mark.is_some() {
+            // It is lost, or `root` has another one.
+            self.forget_root(&mut inner);
+        }
+        has.map(|_| SystemChange::Locked)
+    }
+
+    /// The system did not take the password.
+    pub fn root_failed(&self) {
+        self.forget_root(&mut self.inner());
+    }
+
+    fn forget_root(&self, inner: &mut Inner) {
+        inner.root = None;
+        let Some(mut file) = inner.saved.clone() else {
+            return;
+        };
+        if let Some(root) = &mut file.root {
+            root.mark = None;
+        }
+        // Without room for it the next start finds the same difference again.
+        if self.store(inner, file.clone()).is_err() {
+            inner.saved = Some(file);
+        }
+    }
+
+    /// Gives `root` this password, if it belongs to the first administrator and `root` has none. The caller has just checked it.
+    pub async fn give_root(&self, id: &str, password: String) {
+        let lacks = |inner: &Inner| {
+            let file = inner.file().ok()?;
+            let first = file.first().filter(|u| u.id == id)?;
+            file.mark().is_none().then(|| first.password.hash.clone())
+        };
+        let Some(before) = lacks(&self.inner()).filter(|_| self.system) else {
+            return;
+        };
+        let Some(hash) = self.root_hash(password).await else {
+            return;
+        };
+        let mut inner = self.inner();
+        // There may be another password now.
+        if lacks(&inner) != Some(before) {
+            return;
+        }
+        let Ok(mut file) = inner.file().cloned() else {
+            return;
+        };
+        file.new_password(id, Some(&hash));
+        if self.store_root(&mut inner, file, Some(hash)).is_err() {
+            crate::log("could not store which password root has");
+        }
+    }
+
+    async fn root_hash(&self, password: String) -> Option<RootHash> {
+        let _turn = self.checking.acquire().await.ok()?;
+        let made = tokio::task::spawn_blocking(move || root_hash(&password));
+        made.await.ok()?
+    }
+
+    /// Whose password `root` has. `None`: there is no such user now.
+    pub fn first(&self) -> Option<(String, String)> {
+        let inner = self.inner();
+        let first = inner.saved.as_ref()?.first()?;
+        Some((first.id.clone(), first.name.clone()))
+    }
+
+    /// From now on whoever asks is the first administrator. Only when there is none.
+    pub async fn take_root(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        password: String,
+    ) -> Result<(), Denied> {
+        let free = || match self.first() {
+            None if self.system => Ok(()),
+            _ => Err(Denied::State),
+        };
+        free()?;
+        self.check(ip, who, password.clone()).await?;
+        let hash = self.root_hash(password).await.ok_or(Denied::Unfit)?;
+        free()?;
+        let mut inner = self.inner();
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        if !file.user(&who.user)?.is_administrator() {
+            return Err(Denied::Rights);
+        }
+        file.root = Some(Root {
+            user: who.user.clone(),
+            mark: Some(hash.mark().to_string()),
+        });
+        self.store_root(&mut inner, file, Some(hash))
+    }
+
+    /// A question for a passkey, to confirm that whoever is logged in is still there.
+    pub fn confirm_question(&self, who: &SignedIn) -> String {
+        let purpose = format!("confirm {}", who.id);
+        self.inner().questions.ask(&purpose, Instant::now())
+    }
+
+    /// Whether an own passkey answered it.
+    pub fn confirm(
+        &self,
+        ip: IpAddr,
+        who: &SignedIn,
+        answer: &Answer,
+        site: &Site,
+    ) -> Result<(), Denied> {
+        let (now, purpose) = (Instant::now(), format!("confirm {}", who.id));
+        let mut inner = self.inner();
+        inner.throttle.check(ip, now)?;
+        who.still()?;
+        let mut file = inner.file()?.clone();
+        let mut mine = file.user_mut(&who.user)?.passkeys.iter_mut();
+        let right = mine.find(|p| p.id == answer.id).and_then(|p| {
+            let count = inner.questions.verify(answer, p, &purpose, site, now)?;
+            Some(p.used(count))
+        });
+        let Some(counted) = right else {
+            inner.throttle.wrong(ip, Some(&who.user), now);
+            return Err(Denied::Wrong);
+        };
+        if counted && self.store(&mut inner, file).is_err() {
+            crate::log("could not store the counter of a passkey");
+        }
+        inner.throttle.right(ip, &who.user);
         Ok(())
     }
 
@@ -761,18 +989,25 @@ impl Auth {
             let user = inner.file()?.typed(name).filter(|u| u.enabled);
             user.map(|u| (u.id.clone(), u.password.clone()))
         };
+        let typed = self.system.then(|| password.clone());
         self.compare(ip, whose.clone(), password).await?;
-        let mut inner = self.inner();
-        // The user may have been changed in the meantime.
         let (id, stored) = whose.ok_or(Denied::Wrong)?;
-        let user = inner.file()?.user(&id).map_err(|_| Denied::Wrong)?;
-        if !user.enabled || user.password.hash != stored.hash {
-            return Err(Denied::Wrong);
+        let cookie = {
+            let mut inner = self.inner();
+            // The user may have been changed in the meantime.
+            let user = inner.file()?.user(&id).map_err(|_| Denied::Wrong)?;
+            if !user.enabled || user.password.hash != stored.hash {
+                return Err(Denied::Wrong);
+            }
+            if user.codes.is_some() {
+                self.use_code(&mut inner, &id, code)?;
+            }
+            inner.open(ip, browser, &id, None)
+        };
+        if let Some(password) = typed {
+            self.give_root(&id, password).await;
         }
-        if user.codes.is_some() {
-            self.use_code(&mut inner, &id, code)?;
-        }
-        Ok(inner.open(ip, browser, &id, None))
+        Ok(cookie)
     }
 
     /// Checks the code of somebody who knows the password, and uses it up.
@@ -1042,20 +1277,34 @@ impl Auth {
     ) -> Result<String, Denied> {
         fit(&new)?;
         self.check(ip, who, old).await?;
-        let stored = self.stored(ip, new).await?;
+        let (stored, root) = self.stored(ip, new, self.is_first(&who.user)).await?;
         let mut inner = self.inner();
         who.still()?;
         let mut file = inner.file()?.clone();
         file.user_mut(&who.user)?.password = stored;
-        self.store(&mut inner, file)?;
+        file.new_password(&who.user, root.as_ref());
+        self.store_root(&mut inner, file, root)?;
         inner.sessions.retain(|s| s.user != who.user);
         Ok(inner.open(ip, browser, &who.user, None))
     }
 
-    async fn stored(&self, ip: IpAddr, password: String) -> Result<Stored, Denied> {
+    /// `root`: also the hash for the system.
+    async fn stored(
+        &self,
+        ip: IpAddr,
+        password: String,
+        root: bool,
+    ) -> Result<(Stored, Option<RootHash>), Denied> {
         let cost = self.cost;
-        let made = self.slowly(ip, move || Stored::new(&password, cost));
+        let made = self.slowly(ip, move || {
+            let root = root.then(|| root_hash(&password)).flatten();
+            Stored::new(&password, cost).map(|s| (s, root))
+        });
         made.await?.ok_or(Denied::Storage)
+    }
+
+    fn is_first(&self, id: &str) -> bool {
+        self.system && self.first().is_some_and(|(first, _)| first == id)
     }
 
     // ---- Users ----
@@ -1089,7 +1338,7 @@ impl Auth {
         may_give(who, Rights::NONE, rights)?;
         // Before the slow part, and once more after it.
         self.inner().file()?.name(name, None)?;
-        let password = self.stored(ip, secret).await?;
+        let (password, _) = self.stored(ip, secret, false).await?;
         let mut inner = self.inner();
         who.still()?;
         let mut file = inner.file()?.clone();
@@ -1123,7 +1372,7 @@ impl Auth {
         let password = match change.secret {
             Some(s) => {
                 fit(&s)?;
-                Some(self.stored(ip, s).await?)
+                Some(self.stored(ip, s, self.is_first(id)).await?)
             }
             None => None,
         };
@@ -1147,7 +1396,9 @@ impl Auth {
         }
         // Whoever knew the old password may also have added a passkey or a token.
         let out = password.is_some() || !user.enabled;
-        if let Some(p) = password {
+        let mut root = None;
+        if let Some((p, hash)) = password {
+            root = Some(hash);
             user.password = p;
             user.passkeys.clear();
             user.tokens.clear();
@@ -1158,7 +1409,13 @@ impl Auth {
         if administrators > 0 && file.administrators() == 0 {
             return Err(Denied::Last);
         }
-        self.store(&mut inner, file)?;
+        match root {
+            Some(hash) => {
+                file.new_password(id, hash.as_ref());
+                self.store_root(&mut inner, file, hash)?;
+            }
+            None => self.store(&mut inner, file)?,
+        }
         inner.sessions.retain(|s| !out || s.user != id);
         inner.used.retain(|u| u.user != id);
         for s in inner.sessions.iter_mut().filter(|s| s.user == id) {
@@ -1450,7 +1707,7 @@ mod tests {
     }
 
     async fn ready(dir: &Dir) -> (Auth, String) {
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         let cookie = a.setup(IP, "Test", FIRST, PASSWORD.into()).await.unwrap();
         (a, cookie)
     }
@@ -1458,7 +1715,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_visitor_is_the_owner_and_only_that_one() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         assert_eq!(
             a.login(IP, "", "", PASSWORD.into(), None).await,
             Err(Denied::State)
@@ -1476,7 +1733,7 @@ mod tests {
         assert!(!a.needs_setup());
 
         // After a restart the password is still there and nobody can do the setup again.
-        let b = Auth::load(&dir.0, CHEAP).unwrap();
+        let b = Auth::load(&dir.0, CHEAP, false).unwrap();
         assert!(!b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
         assert!(b.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
@@ -1485,7 +1742,7 @@ mod tests {
     #[tokio::test]
     async fn two_setups_at_once_give_one_owner() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         let (x, y) = tokio::join!(
             a.setup(IP, "", "one", "first password".into()),
             a.setup(OTHER, "", "two", "second password".into())
@@ -1498,7 +1755,7 @@ mod tests {
         let dir = Dir::new();
         for text in ["password = 3", "", "\0\0\0"] {
             std::fs::write(dir.0.join("auth.toml"), text).unwrap();
-            assert!(Auth::load(&dir.0, CHEAP).is_err());
+            assert!(Auth::load(&dir.0, CHEAP, false).is_err());
         }
     }
 
@@ -1644,7 +1901,7 @@ mod tests {
         assert!(!a.has_passkeys(&Site::new("other.example.org").unwrap()));
 
         // They are still there after a restart and with a new password.
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         let first = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let me = a.session(&first).unwrap();
         let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
@@ -1709,7 +1966,7 @@ mod tests {
             let mut ids = Vec::new();
             // The second time it is a new file already.
             for _ in 0..2 {
-                let a = Auth::load(&dir.0, CHEAP).unwrap();
+                let a = Auth::load(&dir.0, CHEAP, false).unwrap();
                 assert!(!a.needs_setup());
                 assert_ne!(std::fs::read_to_string(&path).unwrap(), text);
                 // The version before can still read it.
@@ -1860,7 +2117,7 @@ mod tests {
         a.change_user(IP, &admin, &id, change).await.unwrap();
         assert!(a.session(&c).is_none());
         // Also after a restart.
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         let r = a
             .login(IP, "", "one more", "a new password".into(), None)
             .await;
@@ -1912,7 +2169,7 @@ mod tests {
             memory_kib: 8 * 1024,
             passes: 2,
         };
-        let a = Auth::load(&dir.0, cost).unwrap();
+        let a = Auth::load(&dir.0, cost, false).unwrap();
         let bad = ["", " ", "a\nb", "a\"b", &"x".repeat(33)[..]];
         for name in bad {
             let r = a.setup(IP, "", name, PASSWORD.into()).await;
@@ -1984,6 +2241,7 @@ mod tests {
             wrong_codes: HashMap::new(),
             new_secrets: Vec::new(),
             used: Vec::new(),
+            root: None,
         };
         inner.open(IP, "", "", None);
         let now = Instant::now();
@@ -2036,7 +2294,7 @@ mod tests {
         // Also after a restart it does not work again, and neither does a recovery code.
         let used = login(&a, PASSWORD, Some(&recovery[0].to_lowercase())).await;
         assert_eq!(used, Ok(()));
-        let a = Auth::load(&dir.0, CHEAP).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false).unwrap();
         for c in [&code, &recovery[0]] {
             assert_eq!(login(&a, PASSWORD, Some(c)).await, Err(Denied::WrongCode));
         }
