@@ -21,31 +21,30 @@ const MARKS: [u64; 2] = [0x18000, 0x18400];
 /// A partition that we may write to.
 struct Expected {
     number: u32,
-    /// `None`: only its size is known.
-    start: Option<u64>,
+    start: u64,
     size: u64,
 }
 
 const fn kernel(number: u32, start: u64) -> Expected {
     Expected {
         number,
-        start: Some(start),
+        start,
         size: 0x8000,
     }
 }
 
-const fn system(number: u32) -> Expected {
+const fn system(number: u32, start: u64) -> Expected {
     Expected {
         number,
-        start: None,
+        start,
         size: 0x8_0000,
     }
 }
 
 /// The kernel and the rest of system A, and then of B.
 const PARTS: [[Expected; 2]; 2] = [
-    [kernel(5, 0x9_9000), system(2)],
-    [kernel(6, 0xa_1000), system(7)],
+    [kernel(5, 0x9_9000), system(2, 0x1_8800)],
+    [kernel(6, 0xa_1000), system(7, 0xa_9000)],
 ];
 
 /// Where to find what the system gives us.
@@ -147,7 +146,7 @@ fn check(parts: &[Part]) -> Result<[[Part; 2]; 2], String> {
     let find = |e: &Expected| {
         let p = parts.iter().find(|p| p.number == e.number);
         let p = p.ok_or_else(|| format!("the card has no partition {}", e.number))?;
-        if p.size != e.size || e.start.is_some_and(|s| s != p.start) {
+        if p.size != e.size || p.start != e.start {
             return Err(format!("partition {} is not the expected one", e.number));
         }
         // So a mistake in one of them cannot reach another one.
@@ -366,10 +365,10 @@ mod tests {
     fn good() -> Vec<Part> {
         vec![
             part(1, 0x800, 0x10000),
-            part(2, 0x19000, 0x80000),
+            part(2, 0x18800, 0x80000),
             part(5, 0x99000, 0x8000),
             part(6, 0xa1000, 0x8000),
-            part(7, 0xa9800, 0x80000),
+            part(7, 0xa9000, 0x80000),
             part(8, 0x12a000, 0x20000),
             part(9, 0x14a800, 0x1000),
         ]
@@ -505,8 +504,8 @@ mod tests {
                 assert!(check(&parts).is_err(), "{number}");
             }
         }
-        for number in [5, 6] {
-            for by in [-1, 1] {
+        for number in [2, 5, 6, 7] {
+            for by in [-1, 1, 0x800] {
                 let mut parts = good();
                 let p = parts.iter_mut().find(|p| p.number == number).unwrap();
                 p.start = p.start.wrapping_add_signed(by);

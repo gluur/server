@@ -170,7 +170,7 @@ image, and only the server can be updated. If the words are there but not clear,
 |---|---|---|---|
 | Mark, first and second copy | none | 0x18000 and 0x18400 | 1 each |
 | Kernel of A and of B | 5 and 6 | 0x99000 and 0xa1000 | 0x8000 |
-| System A and B | 2 and 7 | not checked | 0x80000 |
+| System A and B | 2 and 7 | 0x18800 and 0xa9000 | 0x80000 |
 
 - At the start and before each write, the number, start and size of these partitions are compared with this table. None of them may overlap another partition, and the mark must be outside of all.
   If anything differs, only the server can be updated, and the log says why.
