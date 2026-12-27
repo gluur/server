@@ -1,4 +1,4 @@
-//! From nanokvm-libkvm (MIT, see LICENSE-MIT); changed for Gluur: macroblocks that continue their neighbour are predicted.
+//! From nanokvm-libkvm; changed for Gluur: macroblocks that continue their neighbour are predicted.
 //!
 //! Minimal H.264 encoder written from ITU-T H.264 (Constrained Baseline,
 //! CAVLC, 4:2:0, 8 bit, one slice per picture, no B pictures).

@@ -1,6 +1,6 @@
 //! The requests of the video drivers and the layout of their arguments, all little-endian.
 //!
-//! From nanokvm-go (MIT, see LICENSE-MIT), rewritten in Rust for Gluur.
+//! From nanokvm-go, rewritten in Rust for Gluur.
 
 use crate::Size;
 use crate::kernel::{Node, Request};

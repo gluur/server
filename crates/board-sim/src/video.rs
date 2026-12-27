@@ -14,8 +14,8 @@ use gluur_core::video::{Mode, Picture, Rate, Signal, Why};
 use gluur_core::wire::Fields;
 
 use crate::drive;
+use crate::exact::h264::H264Encoder;
 use crate::input::open_computer;
-use crate::mit::h264::H264Encoder;
 use crate::screen::Screen;
 
 /// Pictures per second that the simulated computer sends.

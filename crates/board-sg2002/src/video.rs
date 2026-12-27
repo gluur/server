@@ -1,6 +1,6 @@
 //! The video pipeline: the order of the steps, and reading pictures.
 //!
-//! From nanokvm-go (MIT, see LICENSE-MIT), rewritten in Rust for Gluur. Differences: the memory for the encoder lives as long as the
+//! From nanokvm-go, rewritten in Rust for Gluur. Differences: the memory for the encoder lives as long as the
 //! pipeline, so that everything that needs root happens once at the start; and pools of an earlier process are always freed.
 
 use std::io;

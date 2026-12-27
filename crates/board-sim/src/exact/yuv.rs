@@ -1,4 +1,4 @@
-//! From nanokvm-libkvm (MIT, see LICENSE-MIT).
+//! From nanokvm-libkvm.
 //!
 //! Planar YUV 4:2:0 picture (BT.601, limited range) used by every stage.
 

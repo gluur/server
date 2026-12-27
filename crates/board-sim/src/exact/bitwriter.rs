@@ -1,4 +1,4 @@
-//! From nanokvm-libkvm (MIT, see LICENSE-MIT).
+//! From nanokvm-libkvm.
 //!
 //! MSB-first bit writer for H.264 RBSP data (ITU-T H.264 clauses 7.2 and 9.1).
 //!

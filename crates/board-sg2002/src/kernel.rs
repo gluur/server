@@ -1,6 +1,6 @@
 //! Access to the kernel: the video device nodes, and the memory that they name. The only part of this crate with `unsafe` code.
 //!
-//! From nanokvm-go (MIT, see LICENSE-MIT), rewritten in Rust for Gluur.
+//! From nanokvm-go, rewritten in Rust for Gluur.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};

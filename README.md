@@ -185,8 +185,6 @@ The scripts in `tools` build the program for the device and run more tests in vi
 
 ## License
 
-Gluur is available under the [BSD 3-Clause License](LICENSE). Some parts have other licenses:
+Gluur is available under the [BSD 3-Clause License](LICENSE).
 
-- The video code for the SG2002 is under the [MIT License](crates/board-sg2002/LICENSE-MIT).
-- The H.264 encoder of the simulator is under the [MIT License](crates/board-sim/LICENSE-MIT).
-- The copy of `dimpl` is under the MIT License or the Apache License 2.0, as described in [vendor](vendor/README.md).
+The copy of `dimpl` is under the MIT License or the Apache License 2.0, as described in [vendor](vendor/README.md).

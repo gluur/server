@@ -1,6 +1,6 @@
 //! The crypto engine of the chip, for video packets, through our driver `nk_srtp`.
 //!
-//! From nanokvm-go (MIT, see LICENSE-MIT), rewritten in Rust for Gluur.
+//! From nanokvm-go, rewritten in Rust for Gluur.
 
 use std::fs::{File, OpenOptions};
 use std::io;

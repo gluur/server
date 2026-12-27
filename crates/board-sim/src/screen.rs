@@ -6,7 +6,7 @@ use font8x8::UnicodeFonts;
 use gluur_core::input::{MOUSE_MAX, ToInput};
 use gluur_core::sizes::Size;
 
-use crate::mit::yuv::{Yuv420, rgb_to_yuv};
+use crate::exact::yuv::{Yuv420, rgb_to_yuv};
 
 /// Text is drawn at double size, so that one letter is one block of the encoder. On a small screen it has its normal size.
 const CELL: usize = 16;
