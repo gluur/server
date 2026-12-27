@@ -15,7 +15,7 @@ use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::sandbox;
+use crate::{Around, sandbox};
 
 /// Names in the folder.
 pub const SSH: &str = "ssh";
@@ -47,8 +47,10 @@ pub fn root(folder: &Path) -> Option<Mark> {
     RootHash::read(text.strip_suffix('\n')?).map(|h| h.mark())
 }
 
-fn state(folder: &Path, done: u8, works: bool) -> State {
-    let keys = fs::metadata(folder.join(KEYS)).is_ok_and(|m| m.is_file() && m.len() > 0);
+/// `built_in`: a file with keys that the image has.
+fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
+    let there = |f: &Path| fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let keys = there(&folder.join(KEYS)) || built_in.is_some_and(there);
     State {
         done,
         ssh: match small(&folder.join(SSH)).as_deref() {
@@ -89,6 +91,7 @@ fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
 pub struct System {
     folder: PathBuf,
     program: PathBuf,
+    keys: Option<PathBuf>,
     /// The view of the file system from before we made our own, for the program and what it starts.
     mounts: Option<File>,
     running: Option<(Child, Instant)>,
@@ -104,11 +107,12 @@ pub struct System {
 
 impl System {
     /// Before the starting process has its own view of the file system.
-    pub fn new(folder: PathBuf, program: PathBuf) -> io::Result<Self> {
+    pub fn new(around: Around) -> io::Result<Self> {
         let mounts = sandbox::is_root().then(|| File::open("/proc/self/ns/mnt"));
         let mut system = System {
-            folder,
-            program,
+            folder: around.folder,
+            program: around.program,
+            keys: around.keys,
             mounts: mounts.transpose()?,
             running: None,
             again: false,
@@ -130,10 +134,14 @@ impl System {
         Ok(system)
     }
 
+    fn state(&self) -> State {
+        state(&self.folder, self.keys.as_deref(), self.done, self.works)
+    }
+
     /// For a new web role.
     pub fn first(&mut self) -> ToRole {
         self.done = 0;
-        ToRole::System(state(&self.folder, 0, self.works))
+        ToRole::System(self.state())
     }
 
     pub fn change(&mut self, change: &Change) {
@@ -217,8 +225,7 @@ impl System {
                 }
             }
         }
-        std::mem::take(&mut self.asked)
-            .then(|| ToRole::System(state(&self.folder, self.done, self.works)))
+        std::mem::take(&mut self.asked).then(|| ToRole::System(self.state()))
     }
 }
 
@@ -248,34 +255,43 @@ mod tests {
     #[test]
     fn a_missing_or_damaged_file_is_the_safe_choice() {
         let f = folder("damaged");
-        let empty = state(&f.0, 0, true);
+        let empty = state(&f.0, None, 0, true);
         assert_eq!((empty.ssh, empty.keys, empty.root), (false, false, None));
         fs::create_dir(&f.0).unwrap();
         let good = format!("{}\n", hash().text());
         fs::write(f.0.join(ROOT), &good).unwrap();
-        assert_eq!(state(&f.0, 0, true).root, Some(hash().mark()));
+        assert_eq!(state(&f.0, None, 0, true).root, Some(hash().mark()));
         let long = format!("{good}{}", "x".repeat(5000));
         let (two, open) = (format!("{good}{good}"), &good[..good.len() - 1]);
         for bad in ["", "!", "!\n", "\n", "*\n", open, &two, &long, "\u{0}"] {
             fs::write(f.0.join(ROOT), bad).unwrap();
-            assert_eq!(state(&f.0, 0, true).root, None, "{bad:?}");
+            assert_eq!(state(&f.0, None, 0, true).root, None, "{bad:?}");
         }
         fs::write(f.0.join(ROOT), [0xff; 9]).unwrap();
-        assert_eq!(state(&f.0, 0, true).root, None);
+        assert_eq!(state(&f.0, None, 0, true).root, None);
         fs::remove_file(f.0.join(ROOT)).unwrap();
         fs::write(f.0.join("elsewhere"), &good).unwrap();
         std::os::unix::fs::symlink(f.0.join("elsewhere"), f.0.join(ROOT)).unwrap();
-        assert_eq!(state(&f.0, 0, true).root, None);
+        assert_eq!(state(&f.0, None, 0, true).root, None);
 
         // An image with a key and without the file has SSH on.
         fs::write(f.0.join(KEYS), "key\n").unwrap();
-        assert!(state(&f.0, 0, true).ssh && state(&f.0, 0, true).keys);
+        assert!(state(&f.0, None, 0, true).ssh && state(&f.0, None, 0, true).keys);
+        fs::remove_file(f.0.join(KEYS)).unwrap();
+        // So has one with a key in the system itself.
+        let built_in = f.0.join("built-in");
+        assert!(!state(&f.0, Some(&built_in), 0, true).ssh);
+        fs::write(&built_in, "").unwrap();
+        assert!(!state(&f.0, Some(&built_in), 0, true).ssh);
+        fs::write(&built_in, "key\n").unwrap();
+        let s = state(&f.0, Some(&built_in), 0, true);
+        assert!(s.ssh && s.keys && !state(&f.0, None, 0, true).ssh);
         for bad in ["", "on", "ON\n", "off\n", "on\non\n"] {
             fs::write(f.0.join(SSH), bad).unwrap();
-            assert!(!state(&f.0, 0, true).ssh, "{bad:?}");
+            assert!(!state(&f.0, None, 0, true).ssh, "{bad:?}");
         }
         fs::write(f.0.join(SSH), "on\n").unwrap();
-        assert!(state(&f.0, 0, true).ssh);
+        assert!(state(&f.0, None, 0, true).ssh);
     }
 
     #[test]

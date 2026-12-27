@@ -1,11 +1,12 @@
 # SSH and the password of root
 
 An administrator turns SSH on and off in the settings of the page. The user `root` of the system has the password of the first administrator. Both are only there
-when the system around the server asks for it with two options:
+when the system around the server asks for it with the first and the last of these options:
 
 | Option | What it is |
 |---|---|
 | `--system-settings DIR` | the folder with the files for the system |
+| `--system-keys FILE` | optional: a file with keys for root that are built into the image. It counts as a key if it is there and not empty |
 | `--system-changed PROGRAM` | applies them; runs as root without arguments, gives 0 if it worked, and ends within 30 seconds |
 
 Without them the page shows nothing, and root's password is left alone. That is so on Raspberry Pi OS, which has its own users and SSH.
@@ -14,7 +15,7 @@ Without them the page shows nothing, and root's password is left alone. That is 
 
 | File | Content | If it is missing |
 |---|---|---|
-| `ssh` | `on` or `off` | on if there is a file `authorized_keys` in the folder, otherwise off |
+| `ssh` | `on` or `off` | on if there is a key for root: a file `authorized_keys` in the folder, or the one of `--system-keys`. Otherwise off |
 | `root-password` | `$6$rounds=N$SALT$HASH`, or `!` for no password; mode 0600 | no password |
 
 Each has one line with a line end. Anything else in `root-password` counts as `!`, and the server replaces it by that when it starts. For the program such a file is an error, and so is `on` with neither a key nor a password of root. Its longest run is about 27 seconds. In `ssh` anything else counts as off. N has six digits, the salt 16 characters and

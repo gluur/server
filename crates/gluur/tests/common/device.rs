@@ -22,7 +22,7 @@ esac
 # Like the one of the image.
 r=$(cat "$d/system/root-password" 2>/dev/null)
 case $r in '' | '!' | '$6$rounds='*) ;; *) exit 4 ;; esac
-if [ "$(cat "$d/system/ssh" 2>/dev/null)" = on ] && [ ! -s "$d/system/authorized_keys" ]; then
+if [ "$(cat "$d/system/ssh" 2>/dev/null)" = on ] && [ ! -s "$d/system/authorized_keys" ] && [ ! -s "$d/built-in-keys" ]; then
     case $r in '' | '!') exit 5 ;; esac
 fi
 exit 0
@@ -51,6 +51,9 @@ impl Device {
             text("system"),
             "--system-changed".into(),
             text("apply"),
+            // Most of the time it is not there.
+            "--system-keys".into(),
+            text("built-in-keys"),
         ];
         let words: Vec<_> = options.iter().map(String::as_str).collect();
         let server = Server::in_folder(dir, &words);

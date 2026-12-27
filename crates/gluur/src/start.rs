@@ -710,7 +710,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     crate::record("start", &options)?;
     folders(&options)?;
     let places = options.system.clone();
-    let mut system = places.map(|(f, p)| System::new(f, p)).transpose()?;
+    let mut system = places.map(System::new).transpose()?;
     if prepare(&options)? == Images::Missing {
         options.no_images = true;
         options.given.extend(["--no-images".into(), "on".into()]);

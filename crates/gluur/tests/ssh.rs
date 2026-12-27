@@ -61,6 +61,17 @@ async fn second_administrator(c: &mut Client) -> Client {
     user(c, "Anna", &all).await
 }
 
+/// The file comes before the program has run. Whoever makes the next run fail must wait for this one.
+async fn has_run(c: &mut Client) {
+    for _ in 0..200 {
+        if ssh(c).await["root"] == true {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the program did not run");
+}
+
 fn is(answer: &Answer, status: StatusCode, error: &str) {
     assert_eq!(
         (answer.0, answer.1["error"].as_str().unwrap_or_default()),
@@ -303,6 +314,7 @@ async fn when_the_system_fails_root_is_locked_and_ssh_stays_off() {
     let d = Device::new();
     let mut c = d.server.owner().await;
     d.root_is(Some(PASSWORD));
+    has_run(&mut c).await;
     d.mode("fail");
     is(
         &turn(&mut c, true, PASSWORD).await,
@@ -335,6 +347,7 @@ async fn a_program_that_hangs_is_ended_and_blocks_nobody() {
     let d = Device::new();
     let mut c = d.server.owner().await;
     d.root_is(Some(PASSWORD));
+    has_run(&mut c).await;
     d.mode("hang");
     let mut second = common::other(&d.server).await;
     let since = Instant::now();
@@ -449,15 +462,23 @@ async fn a_damaged_or_missing_file_means_locked_until_the_next_login() {
 
 #[tokio::test]
 async fn an_image_with_a_key_has_ssh_on_without_a_password() {
-    let d = Device::prepared(|dir| {
-        fs::create_dir(dir.join("system")).unwrap();
-        fs::write(dir.join("system/authorized_keys"), "ssh-ed25519 AAAA me\n").unwrap();
-    });
-    let mut c = d.server.owner().await;
-    let shown = ssh(&mut c).await;
-    assert_eq!((&shown["on"], &shown["keys"]), (&json!(true), &json!(true)));
-    assert_eq!(turn(&mut c, false, "").await.1["on"], false);
-    assert_eq!(turn(&mut c, true, PASSWORD).await.1["on"], true);
+    // The key of the owner, and one that is built into the image.
+    for file in ["system/authorized_keys", "built-in-keys"] {
+        let mut d = Device::prepared(|dir| {
+            fs::create_dir(dir.join("system")).unwrap();
+            fs::write(dir.join(file), "ssh-ed25519 AAAA me\n").unwrap();
+        });
+        let mut c = d.server.owner().await;
+        let shown = ssh(&mut c).await;
+        assert_eq!((&shown["on"], &shown["keys"]), (&json!(true), &json!(true)));
+        assert_eq!(turn(&mut c, false, "").await.1["on"], false);
+        assert_eq!(d.read("system/ssh").unwrap(), "off\n");
+        // The choice counts, also at the next start.
+        d.restart();
+        let mut c = common::other(&d.server).await;
+        assert_eq!(ssh(&mut c).await["on"], false);
+        assert_eq!(turn(&mut c, true, PASSWORD).await.1["on"], true);
+    }
 }
 
 /// The import and the server agree about the first administrator.

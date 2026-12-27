@@ -85,6 +85,7 @@ Usage: gluur run --board <name> --state <folder> [options]
                              SSH on and off in the browser, and root gets the password of the first administrator
   --system-changed <program> runs after each change there and at the start, without arguments, as root. It applies the files, gives 0 if
                              that worked, and ends within 30 seconds. Only for a system that asks for both options
+  --system-keys <file>       keys for root that are built into the system. SSH is on if they are there and nobody has chosen
   --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -130,6 +131,17 @@ and prints what can stand in gluur.toml instead of it.
 released. No other program may use the screen then.
 ";
 
+/// What the system around the server has for SSH.
+#[derive(Debug, Clone)]
+pub struct Around {
+    /// The files `ssh` and `root-password`.
+    pub folder: PathBuf,
+    /// Applies them.
+    pub program: PathBuf,
+    /// Keys for `root` that are built into the image.
+    pub keys: Option<PathBuf>,
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -173,7 +185,7 @@ pub struct Options {
     /// The folder with the installed versions.
     pub versions: Option<PathBuf>,
     /// The folder with what the system does for SSH, and the program that applies it.
-    pub system: Option<(PathBuf, PathBuf)>,
+    pub system: Option<Around>,
     /// The real card with two systems, and what belongs to it.
     pub card: board_sg2002::Card,
     /// The simulated card with two systems.
@@ -233,7 +245,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
     let mut size = None;
-    let (mut system_settings, mut system_changed) = (None, None);
+    let (mut system_settings, mut system_changed, mut system_keys) = (None, None, None);
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -312,6 +324,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--systems" => systems = Some(PathBuf::from(value)),
             "--system-settings" => system_settings = Some(PathBuf::from(value)),
             "--system-changed" => system_changed = Some(PathBuf::from(value)),
+            "--system-keys" => system_keys = Some(PathBuf::from(value)),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -363,13 +376,21 @@ fn options(args: &[String]) -> Result<Options, String> {
         return Err("--systems is only for `sim`, and needs --versions".into());
     }
     let system = match (system_settings, system_changed) {
-        (None, None) => None,
-        (Some(folder), Some(program)) if folder.is_absolute() && program.is_absolute() => {
-            Some((folder, program))
+        (None, None) if system_keys.is_none() => None,
+        (Some(folder), Some(program))
+            if folder.is_absolute()
+                && program.is_absolute()
+                && system_keys.as_ref().is_none_or(|k| k.is_absolute()) =>
+        {
+            Some(Around {
+                folder,
+                program,
+                keys: system_keys,
+            })
         }
         _ => {
             return Err(
-                "--system-settings and --system-changed need each other, and whole paths".into(),
+                "--system-settings and --system-changed need each other, --system-keys needs both, and all need whole paths".into(),
             );
         }
     };
@@ -639,6 +660,8 @@ mod tests {
             "--board sim --state x --system-settings /y",
             "--board sim --state x --system-changed /y",
             "--board sim --state x --system-settings y --system-changed /z",
+            "--board sim --state x --system-keys /y",
+            "--board sim --state x --system-settings /y --system-changed /z --system-keys k",
             "--board sim --state x --system-settings /y --system-changed z",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
