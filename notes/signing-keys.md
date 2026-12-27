@@ -1,7 +1,14 @@
 # The keys that sign releases
 
 **Only the owner makes these keys and has them.** They are never given to a program of this project, a build machine or an assistant, and never put into the repository.
-Nothing here has been done yet.
+The owner made the two on 2026-12-27. Their public halves are built in, and are in `crates/gluur-update/keys/`. No release was signed with them yet.
+
+| Key | Fingerprint, as `gluur-sign public` prints it |
+|---|---|
+| daily | `409b080307b9b31b27c67c92144748430e95005fcd01a0bf087eb554a23d6a18` |
+| offline | `f11405c629c9800f73e6d71793711c9dd64f84f9f7e5596a47fea6663bd4e37e` |
+
+The fingerprint is the SHA-256 of the 97 bytes of the key itself. `sha256sum` of a key file, in PEM or DER, gives another number.
 
 There are two, both ECDSA with P-384:
 

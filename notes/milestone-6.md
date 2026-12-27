@@ -70,7 +70,7 @@ new one emptied it a moment later. With only those lines, 4 of 300 tries went wr
 
 ## What an update covers
 
-This file is about the server. For the whole system, see `system-updates.md`. The keys that sign releases do not exist yet, so `KEYS` is empty and a normal build installs nothing.
+This file is about the server. For the whole system, see `system-updates.md`. The keys that sign releases exist since 2026-12-27 and are built in, see `signing-keys.md`.
 
 ## Partitions
 

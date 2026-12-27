@@ -56,9 +56,16 @@ const RETIRED: &str = "retired";
 pub type PublicKey = [u8; 97];
 pub type Signature = [u8; 96];
 
-/// The keys whose signatures count: the one for daily use, and the one that is kept offline. **There are none yet:** the owner makes them, see
-/// `notes/signing-keys.md`. Until then this program installs nothing. Each is a line `built_in("04...")`, as `gluur-sign public` prints it.
-pub const KEYS: &[PublicKey] = &[];
+/// The keys whose signatures count: the one for daily use, and the one that is kept offline. Only the owner has the private ones, see
+/// `notes/signing-keys.md`. Each is a line `built_in("04...")`, as `gluur-sign public` prints it. A test compares them with the files in `keys/`.
+pub const KEYS: &[PublicKey] = &[
+    built_in(
+        "04f156e97bcc7fd30690e263aac8dfcaef700038ee8bc97b762c7cffa29d6739bc4a211b96749db09ab47c65e37810952b553bbe3775706788ce50f5a1155480ee86421941edd9c91642e1b790650ce5fb564c38ee9068f79992696e96640f69de",
+    ),
+    built_in(
+        "047db5c953d3ce660cec28c52dea98a7281bb9cc1f5e7f7aacc117e088335b5acacb8a026501a2eac6ad8434611e0dd3c21370037c9c49965179665e70bd3e9a646753de183951ae7ff32f7a2f4e5afe6294185959e2118b6cc5580cb2136e7077",
+    ),
+];
 
 const _: () = assert!(
     KEYS.is_empty() || KEYS.len() == 2,
@@ -93,7 +100,6 @@ pub const fn public_key(text: &str) -> Option<PublicKey> {
 }
 
 /// For [`KEYS`]. A mistake stops the build.
-#[allow(dead_code)]
 const fn built_in(text: &str) -> PublicKey {
     match public_key(text) {
         Some(k) => k,

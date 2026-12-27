@@ -300,6 +300,27 @@ mod tests {
         [&[0x30, both.len() as u8], &both[..]].concat()
     }
 
+    /// The owner has these two fingerprints on paper.
+    #[test]
+    fn the_built_in_keys_are_those_of_the_owner() {
+        let keys = ["daily", "offline"].map(|name| {
+            let folder = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/gluur-update/keys"
+            );
+            public(&format!("{folder}/{name}.pub.pem")).unwrap()
+        });
+        assert_eq!(KEYS, keys);
+        let papers = KEYS.iter().map(fingerprint).collect::<Vec<_>>();
+        assert_eq!(
+            papers,
+            [
+                "409b080307b9b31b27c67c92144748430e95005fcd01a0bf087eb554a23d6a18",
+                "f11405c629c9800f73e6d71793711c9dd64f84f9f7e5596a47fea6663bd4e37e",
+            ]
+        );
+    }
+
     #[test]
     fn signatures_are_read_in_both_forms() {
         let mut raw = [7; 96];
