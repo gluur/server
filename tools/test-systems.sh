@@ -3,7 +3,7 @@
 #   tools/test-systems.sh       after tools/build.sh
 # Real there: the chip and the program of the card, an SD card as /dev/mmcblk0 with its partitions, and the drivers of the kernel for both.
 # Simulated: the card itself by QEMU, the boot loader by tools/card.py, and the kernels, which are only numbers. The kernel that runs is
-# another one than on the card.
+# another one than on the card, but the calls that the one of the card does not have are missing here too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
@@ -28,6 +28,8 @@ cat >"$W/disk/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
 export PATH=/bin
+# The kernel of the card does not have all calls. PID 1 goes on as the same script.
+[ "${1:-}" = old ] || exec /t/gluur-peep old-kernel /init old
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
 ip link set lo up
 echo root:x:0:0::/:/bin/sh >/etc/passwd

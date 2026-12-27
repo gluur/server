@@ -23,6 +23,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use gluur_core::stored::Stored;
 use ring::signature::{ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -360,8 +361,8 @@ fn write_system(from: &mut impl Read, list: &List, helper: &mut dyn Helper) -> R
     copy(from, kernel, &mut kernel_without)?;
     copy(from, system, &mut to_system)?;
     end(from)?;
-    read_back(&mut to_kernel, kernel, &beginning)?;
-    read_back(&mut to_system, system, &[])?;
+    read_back(&to_kernel, kernel, &beginning)?;
+    read_back(&to_system, system, &[])?;
     helper.retire(&list.retires)?;
     let write = |place: &mut File| {
         place.seek(SeekFrom::Start(0))?;
@@ -369,7 +370,7 @@ fn write_system(from: &mut impl Read, list: &List, helper: &mut dyn Helper) -> R
         place.sync_all()
     };
     let written = write(&mut to_kernel).map_err(Problem::writing);
-    let whole = written.and_then(|()| read_back(&mut to_kernel, kernel, &[]));
+    let whole = written.and_then(|()| read_back(&to_kernel, kernel, &[]));
     if whole.is_err() {
         // If this fails too, the card is broken, and nothing more can be done.
         let _ = erase(&mut to_kernel);
@@ -428,27 +429,27 @@ impl Target for Hold<'_> {
 }
 
 /// Whether the card has what we wrote to it. What the memory still has of it says nothing about that. The card has zeros where `held` belongs.
-fn read_back(place: &mut File, part: &Entry, held: &[u8]) -> Result<(), Problem> {
-    let mut check = || -> io::Result<bool> {
-        rustix::fs::fadvise(&*place, 0, None, rustix::fs::Advice::DontNeed)?;
-        place.seek(SeekFrom::Start(0))?;
-        let (mut data, mut left, mut hash) = (vec![0; BLOCK], part.size, Sha256::new());
-        if !held.is_empty() {
-            let zeros = data
-                .get_mut(..held.len())
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            place.read_exact(zeros)?;
+fn read_back(place: &File, part: &Entry, held: &[u8]) -> Result<(), Problem> {
+    let check = || -> io::Result<bool> {
+        let mut card = Stored::new(place, BLOCK)?;
+        card.go_to(0)?;
+        let (mut left, mut hash, mut held) = (part.size, Sha256::new(), held);
+        while left > 0 {
+            let data = card.read()?;
+            // The place is larger than what is in it.
+            let data = &data[..data.len().min(left.try_into().unwrap_or(usize::MAX))];
+            if data.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            left -= data.len() as u64;
+            let (zeros, data) = data.split_at(data.len().min(held.len()));
             if zeros.iter().any(|b| *b != 0) {
                 return Ok(false);
             }
-            hash.update(held);
-            left = left.saturating_sub(held.len() as u64);
-        }
-        while left > 0 {
-            let part = &mut data[..left.min(BLOCK as u64) as usize];
-            place.read_exact(part)?;
-            hash.update(&*part);
-            left -= part.len() as u64;
+            let (now, later) = held.split_at(zeros.len());
+            hash.update(now);
+            hash.update(data);
+            held = later;
         }
         Ok(hex(&hash.finalize()) == part.sha256)
     };
@@ -1151,27 +1152,27 @@ pub(crate) mod tests {
             size,
             sha256: hex(&Sha256::digest(vec![3; 300_000])),
         };
-        assert_eq!(read_back(&mut open(), &part(300_000), &[]), Ok(()));
+        assert_eq!(read_back(&open(), &part(300_000), &[]), Ok(()));
         // Something behind it does not count, something missing does.
         assert_eq!(
-            read_back(&mut open(), &part(299_999), &[]),
+            read_back(&open(), &part(299_999), &[]),
             Err(Problem::Written)
         );
         assert_eq!(
-            read_back(&mut open(), &part(300_001), &[]),
+            read_back(&open(), &part(300_001), &[]),
             Err(Problem::Written)
         );
         use std::os::unix::fs::FileExt;
         open().write_all_at(&[0; 9], 0).unwrap();
-        assert_eq!(read_back(&mut open(), &part(300_000), &[3; 9]), Ok(()));
+        assert_eq!(read_back(&open(), &part(300_000), &[3; 9]), Ok(()));
         for held in [&[4; 9][..], &[3; 8], &[3; 10], &[]] {
-            let r = read_back(&mut open(), &part(300_000), held);
+            let r = read_back(&open(), &part(300_000), held);
             assert_eq!(r, Err(Problem::Written));
         }
         open().write_all_at(&[3; 9], 0).unwrap();
         open().write_all_at(&[4], 299_999).unwrap();
         assert_eq!(
-            read_back(&mut open(), &part(300_000), &[]),
+            read_back(&open(), &part(300_000), &[]),
             Err(Problem::Written)
         );
         // A real write to a device that is full.

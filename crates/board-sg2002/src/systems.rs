@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::{How, Mark, Slot, Start, TwoSystems};
 use gluur_core::mark;
+use gluur_core::stored::Stored;
 
 /// Everything here counts in these, whatever the card uses.
 const SECTOR: u64 = 512;
@@ -235,29 +236,15 @@ impl CardSystems {
 }
 
 fn read_copy(disk: &File, copy: usize) -> io::Result<[u8; mark::SIZE]> {
-    let mut data = [0; mark::SIZE];
-    disk.read_exact_at(&mut data, MARKS[copy] * SECTOR)?;
-    Ok(data)
-}
-
-/// The next read of this copy comes from the card, and not from what the memory has of it. The kernel drops only whole pages of the memory, so
-/// this names one, and both copies are at the beginning of theirs.
-fn forget(disk: &File, copy: usize) -> io::Result<()> {
-    let page = std::num::NonZeroU64::new(rustix::param::page_size() as u64);
-    rustix::fs::fadvise(
-        disk,
-        MARKS[copy] * SECTOR,
-        page,
-        rustix::fs::Advice::DontNeed,
-    )?;
-    Ok(())
+    // From the card: after a write that failed, the memory can have a mark that the card does not have.
+    let mut card = Stored::new(disk, mark::SIZE)?;
+    card.go_to(MARKS[copy] * SECTOR)?;
+    let data = card.read()?.try_into();
+    data.map_err(|_| io::ErrorKind::UnexpectedEof.into())
 }
 
 /// One that cannot be read is damaged, also for the boot loader. If neither can be read, that is the problem.
 fn copies(disk: &File) -> io::Result<[Option<mark::Copy>; 2]> {
-    // After a write that failed, the memory can have a mark that the card does not have.
-    forget(disk, 0)?;
-    forget(disk, 1)?;
     match [0, 1].map(|c| read_copy(disk, c)) {
         [Err(e), Err(_)] => Err(e),
         both => Ok(both.map(|r| mark::read(&r.ok()?))),
@@ -267,7 +254,6 @@ fn copies(disk: &File) -> io::Result<[Option<mark::Copy>; 2]> {
 fn write_copy(disk: &File, copy: usize, data: &[u8; mark::SIZE]) -> io::Result<()> {
     disk.write_all_at(data, MARKS[copy] * SECTOR)?;
     disk.sync_all()?;
-    forget(disk, copy)?;
     if read_copy(disk, copy)? != *data {
         return Err(other("the card did not store the mark"));
     }

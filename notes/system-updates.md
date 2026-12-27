@@ -29,7 +29,7 @@ gluur-sign prepare --system 1.3.0 1.2.0 nanokvm-cube update.tosign KERNEL_FILE S
    them over. The role cannot open anything outside of its folder itself.
 3. Each part goes straight from the network to its place. Every 4 MB are stored before the next ones come, so the memory does not fill.
    Before all that, zeros are stored in place of the first 4 KB of the old kernel, and those of the new one are held back.
-4. The role drops what the memory still has of the parts, reads them from the card, and compares the SHA-256.
+4. The role reads the parts from the card itself, past the memory of the kernel (`O_DIRECT`, `crates/gluur-core/src/stored.rs`), and compares the SHA-256. If a device cannot be read that way, the update fails.
 5. Only then it writes the beginning of the kernel, and checks it again. If that is wrong, there are zeros again. **So a system that was not checked cannot start**, whatever the mark says.
 6. The server ends. When none of its processes is left that could still write to that system, the launcher marks it for one start, and the device restarts.
 
@@ -179,7 +179,7 @@ image, and only the server can be updated. If the words are there but not clear,
   If anything differs, only the server can be updated, and the log says why.
 - Each opened file must be the device that the kernel names for that partition.
 - The system that runs is never opened for writing. The other one is opened with `O_EXCL`, which fails while it is mounted. Its kernel is opened only after that.
-- After the mark is written and stored, it is read back from the card, and not from what the memory has of it.
+- The mark is always read from the card itself, in the same way, also after it is written. Until rc.1 this used `fadvise`, which the kernel of the NanoKVM does not have (`CONFIG_ADVISE_SYSCALLS`), so no update of the system was possible there. The tests in virtual machines now run without the calls that this kernel lacks (`gluur-peep old-kernel`).
 
 | Option | Normally | What it is |
 |---|---|---|
