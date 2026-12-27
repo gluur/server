@@ -155,7 +155,8 @@ impl Server {
     }
 
     fn begin(program: &Path, dir: &Dir, options: &[&str]) -> (Child, Output, SocketAddr) {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args([
                 "run",
                 "--board",
@@ -167,9 +168,12 @@ impl Server {
             .arg(&dir.0)
             .args(options)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        // Another test may just have started a process that still has this program open for writing.
+        let mut child = eventually("the program starts", || match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => None,
+            c => Some(c.unwrap()),
+        });
         let output = Output::default();
         output.follow(child.stdout.take().unwrap());
         output.follow(child.stderr.take().unwrap());
@@ -218,16 +222,22 @@ impl Server {
         lines(&self.dir.0.join("sim/sim-drive.log"))
     }
 
-    /// The process of a role.
+    /// The process of a role. With updates there is one more process between it and the first one.
     pub fn role(&self, name: &str) -> Option<u32> {
+        let parent = |pid: &str| {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+            let line = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+            Some(line.trim().to_owned())
+        };
         let me = self.child.id().to_string();
         std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let status = std::fs::read_to_string(e.path().join("status")).ok()?;
-            let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+            let pid = e.file_name().into_string().ok()?;
             let args = std::fs::read(e.path().join("cmdline")).ok()?;
-            let role = args.split(|b| *b == 0).nth(2)?;
-            (parent.trim() == me && role == name.as_bytes()).then_some(pid)
+            let mut args = args.split(|b| *b == 0).skip(1);
+            let is_it = args.next()? == b"role" && args.next()? == name.as_bytes();
+            let first = parent(&pid).filter(|_| is_it)?;
+            let ours = first == me || parent(&first)? == me;
+            ours.then(|| pid.parse().unwrap())
         })
     }
 

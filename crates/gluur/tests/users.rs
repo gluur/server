@@ -59,6 +59,7 @@ const TABLE: &[Row] = &[
     ("put", "/api/update", Ok(&["updates"])),
     ("post", "/api/update/permit", Ok(&["updates"])),
     ("post", "/api/update/back", Ok(&["updates"])),
+    ("post", "/api/update/look", Ok(&["updates"])),
     ("get", "/api/images", Ok(&["drive", "images"])),
     ("post", "/api/images", Ok(&["images"])),
     ("put", "/api/images/{name}", Ok(&["images"])),

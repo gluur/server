@@ -56,6 +56,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 },
                 control,
                 board: options.board.clone(),
+                hour: options.look.as_ref().map_or(gluur_web::HOUR, |l| l.1),
                 info: options.info,
                 network: options.network,
                 screen: options.screen.is_some(),
@@ -118,6 +119,13 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
             sandbox::enter(&place, layers)?;
             update(&control, options, &place, &retired)
+        }
+        "look" => {
+            let instead = options.look.as_ref().map(|l| &l.0);
+            // This is all that it ever reads from a file.
+            let look = gluur_look::Look::new("/etc/resolv.conf".as_ref(), instead);
+            sandbox::enter(&Place::new(Role::Look, options), layers)?;
+            look_for_updates(control, look, options)
         }
         "net" => {
             let place = Place::new(Role::Net, options);
@@ -198,6 +206,57 @@ impl io::Read for Patient {
 }
 
 /// Checks and installs one update.
+/// The longest time for a look, whatever the other side does.
+const LOOK_TIME: Duration = Duration::from_secs(60);
+
+/// Finds out whether there is an update, tells the web role, and ends. A problem is normal here: the device may have no way to the internet,
+/// or no right time yet. The web role tries again later.
+fn look_for_updates(
+    control: OwnedFd,
+    look: io::Result<gluur_look::Look>,
+    options: &Options,
+) -> io::Result<()> {
+    use gluur_update::releases::{Running, newest};
+    let Some(ToRole::Look(web)) = handoff::receive_in_role(&control)? else {
+        return Ok(());
+    };
+    // The network can take its time, but nobody waits for this role when the server ends, or when somebody turns this off.
+    let asks = web.try_clone()?;
+    std::thread::spawn(move || {
+        let mut fds = [&control, &asks].map(|l| PollFd::new(l, PollFlags::IN));
+        let most = Timespec {
+            tv_sec: LOOK_TIME.as_secs() as i64,
+            tv_nsec: 0,
+        };
+        let _ = poll(&mut fds, Some(&most));
+        std::process::exit(0)
+    });
+    let now = Running {
+        server: options.info.version,
+        system: options.info.system,
+    };
+    let find = || {
+        let look = look?;
+        let site = look.connect()?;
+        if options.filter {
+            sandbox::no_more_connections()?;
+        }
+        let list = look.read(site)?;
+        let found = newest(&list, &options.board, &now);
+        found.ok_or_else(|| io::Error::other("this is no list of updates"))
+    };
+    match find() {
+        Ok(found) => {
+            let lines: String = found.iter().map(|r| format!("{r}\n")).collect();
+            let text = format!("ok\n{lines}");
+            // The web role may be gone.
+            let _ = rustix::net::send(&web, text.as_bytes(), SendFlags::NOSIGNAL);
+        }
+        Err(e) => gluur_core::log!("look: no list of updates this time: {e}"),
+    }
+    Ok(())
+}
+
 /// Asks the starting process for what this role cannot do.
 struct Asking<'a>(&'a OwnedFd);
 
@@ -446,6 +505,7 @@ fn wait<M: Message>(
                 | ToRole::Screen(_)
                 | ToRole::Place(_)
                 | ToRole::Part(_)
+                | ToRole::Look(_)
                 | ToRole::Answer(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {

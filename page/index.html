@@ -542,13 +542,15 @@
     </details>
     <details id="look-part" hidden>
       <summary>Look for updates</summary>
-      <p class="hint" id="look-hint">Your browser asks gluur.github.io for the list of updates. GitHub, which runs that site, sees the address of your browser. The device itself makes no connection, and nothing is installed by this.</p>
+      <p class="hint" id="look-hint">Your browser asks gluur.github.io for the list of updates. GitHub, which runs that site, sees the address of your browser. Nothing is installed by this.</p>
       <button id="look" type="button" aria-describedby="look-hint">Look now</button>
       <p id="look-text" role="status"></p>
       <ul id="look-list"></ul>
       <div class="choice">
-        <label><input id="look-auto" type="checkbox"><span>Look once a day<small>Only in this browser, and only while this page is open</small></span></label>
+        <label><input id="look-auto" type="checkbox"><span>The device looks once a day<small>It asks gluur.github.io itself, also when no page is open. GitHub then sees the internet address of your network, and nothing about the device. It only looks, and installs nothing. While this is off, the device connects to nothing on the internet.</small></span></label>
       </div>
+      <p class="hint" id="look-worked" hidden></p>
+      <p id="look-error" role="alert"></p>
     </details>
   </section>
 

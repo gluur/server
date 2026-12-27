@@ -3,15 +3,12 @@
 
 import { call, problem } from "./api.js";
 import { get } from "./dom.js";
-import { look } from "./releases.js";
+import { linkTo, look } from "./releases.js";
 
 /** How long a restart may take before we say that something is wrong: of the server, and of the whole device. The device needs two when a
  * new system does not start. */
 const RESTART = { server: 90000, system: 300000 };
-const DAY = 86400000;
-/** What this browser remembers: whether it looks for updates by itself, when it did, and the last problem that it has shown. */
-const AUTO = "gluur-look";
-const LOOKED = "gluur-looked";
+/** What this browser remembers: the last problem that it has shown. */
 const SHOWN = "gluur-shown";
 
 /** @param {string} id */
@@ -154,7 +151,7 @@ export async function showVersion() {
   part("system-back-part").hidden = !system_before;
   part("system-back-button").textContent = `Go back to system ${system_before}`;
   part("look-part").hidden = !possible;
-  get("look-auto", HTMLInputElement).checked = kept(AUTO) === "1";
+  showLook(r.data.look);
   explain();
   step("");
   return r;
@@ -205,6 +202,10 @@ export async function restarted(system) {
 
 // ---- Looking for updates ----
 
+const NEWER = "There is something newer. Download the file for this device, and install it above.";
+/** Whether this browser has read the list itself. That is newer than what the device knows. */
+let looked = false;
+
 /** @param {string} text @param {import("./releases.js").Release[]} [found] */
 function showNews(text, found = []) {
   part("look-text").textContent = text;
@@ -225,28 +226,39 @@ export async function lookNow() {
   showNews("Looking\u2026");
   try {
     const found = await look(device);
-    kept(LOOKED, String(Date.now()));
-    showNews(found.length ? "There is something newer. Download the file for this device, and install it above." : "There is nothing newer.", found);
+    looked = true;
+    showNews(found.length ? NEWER : "There is nothing newer.", found);
   } catch {
     showNews("The list of updates cannot be read. Your browser needs a connection to the internet for that.");
   }
 }
 
-/** Looks by itself, if this browser should, and did not in the last 24 hours. */
-export async function lookSometimes() {
-  const last = Number(kept(LOOKED) ?? 0);
-  // A clock that was wrong must not stop it for years.
-  if (kept(AUTO) !== "1" || Math.abs(Date.now() - last) < DAY) return;
-  if (!device.version && !(await showVersion()).ok) return;
-  if (!device.possible) return;
-  // Also when it does not work: one try a day.
-  kept(LOOKED, String(Date.now()));
-  await lookNow();
+/** What the device has found by itself. @param {{ on: boolean, worked: number | null, found: any[] }} is */
+function showLook(is) {
+  get("look-auto", HTMLInputElement).checked = is.on;
+  const text = part("look-worked");
+  text.hidden = !is.on;
+  text.textContent = is.worked
+    ? `The device last read the list on ${new Date(is.worked * 1000).toLocaleString()}.`
+    : "The device has not read the list yet. If that does not work, it tries again after some hours.";
+  if (looked) return;
+  const found = is.found.map((r) => ({ ...r, link: linkTo(r.version) }));
+  showNews(found.length ? NEWER : "", found);
 }
 
-/** @param {boolean} on */
-export function setLook(on) {
-  kept(AUTO, on ? "1" : null);
-  kept(LOOKED, null);
-  if (on) lookSometimes();
+/** Asks the device whether it has found something since then. Nothing else on the page changes. */
+export async function refreshNews() {
+  const r = await call("GET", "/api/update");
+  if (r.ok) showLook(r.data.look);
+}
+
+/** Whether the device looks by itself. Returns the text of a problem, or nothing. @param {boolean} on */
+export async function setLook(on) {
+  const r = await call("POST", "/api/update/look", { on });
+  if (r.ok) {
+    // What somebody saw before does not hide what the device finds from now on.
+    looked = false;
+    showLook(r.data);
+  }
+  return r.ok ? "" : problem(r, "");
 }

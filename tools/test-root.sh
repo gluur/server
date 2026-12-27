@@ -22,6 +22,7 @@ S=out/x86_64/gluur-sign
 P=out/test/$ARCH/gluur
 "$S" test-key "$W/key"
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$W/offline.pem"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$W/site.pem" -subj "/CN=gluur.github.io" -outform DER -out "$W/disk/tmp/test/site.der" 2>/dev/null
 openssl pkey -in "$W/offline.pem" -pubout -out "$W/offline.pub.pem"
 "$S" public "$W/key.pub" > "$W/disk/tmp/test/update.pub"
 "$S" public "$W/offline.pub.pem" > "$W/disk/tmp/test/offline.pub"
@@ -181,7 +182,7 @@ echo "== two systems on the card"
 umount small; rm -f gluur-peep.password; now=$(./gluur --version | cut -d" " -f2)
 ./gluur-peep card make card 1.0.0 gluur-test
 # Starts the device: what the boot loader does, and then the server of that system.
-device() { : >up.txt; ./gluur-peep card start card; card/program run --board sim --state card-state --systems /tmp/test/card --versions /tmp/test/card-versions --update-key "$(cat update.pub)" --trial-time 60 --listen $A >>up.txt 2>&1 & P=$!; says 1 'web: listening'; }
+device() { : >up.txt; ./gluur-peep card start card; card/program run --board sim --state card-state --systems /tmp/test/card --versions /tmp/test/card-versions --update-key "$(cat update.pub)" --trial-time 60 --look-instead 127.0.0.1:5300,1,/tmp/test/site.der,100 --listen $A >>up.txt 2>&1 & P=$!; says 1 'web: listening'; }
 # The server asks for a restart of the device, and ends.
 restarts() { n=0; until [ -e card/restart ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; if [ -e card/restart ]; then echo "ok    the device restarts"; else echo "FAIL  no restart"; kill $P; fi; wait $P; n=0; while ps | grep -q '[c]ard-versions'; do [ $n = 20 ] && break; sleep 1; n=$((n + 1)); done; [ $n -lt 20 ] || echo "FAIL  a process is left"; }
 runs() { if ./gluur-peep $A api GET /api/update | grep "\"system\":\"$1\"" >/dev/null; then echo "ok    system $1 runs"; else echo "FAIL  not system $1"; fi; }
@@ -192,6 +193,14 @@ device; ./gluur-peep $A visit "$now"; says 1 'the new system works and stays'; r
 ./gluur-peep $A update system-1.2.0.update; restarts
 device; kill -9 $P; wait $P; sleep 3; device; runs 1.1.0
 ./gluur-peep $A api GET /api/update | grep -o '"system_failed":"1.2.0"' || echo "FAIL  it does not say why"
+# What the whole machine has sent and opened. A day has 2 to 3 seconds here, and nobody else does anything meanwhile.
+sent() { awk '/^Udp:/ && $5 ~ /^[0-9]/ { u = $5 } /^Tcp:/ && $6 ~ /^[0-9]/ { t = $6 } END { print u, t }' /proc/net/snmp; }
+a=$(sent); sleep 10; b=$(sent)
+if [ "$a" = "$b" ]; then echo "ok    while nobody wants to look for updates, nothing is sent"; else echo "FAIL  something was sent: $a, then $b"; fi
+./gluur-peep $A api POST /api/update/look '{"on":true}'; says 2 'look: no list of updates'; b=$(sent)
+if [ "$a" != "$b" ]; then echo "ok    when it is on, it asks: $a, then $b"; else echo "FAIL  it did not ask"; fi
+./gluur-peep $A api POST /api/update/look '{"on":false}'; sleep 2; a=$(sent); sleep 10; b=$(sent)
+if [ "$a" = "$b" ]; then echo "ok    off again, nothing is sent"; else echo "FAIL  something was sent: $a, then $b"; fi
 kill $P; wait $P; cat up.txt; ls -ln card card-versions
 echo "== end"
 poweroff -f

@@ -42,10 +42,12 @@ pub enum Role {
     Net,
     /// Shows a few words on the tiny screen of the device.
     Screen,
+    /// Reads the public list of updates. It is the only one that opens connections to the internet, and exists only for that moment.
+    Look,
 }
 
 impl Role {
-    pub const ALL: [Role; 7] = [
+    pub const ALL: [Role; 8] = [
         Role::Web,
         Role::Video,
         Role::Input,
@@ -53,6 +55,7 @@ impl Role {
         Role::Update,
         Role::Net,
         Role::Screen,
+        Role::Look,
     ];
 
     pub fn name(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Role {
             Role::Update => "update",
             Role::Net => "net",
             Role::Screen => "screen",
+            Role::Look => "look",
         }
     }
 
@@ -76,6 +80,7 @@ impl Role {
             Role::Drive => 8104,
             Role::Net => 8105,
             Role::Screen => 8106,
+            Role::Look => 8107,
             // What it installs is started by root, so it must belong to root. See `without_rights`.
             Role::Update => 0,
         }
@@ -98,7 +103,7 @@ impl Place {
         let folder = match role {
             Role::Web => options.state.join("web"),
             Role::Video => options.state.join("video"),
-            Role::Input | Role::Screen => options.state.join(NOTHING),
+            Role::Input | Role::Screen | Role::Look => options.state.join(NOTHING),
             Role::Drive => options.state.join(DRIVE),
             Role::Update => match &options.versions {
                 // Not the servers of the other system, and not what is written down about both.
@@ -115,7 +120,7 @@ impl Place {
             Role::Input => options.hardware().button_requests(),
             _ => &[],
         };
-        let alone = matches!(role, Role::Web | Role::Update | Role::Screen);
+        let alone = matches!(role, Role::Web | Role::Update | Role::Screen | Role::Look);
         let sees_all = options.is_simulated() && !alone;
         if sees_all || role == Role::Net || !is_root() {
             return Place {
@@ -509,6 +514,31 @@ const UPDATE: Calls = &[
     libc::SYS_unlink,
 ];
 
+/// To find one site and connect to it. See [`no_more_connections`].
+const LOOK: Calls = &[
+    libc::SYS_bind,
+    libc::SYS_connect,
+    libc::SYS_getpeername,
+    libc::SYS_getsockname,
+    libc::SYS_getsockopt,
+    libc::SYS_seccomp,
+    libc::SYS_setsockopt,
+    libc::SYS_shutdown,
+];
+
+/// Before the first word with the site: from now on the role can only use the connection that it has. Everything that is hard to read, like
+/// certificates, comes after this.
+pub fn no_more_connections() -> io::Result<()> {
+    let calls = [
+        libc::SYS_bind,
+        libc::SYS_connect,
+        libc::SYS_seccomp,
+        libc::SYS_socket,
+    ];
+    let calls = calls.map(|c| (number(c), Vec::new())).into();
+    apply(calls, SeccompAction::Allow, SeccompAction::Trap)
+}
+
 const NON_BLOCKING: u32 = 0x5421;
 
 /// What no program that changes the network needs. Most of it is not possible for its user anyway.
@@ -575,6 +605,7 @@ fn install(place: &Place) -> io::Result<()> {
         Role::Web => WEB,
         Role::Drive => DRIVE_CALLS,
         Role::Update => UPDATE,
+        Role::Look => LOOK,
         Role::Video | Role::Input | Role::Net | Role::Screen => &[],
     };
     for c in COMMON.iter().chain(own) {
@@ -599,6 +630,21 @@ fn install(place: &Place) -> io::Result<()> {
     if role == Role::Web {
         // A thread steps back behind the others. To step forward it would need rights that it does not have.
         calls.insert(number(libc::SYS_setpriority), vec![is(1, 0)?]);
+    }
+    if role == Role::Look {
+        // Only the internet: no sockets of this device, and no raw packets.
+        let families = [libc::AF_INET, libc::AF_INET6].map(|f| is(0, f as u32));
+        let families = families.into_iter().collect::<io::Result<_>>()?;
+        calls.insert(number(libc::SYS_socket), families);
+        // For the second filter.
+        let names = [
+            libc::PR_SET_NAME,
+            libc::PR_SET_NO_NEW_PRIVS,
+            libc::PR_SET_SECCOMP,
+        ];
+        let names = names.map(|n| is(0, n as u32));
+        let names = names.into_iter().collect::<io::Result<_>>()?;
+        calls.insert(number(libc::SYS_prctl), names);
     }
     let requests = place.requests.iter().chain([&NON_BLOCKING]);
     calls.insert(

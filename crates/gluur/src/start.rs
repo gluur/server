@@ -572,6 +572,47 @@ impl Updating<'_> {
     }
 }
 
+/// The process that looks for updates. It exists only when the web role asks for it, and that role asks only when the owner wants this.
+#[derive(Default)]
+struct Looking {
+    role: Option<(Child, OwnedFd)>,
+    last: Option<Instant>,
+}
+
+/// A web role that was taken over must not make us knock at the site again and again.
+const SELDOM: Duration = Duration::from_secs(240);
+
+impl Looking {
+    fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
+        let seldom = options.look.as_ref().map_or(SELDOM, |_| Duration::ZERO);
+        if self.last.is_some_and(|t| t.elapsed() < seldom) {
+            return Ok(());
+        }
+        // Nobody waits for the last one any more.
+        if let Some((mut child, _)) = self.role.take() {
+            let _ = child.kill();
+            child.wait()?;
+        }
+        self.last = Some(Instant::now());
+        let role = spawn("look", options, None)?;
+        let (a, b) = handoff::stream_pair()?;
+        handoff::send_to_role(&role.1, ToRole::Look(a))?;
+        web.give(ToRole::Look(b));
+        self.role = Some(role);
+        Ok(())
+    }
+
+    /// It ends by itself after a while.
+    fn work(&mut self) -> io::Result<()> {
+        if let Some((child, _)) = &mut self.role
+            && child.try_wait()?.is_some()
+        {
+            self.role = None;
+        }
+        Ok(())
+    }
+}
+
 /// The key that signed the update does not say this about itself, so one is always left. A role that was taken over must not end all updates.
 fn retire(key: &str, options: &Options) -> Result<(), Problem> {
     use gluur_update::package::{fingerprint, retire, retired};
@@ -647,6 +688,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         wish: None,
     };
     let mut stuck = Stuck::default();
+    let mut looking = Looking::default();
     let mut finder = Finder::new(options.listen);
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
@@ -664,6 +706,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         }
         let mut new = [false; NAMES.len()];
         updating.work(options)?;
+        looking.work()?;
         if watch.too_long() {
             gluur_core::log!("start: a power button is down for too long");
             watch.release();
@@ -734,6 +777,8 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         };
         let mut ready: Vec<bool> = fds.iter().map(|f| !f.revents().is_empty()).collect();
         if launcher.is_some() && ready.pop() == Some(true) {
+            // This closes its link, and then it ends at once.
+            drop(looking);
             end(&mut roles, &mut watch);
             return Ok(());
         }
@@ -771,6 +816,11 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 // Perhaps there is not enough memory. Everything else goes on, and the web role gives up after a while.
                 if let Err(e) = updating.start(&roles[WEB], options) {
                     gluur_core::log!("start: no update: {e}");
+                }
+            }
+            Ok(Some(FromWeb::Look)) => {
+                if let Err(e) = looking.start(&roles[WEB], options) {
+                    gluur_core::log!("start: cannot look for updates: {e}");
                 }
             }
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),

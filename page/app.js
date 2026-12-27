@@ -13,7 +13,7 @@ import { Live } from "./live.js";
 import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
-import { explain, goBack, hasFailed, install, lookNow, lookSometimes, restarted, setLook, showVersion } from "./update.js";
+import { explain, goBack, hasFailed, install, lookNow, refreshNews, restarted, setLook, showVersion } from "./update.js";
 import { closeUser, listUsers, sendUser, setMe } from "./users.js";
 
 const door = get("door", HTMLElement);
@@ -491,7 +491,6 @@ async function aboutUpdates() {
     openSettings();
     get("version", HTMLElement).scrollIntoView();
   }
-  await lookSometimes();
 }
 
 for (const [id, send] of /** @type {const} */ ([["wired", sendWired], ["wifi", sendWifi], ["wifi-off", sendWifiOff]])) {
@@ -677,10 +676,17 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
   await lookNow();
   button.disabled = false;
 });
-get("look-auto", HTMLInputElement).addEventListener("change", (e) => setLook(/** @type {HTMLInputElement} */ (e.target).checked));
-// Only while somebody who may install updates has the page open.
+get("look-auto", HTMLInputElement).addEventListener("change", async () => {
+  const box = get("look-auto", HTMLInputElement);
+  box.disabled = true;
+  const text = await setLook(box.checked);
+  if (text) box.checked = !box.checked;
+  box.disabled = false;
+  get("look-error", HTMLElement).textContent = text;
+});
+// The device may have found something.
 setInterval(() => {
-  if (may("updates") && !livePage.hidden) lookSometimes();
+  if (may("updates") && !livePage.hidden) refreshNews();
 }, 3600000);
 
 onSubmit(get("codes-new", HTMLFormElement), () => beginCodes(value("codes-new-password")));

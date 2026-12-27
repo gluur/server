@@ -73,7 +73,7 @@ rights() (
     for pid in $(roles); do
         count=$((count + 1))
         role=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | sed "s|^$here/gluur role ||; s/ .*//")
-        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; drive) id=8104; root=$state/drive ;; net) id=8105; root=/ ;; screen) id=8106; root=$state/nothing ;; *) id=8103; root=$state/nothing ;; esac
+        case $role in web) id=8101; root=$state/web ;; video) id=8102; root=$state/video ;; drive) id=8104; root=$state/drive ;; net) id=8105; root=/ ;; screen) id=8106; root=$state/nothing ;; look) id=8107; root=$state/nothing ;; *) id=8103; root=$state/nothing ;; esac
         case "$board $role" in "sim video" | "sim input" | "sim drive") root=/ ;; esac
         [ "$filter" = on ] && mode=2 || mode=0
         is=$(awk '

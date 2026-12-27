@@ -58,6 +58,9 @@ const FORBIDDEN: [&str; 20] = [
 /// the roles that may use neither.
 const OPEN_AT: &str = "use openat";
 
+/// What only the role that looks for updates may do, until it is connected. Nothing answers there, and that is enough to know that it was allowed.
+const CONNECTIONS: [&str; 2] = ["make a network socket", "make a connection"];
+
 /// The groups for `--only`. `user` is the user alone, without the other layers.
 const GROUPS: [&str; 7] = [
     "files",
@@ -213,6 +216,10 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
             },
         ),
     });
+    let entered = entered.and_then(|()| match layers {
+        "connected" => sandbox::no_more_connections(),
+        _ => Ok(()),
+    });
     if let Err(e) = entered {
         eprint!("{e}");
         return ExitCode::from(BROKEN);
@@ -317,6 +324,10 @@ pub fn test(options: &Options) -> io::Result<bool> {
             if role == Role::Net && is_for_net(what, root) {
                 continue;
             }
+            // The role that looks for updates makes connections, but only at first, see below.
+            if role == Role::Look && CONNECTIONS.contains(&what) {
+                continue;
+            }
             // Without root there is no filter that knows files, only one that forbids to open any, which the web role may.
             if !root
                 && (!options.filter
@@ -349,6 +360,20 @@ pub fn test(options: &Options) -> io::Result<bool> {
                 Result::Worked => line(true, format!("{name} can still {what}")),
                 Result::Refused(why) | Result::Broken(why) => {
                     line(false, format!("{name} cannot {what}: {why}"));
+                }
+            }
+        }
+        if role == Role::Look && options.filter && wanted("network") {
+            for (layers, when) in [("all", "at first"), ("connected", "later")] {
+                for what in CONNECTIONS {
+                    let first = layers == "all";
+                    match (ask(role, layers, what, options)?, first) {
+                        (Result::Worked, true) => line(true, format!("{name} can {what} {when}")),
+                        (Result::Refused(why), false) => {
+                            line(true, format!("{name} cannot {what} {when}: {why}"));
+                        }
+                        _ => line(false, format!("{name}, {what} {when}")),
+                    }
                 }
             }
         }

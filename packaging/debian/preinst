@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 # The program knows its users by these numbers, so nobody else may have them.
-for user in web:8101 video:8102 input:8103 drive:8104 net:8105 screen:8106; do
+for user in web:8101 video:8102 input:8103 drive:8104 net:8105 screen:8106 look:8107; do
     id=${user#*:}
     for kind in passwd group; do
         name=$(getent $kind "$id" | cut -d: -f1) || true

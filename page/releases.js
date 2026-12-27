@@ -1,5 +1,6 @@
 // @ts-check
-// Looks for newer versions. Only the browser does that: the device makes no connection to the internet.
+// Looks for newer versions in the browser, when somebody presses the button. If the owner wants it, the device does the same once a day by
+// itself: see `crates/gluur-update/src/releases.rs`.
 //
 // Nobody signs the list, so it is not trusted. We take versions, names of boards and nothing else from it, show them as text, and make the
 // link ourselves. An update still needs the right signature, which the device checks.
@@ -63,12 +64,15 @@ export function news(list, device) {
     if ((v.before.length || s.before.length) && !running.includes("-")) continue;
     if (!isNewer(version, running) || isNewer(device.version, server)) continue;
     const old = best[kind];
-    if (!old || isNewer(version, old.version)) best[kind] = { kind, version, server, link: PAGE + version };
+    if (!old || isNewer(version, old.version)) best[kind] = { kind, version, server, link: linkTo(version) };
   }
   const { system, server } = best;
   if (system && server && !isNewer(server.version, system.server)) return [system];
   return [system, server].filter((r) => r !== undefined);
 }
+
+/** The page about it. @param {string} version */
+export const linkTo = (version) => PAGE + encodeURIComponent(version);
 
 /** Reads the list. @param {Device} device */
 export async function look(device) {

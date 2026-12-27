@@ -14,6 +14,7 @@ pub mod import;
 mod jpeg;
 mod keys;
 mod live;
+mod look;
 mod mcp;
 mod media;
 mod network;
@@ -44,6 +45,7 @@ use cert::Certificate;
 use hub::{Hub, ToHub};
 
 pub use http::API;
+pub use look::HOUR;
 pub use rights::{Need, Rights};
 
 pub struct Config {
@@ -57,6 +59,8 @@ pub struct Config {
     pub control: OwnedFd,
     /// The name of the board, as in an update.
     pub board: String,
+    /// How long an hour is between two looks for updates. Only tests change it.
+    pub hour: std::time::Duration,
     /// What the starting process says about this version.
     pub info: gluur_update::link::Info,
     /// There is a role for the network settings.
@@ -81,6 +85,7 @@ struct App {
     desk: watch::Receiver<hub::Desk>,
     used: watch::Receiver<hub::Used>,
     updates: update::Updates,
+    look: look::Look,
     images: media::Images,
     network: network::Net,
     /// The tiny screen on the device.
@@ -214,6 +219,8 @@ async fn web(
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?.run());
     let (panel, panel_links) =
         panel::Panel::load(&config.state, config.screen, config.screen_button);
+    let (look, look_links) =
+        look::Look::load(&config.state, config.info, config.hour, control.clone());
     let app = Arc::new(App {
         auth,
         certificate: certificate.clone(),
@@ -222,6 +229,7 @@ async fn web(
         desk,
         used,
         updates: update::Updates::new(config.board, config.info, control.clone()),
+        look,
         images,
         network: network::Net::new(config.network),
         panel,
@@ -229,6 +237,8 @@ async fn web(
         agents: agent::Agents::new(),
     });
     tokio::spawn(panel::run(app.clone(), panel_links));
+    let looking = app.clone();
+    tokio::spawn(async move { looking.look.run(look_links).await });
     let router = http::router(app.clone());
     tokio::select! {
         r = http::serve(listener, certificate, router) => r,
@@ -259,6 +269,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
             Some(ToRole::Drive(fd)) => ToHub::DriveRole(stream(fd)?),
             Some(ToRole::Update(fd)) => {
                 app.updates.connected(stream(fd)?);
+                continue;
+            }
+            Some(ToRole::Look(fd)) => {
+                app.look.connected(stream(fd)?);
                 continue;
             }
             Some(ToRole::Net(fd)) => {

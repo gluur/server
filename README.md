@@ -120,6 +120,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Network settings and Wi-Fi | No | Yes |
 | Updates of the server and the way back | No | Yes, with test keys |
 | Updates of the whole system and the way back | No | Yes, with test keys |
+| Looking for updates | No | Yes, with a simulated site |
 | Screen on the device and its button | No | Yes, with a simulated display on a simulated bus |
 | Passkeys | No | Yes, with a simulated security key |
 
@@ -138,6 +139,7 @@ These limits are known:
 | `crates/gluur-usb` | The USB keyboard, mouse, and drive |
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
+| `crates/gluur-look` | The check for updates that the device does once a day, if you turn it on |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |

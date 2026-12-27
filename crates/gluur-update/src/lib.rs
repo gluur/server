@@ -5,6 +5,7 @@
 
 pub mod link;
 pub mod package;
+pub mod releases;
 pub mod systems;
 pub mod versions;
 
@@ -38,6 +39,11 @@ impl Version {
     /// Whether it is from exactly the commit of a tag. Only such ones are given to others.
     pub fn is_tagged(&self) -> bool {
         self.parts().2.is_none()
+    }
+
+    /// Whether it comes before a finished one, like 0.1.0-dev.2.
+    pub fn is_early(&self) -> bool {
+        self.parts().1.is_some()
     }
 }
 

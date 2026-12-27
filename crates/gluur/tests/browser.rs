@@ -3,6 +3,8 @@
 //! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
 
 mod common;
+#[path = "common/site.rs"]
+mod site;
 #[path = "common/updates.rs"]
 mod updates;
 
@@ -1644,8 +1646,11 @@ impl Tab {
 
 #[tokio::test]
 #[ignore = "needs a browser"]
-async fn only_the_browser_looks_for_updates_and_only_when_asked() {
-    let d = updates::Device::with_systems("60");
+async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
+    let site = site::Site::start(site::list(&json!([
+        { "kind": "system", "version": "1.4.0", "server": "9.0.0", "boards": ["sim"] }
+    ])));
+    let d = updates::Device::looking(&site.option(3_600_000));
     let mut t = Tab::empty(&[]).await;
     t.call(
         "Fetch.enable",
@@ -1719,29 +1724,30 @@ async fn only_the_browser_looks_for_updates_and_only_when_asked() {
     t.answer(200, "{\"format\":1,\"releases\":[]}").await;
     t.sees("There is nothing newer").await;
 
-    // From now on by itself, but only once a day.
+    // From now on the device does it by itself. The browser asks nobody.
+    assert_eq!(site.seen().questions, 0);
     t.click("#look-auto").await;
-    t.answer(200, &list.to_string()).await;
-    t.sees("There is something newer").await;
-    let reload = json!({});
-    t.call("Page.reload", reload.clone()).await;
+    t.sees("The device has not read the list yet").await;
+    t.js("new Promise((done) => setTimeout(done, 12000))").await;
+    t.call("Page.reload", json!({})).await;
     t.sees("1280 \u{d7} 720").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    t.js("localStorage.setItem('gluur-looked', Date.now() - 25 * 3600000)")
-        .await;
-    assert!(t.asked.is_empty(), "again on the same day");
-    t.call("Page.reload", reload.clone()).await;
-    t.answer(200, &list.to_string()).await;
     t.sees("Settings: update").await;
     t.click("#settings-open").await;
     t.unfold("#look").await;
+    t.sees("The device last read the list on").await;
+    t.sees("System 1.4.0 with version 9.0.0 of the server")
+        .await;
+    t.js("document.querySelector('#look-part').scrollIntoView()")
+        .await;
+    t.picture("look-device-light").await;
     t.click("#look-auto").await;
-    t.js("localStorage.setItem('gluur-looked', 0)").await;
-    t.call("Page.reload", reload).await;
-    t.sees("1280 \u{d7} 720").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    t.js("0").await;
-    assert!(t.asked.is_empty(), "it is off");
+    t.until("!document.body.innerText.includes('System 1.4.0')")
+        .await;
+    assert_eq!(
+        t.js("document.querySelector('#look-auto').checked").await,
+        false
+    );
+    assert!(t.asked.is_empty(), "the browser asked");
 
     // The page can reach nothing else outside, not even on the same site.
     for other in [

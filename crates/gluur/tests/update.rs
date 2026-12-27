@@ -62,7 +62,8 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         i,
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": false,
-            "system": null, "system_before": null, "system_failed": null, "why": null
+            "system": null, "system_before": null, "system_failed": null, "why": null,
+            "look": { "on": false, "worked": null, "found": [] }
         })
     );
     let (status, body) = install(&mut c, update("9.0.1")).await;
@@ -365,7 +366,8 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
         i,
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": true,
-            "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null
+            "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null,
+            "look": { "on": false, "worked": null, "found": [] }
         })
     );
     assert_eq!(put_system(&mut c, "1.2.0").await.1["error"], "trial");

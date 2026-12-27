@@ -305,7 +305,7 @@ async fn guard(request: Request, next: Next) -> Response {
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
-            // The browser can read the list of updates, when somebody asks for that. The device never connects to it. See `releases.js`.
+            // The browser can read the list of updates, when somebody asks for that. See `releases.js`.
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://gluur.github.io/updates.json; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
              trusted-types 'none'",
@@ -447,6 +447,7 @@ api! {
     put "/api/update" UPDATES => update;
     post "/api/update/permit" UPDATES => update_permit;
     post "/api/update/back" UPDATES => go_back;
+    post "/api/update/look" UPDATES => set_look;
     get "/api/images" Need::Any(Rights::DRIVE.and(Rights::IMAGES)) => images;
     post "/api/images" IMAGES => new_image;
     put "/api/images/{name}" IMAGES => image_part;
@@ -875,6 +876,7 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "system_before": name(i.system_before),
         "system_failed": name(i.system_failed.map(|f| f.version)),
         "why": i.system_failed.map(|f| f.why.name()),
+        "look": app.look.show(),
     });
     Json(info).into_response()
 }
@@ -914,6 +916,26 @@ async fn update(
     };
     let answer = json!({ "version": version.to_string(), "system": system });
     Ok(Json(answer).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct On {
+    on: bool,
+}
+
+/// Whether the device looks for updates by itself.
+async fn set_look(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<On>,
+) -> Result<Response, Refusal> {
+    if !app.look.set(b.on).map_err(|_| Denied::Storage)? {
+        return Err(Failed::Never.into());
+    }
+    let does = if b.on { "looks" } else { "does not look" };
+    who.log(&format!("the device {does} for updates by itself"));
+    Ok(Json(app.look.show()).into_response())
 }
 
 #[derive(Deserialize)]

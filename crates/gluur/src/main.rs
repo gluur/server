@@ -82,7 +82,7 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   For tests:
   --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
-  --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep device` makes one
+  --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep card make` makes one
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
   --screen-minute <ms>       a minute of the time until the tiny screen turns off; normally 60000
   --complete-every  pictures from one complete picture to the next; normally those of two seconds
@@ -103,7 +103,8 @@ Usage: gluur run --board <name> --state <folder> [options]
   --groups          `off`: hand each video packet to the kernel on its own
 
 As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105, screen 8106. The one that installs an update stays root, but
-without the special rights of root, and sees only the folder of the versions. For a new system it also gets the two places of the one that does
+without the special rights of root, and sees only the folder of the versions. The one that looks for updates, when that is on, is 8107 and
+runs only for that moment. For a new system it also gets the two places of the one that does
 not run, as open files.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
@@ -162,6 +163,8 @@ pub struct Options {
     /// Whose signatures count for updates.
     pub update_keys: Vec<PublicKey>,
     pub trial_time: Duration,
+    /// Where to look for updates in a test, and how long an hour is then.
+    pub look: Option<(gluur_look::Instead, Duration)>,
     /// The owner can change the network of the device.
     pub network: bool,
     pub network_trial: Duration,
@@ -206,7 +209,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut model_file = None;
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
     let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
-    let (mut no_images, mut systems) = (false, None);
+    let (mut no_images, mut systems, mut look) = (false, None, None);
     let (mut video_input, mut software_encoder) = (None, false);
     let (mut network, mut network_trial) = (None, gluur_net::TRIAL);
     let mut info = Info::default();
@@ -291,6 +294,11 @@ fn options(args: &[String]) -> Result<Options, String> {
                 let key = gluur_update::package::public_key(value);
                 keys.push(key.ok_or_else(|| format!("{name} must be 194 hexadecimal digits"))?);
             }
+            "--look-instead" if TEST_KEYS => {
+                look = Some(look_instead(value).ok_or_else(|| {
+                    format!("{name} must be <resolver>,<port>,<certificate file>,<ms of an hour>")
+                })?);
+            }
             "--trial-time" => {
                 trial_time = Duration::from_secs(number(name, value, 1, 86_400)?.into());
             }
@@ -368,6 +376,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         systems,
         update_keys: keys,
         trial_time,
+        look,
         info,
         filter,
         steps,
@@ -375,6 +384,20 @@ fn options(args: &[String]) -> Result<Options, String> {
         only,
         given,
     })
+}
+
+/// Only for builds for tests, so that a released program cannot be sent to another site.
+fn look_instead(text: &str) -> Option<(gluur_look::Instead, Duration)> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let [resolver, port, file, hour] = parts[..] else {
+        return None;
+    };
+    let instead = gluur_look::Instead {
+        resolver: resolver.parse().ok()?,
+        port: port.parse().ok()?,
+        root: std::fs::read(file).ok()?,
+    };
+    Some((instead, Duration::from_millis(hour.parse().ok()?)))
 }
 
 /// Opens the record of the steps, if there is one.

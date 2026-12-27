@@ -89,18 +89,27 @@ pub struct Device {
 
 impl Device {
     pub fn start(trial: &str) -> Self {
-        Self::new(trial, None)
+        Self::new(trial, None, None)
     }
 
     /// With two systems. The version of the first is 1.0.0.
     pub fn with_systems(trial: &str) -> Self {
+        Self::with_card(trial, None)
+    }
+
+    /// With two systems, and a site for the list of updates.
+    pub fn looking(site: &str) -> Self {
+        Self::with_card("60", Some(site))
+    }
+
+    fn with_card(trial: &str, site: Option<&str>) -> Self {
         let card = Dir::new();
         systems::make(&card.0, "1.0.0", program()).unwrap();
         systems::boot(&card.0).unwrap();
-        Self::new(trial, Some(card))
+        Self::new(trial, Some(card), site)
     }
 
-    fn new(trial: &str, card: Option<Dir>) -> Self {
+    fn new(trial: &str, card: Option<Dir>, site: Option<&str>) -> Self {
         let versions = Dir::new();
         let public =
             [0, 1].map(|n| -> String { public(n).iter().map(|b| format!("{b:02x}")).collect() });
@@ -120,6 +129,9 @@ impl Device {
             "--listen",
             &listen,
         ];
+        if let Some(s) = site {
+            options.extend(["--look-instead", s]);
+        }
         let mut program = PathBuf::from(PROGRAM);
         if let Some(c) = &card {
             options.extend(["--systems", c.0.to_str().unwrap()]);

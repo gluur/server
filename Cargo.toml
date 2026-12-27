@@ -21,6 +21,7 @@ board-sg2002 = { path = "crates/board-sg2002" }
 board-v4l2 = { path = "crates/board-v4l2" }
 board-sim = { path = "crates/board-sim" }
 gluur-core = { path = "crates/gluur-core" }
+gluur-look = { path = "crates/gluur-look" }
 gluur-net = { path = "crates/gluur-net" }
 gluur-web = { path = "crates/gluur-web" }
 gluur-rtc = { path = "crates/gluur-rtc" }
