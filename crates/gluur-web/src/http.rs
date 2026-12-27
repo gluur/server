@@ -368,6 +368,7 @@ const ASSETS: &[Asset] = assets! {
     "/releases.js" "releases.js" "text/javascript; charset=utf-8",
     "/users.js" "users.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
+    "/icon-small.svg" "icon-small.svg" "image/svg+xml",
     "/wordmark.svg" "wordmark.svg" "image/svg+xml",
 };
 

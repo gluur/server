@@ -1212,8 +1212,11 @@ async fn the_eyes_say_why_there_is_no_picture() {
     t.key("rawKeyDown", "KeyA", "a", 0).await;
     recorded(&server, "keyboard 00 04");
     t.key("keyUp", "KeyA", "a", 0).await;
-    let pupil = "document.querySelector('.peek__pupils circle').style.transform";
-    t.until(&format!("document.querySelector('#peek').matches('.peek--follow') && {pupil}.startsWith('translate(-')")).await;
+    let look = "document.querySelector('.peek__pupils').style.getPropertyValue('--to-x')";
+    t.until(&format!(
+        "document.querySelector('#peek').matches('.peek--follow') && {look} < 0"
+    ))
+    .await;
     t.picture("eyes-awake").await;
 
     // From one card to the other without anything in between.

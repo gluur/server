@@ -210,28 +210,28 @@ fn eyes(m: &mut Mono, l: &Layout, k: &Keeper) {
     let (viewers, used) = k
         .seen
         .map_or((0, false), |s| (s.viewers, s.control.is_some()));
-    let (w, h, gap, y) = if l.large {
-        (45, 43, 11, l.at(0, 3))
+    let eye = if l.large {
+        &crate::eyes::LARGE
     } else {
-        (23, 19, 3, l.at(2, 0))
+        &crate::eyes::SMALL
     };
     let open = viewers > 0 || used;
-    let left = (m.width() - 2 * w - gap) / 2;
-    for x in [left, left + w + gap] {
-        let eye = Rect::new(x, y, w, h);
-        d::ellipse(m, eye, true);
+    let left = (m.width() - 2 * eye.width - eye.gap) / 2;
+    for x in [left, left + eye.width + eye.gap] {
+        let mut part = |(y, art): (i32, &[&str]), lower: i32| {
+            d::stamp(m, x, l.top + y + lower, &Mono::from_art(art), true);
+        };
+        part(eye.u, 0);
         if !open {
-            // Only the lower edge is left.
-            d::ellipse(m, Rect::new(x, y - 2, w, h), false);
-            m.fill(Rect::new(x, y, w, h * 6 / 10), false);
+            // Relaxed eyebrows, a little lower.
+            part(eye.brow, l.at(1, 2) - l.top);
+            part(eye.lid, 0);
             continue;
         }
-        let p = (h / 2) | 1;
-        let aside = if used { (w - p) / 2 - 2 } else { 0 };
-        let (px, py) = (x + (w - p) / 2 + aside, y + (h - p) / 2);
-        d::ellipse(m, Rect::new(px, py, p, p), false);
-        let shine = if l.large { 4 } else { 2 };
-        m.fill(Rect::new(px + p * 6 / 10, py + p / 4, shine, shine), true);
+        part(eye.brow, 0);
+        let (px, py, w, h) = eye.pupil;
+        let px = px + if used { eye.aside } else { 0 };
+        d::ellipse(m, Rect::new(x + px, l.top + py, w, h), true);
     }
     let text = match (used, viewers) {
         (true, _) => "IN CONTROL".into(),

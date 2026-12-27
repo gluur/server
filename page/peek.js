@@ -31,34 +31,34 @@ export class Peek {
   }
 }
 
-// The eyes follow the pointer or a finger. Without one, the CSS lets them look around.
-// People who asked their system for less motion get still eyes.
+// The eyes and the eyebrows follow the pointer or a finger. Without one, the CSS lets them look around.
+// People who asked their system for less motion get a still face.
 /** @param {HTMLElement} card @returns {() => void} */
 function followPointer(card) {
-  const svg = /** @type {SVGSVGElement} */ (card.querySelector(".peek__eyes"));
-  const pupils = /** @type {SVGCircleElement[]} */ ([...card.querySelectorAll(".peek__pupils circle")]);
+  const find = (/** @type {string} */ name) => /** @type {SVGElement} */ (card.querySelector(name));
+  const svg = find(".peek__eyes"), pupils = find(".peek__pupils"), left = find(".peek__brow--left"), right = find(".peek__brow--right");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const at = { x: 0, y: 0 };
-  let frame = 0, rest = 0;
+  let frame = 0;
+
+  /** @param {SVGElement} part @param {"x" | "y"} way @param {number} value */
+  const to = (part, way, value) => part.style.setProperty(`--to-${way}`, value.toFixed(1));
 
   function draw() {
     frame = 0;
-    const box = svg.getBoundingClientRect(), unit = box.width / 268;
-    for (const pupil of pupils) {
-      const cx = pupil.cx.baseVal.value, cy = pupil.cy.baseVal.value;
-      let x = ((at.x - box.left) / unit - cx) * .16, y = ((at.y - box.top) / unit - cy) * .22;
-      // Stay inside the u: straight sides at the top, a half circle at the bottom, which begins 8 below the middle of the pupil.
-      x = Math.max(-18, Math.min(18, x));
-      y = Math.max(-46, y);
-      const low = Math.hypot(x, y - 8);
-      if (y > 8 && low > 18) { x *= 18 / low; y = 8 + (y - 8) * 18 / low; }
-      pupil.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-    }
+    // The middle between the eyes is 158 from the left and 150 from the top. The whole picture is 316 wide.
+    const box = svg.getBoundingClientRect(), unit = box.width / 316;
+    const x = Math.max(-11, Math.min(11, ((at.x - box.left) / unit - 158) * .06));
+    const y = Math.max(-13, Math.min(30, ((at.y - box.top) / unit - 150) * .12));
+    // Up: both eyebrows go up. To a side: the eyebrow on that side. Down: both sink a little.
+    const both = y < 0 ? -y * 1.15 : -y / 5, side = Math.abs(x) * .9;
+    to(pupils, "x", x); to(pupils, "y", y);
+    to(left, "y", -Math.min(18, both + (x < 0 ? side : 0)));
+    to(right, "y", -Math.min(18, both + (x > 0 ? side : 0)));
   }
   /** @param {PointerEvent} e */
   function move(e) {
     if (still.matches) return;
-    clearTimeout(rest);
     // A locked pointer has no position, only movement.
     if (document.pointerLockElement) {
       at.x = Math.max(0, Math.min(innerWidth, at.x + e.movementX)); at.y = Math.max(0, Math.min(innerHeight, at.y + e.movementY));
@@ -67,20 +67,14 @@ function followPointer(card) {
     frame ||= requestAnimationFrame(draw);
   }
   function leave() {
-    if (!card.classList.contains("peek--follow")) return;
     cancelAnimationFrame(frame); frame = 0;
-    for (const pupil of pupils) pupil.style.transform = "translate(0px, 9px)";
-    clearTimeout(rest);
-    rest = setTimeout(() => { card.classList.remove("peek--follow"); for (const pupil of pupils) pupil.style.transform = ""; }, 200);
+    card.classList.remove("peek--follow");
+    for (const part of [pupils, left, right]) { part.style.removeProperty("--to-x"); part.style.removeProperty("--to-y"); }
   }
   const lifted = (/** @type {PointerEvent} */ e) => { if (e.pointerType !== "mouse") leave(); };
   const stop = new AbortController(), on = { passive: true, signal: stop.signal };
   addEventListener("pointermove", move, on); addEventListener("pointerdown", move, on);
   addEventListener("pointerup", lifted, on); addEventListener("pointercancel", leave, on);
   document.documentElement.addEventListener("pointerleave", leave, on);
-  return () => {
-    stop.abort(); clearTimeout(rest); cancelAnimationFrame(frame);
-    card.classList.remove("peek--follow");
-    for (const pupil of pupils) pupil.style.transform = "";
-  };
+  return () => { stop.abort(); leave(); };
 }
