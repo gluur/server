@@ -49,7 +49,7 @@ and as root in virtual machines (x86-64 and riscv64). All keys in the tests are 
 - A released program takes no other keys than the built-in ones. The option `--update-key` exists only in builds for tests (`out/test/`, feature `test-keys`).
 - A folder of versions or images that is missing, damaged or read-only does not keep the server from starting. The page says what is missing.
 
-**Rules for later versions.** The launcher in the image is old, so `gluur serve`, the texts in `link.rs` and the options in the image must stay valid. A version must leave the
+**Rules for later versions.** The launcher in the image may be older, so `gluur serve`, the texts in `link.rs` and the options in the image must stay valid. A version must leave the
 files in the state folder so that the one before can still read them.
 
 ## Tests
@@ -70,7 +70,7 @@ new one emptied it a moment later. With only those lines, 4 of 300 tries went wr
 
 ## What an update covers
 
-Only the server, not the system. The keys that sign releases do not exist yet, so `KEYS` is empty and a normal build installs nothing.
+This file is about the server. For the whole system, see `system-updates.md`. The keys that sign releases do not exist yet, so `KEYS` is empty and a normal build installs nothing.
 
 ## Partitions
 

@@ -32,6 +32,12 @@ printf '#!/bin/sh\nexit 1\n' > "$W/broken"
 openssl dgst -sha384 -sign "$W/offline.pem" -out "$W/sig" "$W/tosign"
 "$S" finish "$W/tosign" "$W/sig" "$W/offline.pub.pem" "$W/disk/tmp/test/next.update" $P
 "$S" test-pack "$W/key" 9.0.4 sim "$W/disk/tmp/test/late.update" $P
+# Whole systems for the simulated card. They say that their server is 9.0.0, but it is the same program.
+for v in 1.1.0 1.2.0; do
+    out/x86_64/gluur-peep card parts $v $P "$W/kernel" "$W/system"
+    "$S" test-pack "$W/key" --system $v 9.0.0 sim "$W/disk/tmp/test/system-$v.update" "$W/kernel" "$W/system"
+done
+rm "$W/kernel" "$W/system"
 cat > "$W/disk/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -171,6 +177,22 @@ V=/tmp/test/small/versions; : >up.txt; begin; says 1 'web: listening'
 if ./gluur-peep $A update good.update | grep '"error":"no-room"' >/dev/null; then echo "ok    it does not fit"; else echo "FAIL  not refused"; fi
 if [ -e $V/0.0.9/gluur ] && [ "$(ls $V)" = 0.0.9 ]; then echo "ok    nothing was changed"; else echo "FAIL  $(ls $V)"; fi
 kill $P; none
+echo "== two systems on the card"
+umount small; rm -f gluur-peep.password; now=$(./gluur --version | cut -d" " -f2)
+./gluur-peep card make card 1.0.0 gluur-test
+# Starts the device: what the boot loader does, and then the server of that system.
+device() { : >up.txt; ./gluur-peep card start card; card/program run --board sim --state card-state --systems /tmp/test/card --versions /tmp/test/card-versions --update-key "$(cat update.pub)" --trial-time 60 --listen $A >>up.txt 2>&1 & P=$!; says 1 'web: listening'; }
+# The server asks for a restart of the device, and ends.
+restarts() { n=0; until [ -e card/restart ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done; if [ -e card/restart ]; then echo "ok    the device restarts"; else echo "FAIL  no restart"; kill $P; fi; wait $P; n=0; while ps | grep -q '[c]ard-versions'; do [ $n = 20 ] && break; sleep 1; n=$((n + 1)); done; [ $n -lt 20 ] || echo "FAIL  a process is left"; }
+runs() { if ./gluur-peep $A api GET /api/update | grep "\"system\":\"$1\"" >/dev/null; then echo "ok    system $1 runs"; else echo "FAIL  not system $1"; fi; }
+device; runs 1.0.0
+./gluur-peep $A update system-1.1.0.update; restarts
+device; ./gluur-peep $A visit "$now"; says 1 'the new system works and stays'; runs 1.1.0
+# The power goes before anybody has used the next one. The way back is the one that was kept.
+./gluur-peep $A update system-1.2.0.update; restarts
+device; kill -9 $P; wait $P; sleep 3; device; runs 1.1.0
+./gluur-peep $A api GET /api/update | grep -o '"system_failed":"1.2.0"' || echo "FAIL  it does not say why"
+kill $P; wait $P; cat up.txt; ls -ln card card-versions
 echo "== end"
 poweroff -f
 INIT

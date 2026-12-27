@@ -52,6 +52,7 @@ label { font-weight: 600; margin-top: 1rem; margin-bottom: .25rem; }
 .print { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 #offline .main, #card .main, #restart .main { margin-top: 1.5rem; }
 #restart progress { width: 100%; margin-top: 1.5rem; }
+#update progress { width: 100%; }
 details { margin-top: .75rem; }
 summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: pointer; }
 .brand { display: flex; align-items: center; gap: .75rem; margin-bottom: 2.5rem; }
@@ -194,3 +195,6 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 #login-code-part { margin-top: 1rem; }
 #codes-key { overflow-wrap: anywhere; }
 @media (max-width: 24rem) { .recovery { columns: 1; } }
+#look-part > * + * { margin-top: .75rem; }
+#look-list { padding-left: 1.25rem; }
+#look-list a { color: inherit; }

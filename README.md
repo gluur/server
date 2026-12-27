@@ -118,7 +118,8 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins, and with a simulated ATX board of the JetKVM |
 | Network settings and Wi-Fi | No | Yes |
-| Updates and the way back | No | Yes, with test keys |
+| Updates of the server and the way back | No | Yes, with test keys |
+| Updates of the whole system and the way back | No | Yes, with test keys |
 | Screen on the device and its button | No | Yes, with a simulated display on a simulated bus |
 | Passkeys | No | Yes, with a simulated security key |
 

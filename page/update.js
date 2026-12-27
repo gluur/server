@@ -1,69 +1,247 @@
 // @ts-check
-// The version of the device, updates, and the way back.
+// The versions on the device, updates, and the way back.
 
 import { call, problem } from "./api.js";
 import { get } from "./dom.js";
+import { look } from "./releases.js";
 
-/** How long the restart may take before we say that something is wrong. */
-const RESTART = 90000;
+/** How long a restart may take before we say that something is wrong: of the server, and of the whole device. The device needs two when a
+ * new system does not start. */
+const RESTART = { server: 90000, system: 300000 };
+const DAY = 86400000;
+/** What this browser remembers: whether it looks for updates by itself, when it did, and the last problem that it has shown. */
+const AUTO = "gluur-look";
+const LOOKED = "gluur-looked";
+const SHOWN = "gluur-shown";
+
+/** @param {string} id */
+const part = (id) => get(id, HTMLElement);
+/** @type {import("./releases.js").Device & Record<string, any>} */
+let device = { board: "", version: "", system: null };
+
+/** Some browsers refuse to store anything. Then nothing is remembered. @param {string} name @param {string | null} [value] a new one */
+function kept(name, value) {
+  try {
+    if (value === null) localStorage.removeItem(name);
+    else if (value !== undefined) localStorage.setItem(name, value);
+    return localStorage.getItem(name);
+  } catch {
+    return null;
+  }
+}
 
 /**
+ * What an update says about itself, only to explain it. The device checks everything.
+ * @param {File} file
+ * @returns {Promise<{ version: string, system: string | null, boards: string[] } | null>}
+ */
+async function read(file) {
+  const start = new TextEncoder().encode("GLUUR UPDATE 1\n");
+  const head = new Uint8Array(await file.slice(0, 80000).arrayBuffer());
+  const at = start.length + 4 + 96;
+  if (head.length < at || start.some((b, i) => head[i] !== b)) return null;
+  const length = new DataView(head.buffer).getUint32(start.length);
+  const text = new TextDecoder().decode(head.subarray(at, at + length)).split("[[")[0];
+  /** @param {string} name */
+  const word = (name) => new RegExp(`^${name} = "([0-9A-Za-z.+-]{1,64})"$`, "m").exec(text)?.[1] ?? null;
+  const version = word("version");
+  const boards = [...(/^boards = \[(.*)\]$/m.exec(text)?.[1] ?? "").matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+  return version === null ? null : { version, system: word("system"), boards };
+}
+
+/** Explains the chosen file. Returns the text of a problem, or nothing. */
+export async function explain() {
+  const file = get("update-file", HTMLInputElement).files?.[0];
+  const text = part("update-about");
+  text.textContent = "";
+  text.hidden = true;
+  if (!file) return "";
+  const u = await read(file).catch(() => null);
+  if (!u) return "This file is not an update for Gluur.";
+  if (!u.boards.includes(device.board)) return "This update is for another device.";
+  if (u.system && !device.system) return "This update replaces the whole system. This device can only get a new version of the server.";
+  text.textContent = u.system
+    ? `This is system ${u.system}, with version ${u.version} of the server. The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Log in within 10 minutes afterwards, or the old system comes back.`
+    : `This is version ${u.version} of the server. The device does not restart, only the server does: picture, keyboard and mouse are gone for some seconds. The computer keeps running. Log in within 10 minutes afterwards, or the old version comes back.`;
+  text.hidden = false;
+  return "";
+}
+
+/** @param {string} text empty: nothing is going on @param {number} [share] of 1, if it is known */
+function step(text, share) {
+  const bar = get("update-bar", HTMLProgressElement);
+  part("update-step").textContent = text;
+  bar.hidden = !text;
+  if (share === undefined) bar.removeAttribute("value");
+  else bar.value = share;
+}
+
+/**
+ * `fetch` does not say how much it has sent.
  * @param {string} permit
  * @param {File} file
  * @returns {Promise<import("./api.js").Reply>}
  */
-async function send(permit, file) {
-  try {
-    const headers = { "Content-Type": "application/octet-stream", "Update-Permit": permit };
-    const r = await fetch("/api/update", { method: "PUT", headers, body: file, signal: AbortSignal.timeout(900000) });
-    const data = await r.json().catch(() => ({}));
-    return { ok: r.ok, data, error: r.ok ? "" : data.error || "other", seconds: 0 };
-  } catch {
-    return { ok: false, data: {}, error: "offline", seconds: 0 };
+function send(permit, file) {
+  return new Promise((done) => {
+    const r = new XMLHttpRequest();
+    const failed = () => done({ ok: false, data: {}, error: "offline", seconds: 0 });
+    r.open("PUT", "/api/update");
+    r.setRequestHeader("Content-Type", "application/octet-stream");
+    r.setRequestHeader("Update-Permit", permit);
+    r.timeout = 3600000;
+    r.upload.onprogress = (e) => step("Sending the update\u2026", e.loaded / e.total);
+    r.upload.onload = () => step("The device checks what it has stored\u2026");
+    r.onload = () => {
+      let data = {};
+      try {
+        data = JSON.parse(r.responseText);
+      } catch { /* It has no more to say than its number. */ }
+      const ok = r.status === 200;
+      done({ ok, data, error: ok ? "" : /** @type {any} */ (data).error || "other", seconds: 0 });
+    };
+    r.onerror = failed;
+    r.ontimeout = failed;
+    r.onabort = failed;
+    r.send(file);
+  });
+}
+
+/** Why a system did not stay. @param {string} version @param {string} why */
+function reason(version, why) {
+  switch (why) {
+    case "start": return `System ${version} did not start, so this one came back.`;
+    case "restart": return `The device restarted before anybody used system ${version}, so this one came back.`;
+    case "unused": return `Nobody logged in to system ${version} in time, so this one came back.`;
+    case "ended": return `The server in system ${version} stopped working, so this one came back.`;
+    default: return `System ${version} cannot be started any more, so the device uses this one. Install an update to replace it.`;
   }
 }
 
-/** Shows the version. @returns {Promise<import("./api.js").Reply>} */
+/** What went wrong with the last updates. */
+function failures() {
+  const { failed, system_failed, why } = device;
+  const texts = [];
+  if (system_failed) texts.push(reason(system_failed, why));
+  if (failed) texts.push(`Version ${failed} did not work or was not used in time, so this version came back.`);
+  return texts.join(" ");
+}
+
+/** Shows the versions. @returns {Promise<import("./api.js").Reply>} */
 export async function showVersion() {
   const r = await call("GET", "/api/update");
   if (!r.ok) return r;
-  const { version, before, failed, possible, damaged } = r.data;
-  get("update-version", HTMLElement).textContent = `This device runs version ${version}.`;
-  const text = get("update-failed", HTMLElement);
-  text.textContent = failed ? `Version ${failed} did not work or was not used in time, so this version came back.` : "";
-  text.hidden = !failed;
-  get("update-part", HTMLElement).hidden = !possible;
-  const never = get("update-never", HTMLElement);
+  device = r.data;
+  const { version, before, possible, damaged, system, system_before, trial } = r.data;
+  part("update-version").textContent = system
+    ? `This device runs system ${system} with version ${version} of the server.`
+    : `This device runs version ${version}.`;
+  const text = part("update-failed");
+  text.textContent = failures();
+  text.hidden = !text.textContent;
+  part("update-trial").hidden = !trial;
+  part("update-part").hidden = !possible;
+  const never = part("update-never");
   never.hidden = possible;
   never.textContent = damaged
     ? "The storage for updates is missing or damaged, so the version of the system image runs. It may be older than the one that you installed."
     : "Updates are not set up on this device.";
-  get("back-part", HTMLElement).hidden = !before;
-  get("back-button", HTMLElement).textContent = `Go back to version ${before}`;
+  part("back-part").hidden = !before;
+  part("back-button").textContent = `Go back to version ${before}`;
+  part("system-back-part").hidden = !system_before;
+  part("system-back-button").textContent = `Go back to system ${system_before}`;
+  part("look-part").hidden = !possible;
+  get("look-auto", HTMLInputElement).checked = kept(AUTO) === "1";
+  explain();
+  step("");
   return r;
 }
 
-/** Installs an update. Returns the text of a problem, or nothing. @param {File} file @param {string} password */
-export async function install(file, password) {
-  const p = await call("POST", "/api/update/permit", { password });
-  if (!p.ok) return problem(p, "The password is not right.");
-  const r = await send(p.data.permit, file);
-  return r.ok ? "" : problem(r, "This took too long. Try again.");
+/** Whether an update has failed that this browser has not shown yet. Each one is shown once. */
+export async function hasFailed() {
+  if (!(await showVersion()).ok) return false;
+  const { failed, system_failed, why } = device;
+  const what = failures() ? [failed, system_failed, why].join(" ") : null;
+  if (what === kept(SHOWN)) return false;
+  kept(SHOWN, what);
+  return what !== null;
 }
 
-/** Goes back to the version before. Returns the text of a problem, or nothing. @param {string} password */
-export async function goBack(password) {
-  const r = await call("POST", "/api/update/back", { password });
+/**
+ * Installs an update. Returns the text of a problem, or whether the whole device restarts now.
+ * @param {File} file @param {string} password
+ * @returns {Promise<{ problem: string, system: boolean }>}
+ */
+export async function install(file, password) {
+  const p = await call("POST", "/api/update/permit", { password });
+  if (!p.ok) return { problem: problem(p, "The password is not right."), system: false };
+  step("Sending the update\u2026", 0);
+  const r = await send(p.data.permit, file);
+  step("");
+  return { problem: r.ok ? "" : problem(r, "This took too long. Try again."), system: r.data.system === true };
+}
+
+/** Goes back to the version or the system before. Returns the text of a problem, or nothing. @param {string} password @param {boolean} system */
+export async function goBack(password, system) {
+  const r = await call("POST", "/api/update/back", { password, system });
   return r.ok ? "" : problem(r, "The password is not right.");
 }
 
-/** Waits for the restart: all sessions have ended when the device answers again. */
-export async function restarted() {
-  const end = Date.now() + RESTART;
+/** Waits for the restart: all sessions have ended when the device answers again. @param {boolean} system the whole device restarts */
+export async function restarted(system) {
+  const end = Date.now() + (system ? RESTART.system : RESTART.server);
   while (Date.now() < end) {
     await new Promise((done) => setTimeout(done, 1000));
     const r = await call("GET", "/api/state");
     if (r.ok && !r.data.signedIn) return true;
   }
   return false;
+}
+
+// ---- Looking for updates ----
+
+/** @param {string} text @param {import("./releases.js").Release[]} [found] */
+function showNews(text, found = []) {
+  part("look-text").textContent = text;
+  part("look-list").replaceChildren(...found.map((r) => {
+    const [item, a] = [document.createElement("li"), document.createElement("a")];
+    a.href = r.link;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = r.kind === "system" ? `System ${r.version} with version ${r.server} of the server` : `Version ${r.version} of the server`;
+    item.append(a);
+    return item;
+  }));
+  part("settings-news").hidden = !found.length;
+}
+
+/** Reads the list of updates now. */
+export async function lookNow() {
+  showNews("Looking\u2026");
+  try {
+    const found = await look(device);
+    kept(LOOKED, String(Date.now()));
+    showNews(found.length ? "There is something newer. Download the file for this device, and install it above." : "There is nothing newer.", found);
+  } catch {
+    showNews("The list of updates cannot be read. Your browser needs a connection to the internet for that.");
+  }
+}
+
+/** Looks by itself, if this browser should, and did not in the last 24 hours. */
+export async function lookSometimes() {
+  const last = Number(kept(LOOKED) ?? 0);
+  // A clock that was wrong must not stop it for years.
+  if (kept(AUTO) !== "1" || Math.abs(Date.now() - last) < DAY) return;
+  if (!device.version && !(await showVersion()).ok) return;
+  if (!device.possible) return;
+  // Also when it does not work: one try a day.
+  kept(LOOKED, String(Date.now()));
+  await lookNow();
+}
+
+/** @param {boolean} on */
+export function setLook(on) {
+  kept(AUTO, on ? "1" : null);
+  kept(LOOKED, null);
+  if (on) lookSometimes();
 }

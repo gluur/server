@@ -87,6 +87,28 @@ fn a_release_is_signed_by_openssl() {
     );
     assert!(!f.sign("test-key daily.pem").0);
 
+    // A whole system. The way of the signature is the same.
+    let (ok, text) =
+        f.sign("prepare --system 2.0.0 1.2.3 nanokvm-cube s.tosign program other");
+    assert!(ok, "{text}");
+    f.openssl("dgst -sha384 -sign daily.pem -passin pass:for-this-test -out s.sig s.tosign");
+    for bad in [
+        "prepare --system 2.0.0 1.2.3 nanokvm-cube x.tosign program",
+        "prepare --system 2.0.0 1.2.3 nanokvm-cube x.tosign program other program",
+        "prepare --system 2.0 1.2.3 nanokvm-cube x.tosign program other",
+        "finish s.tosign s.sig daily.pub.pem s.update other program",
+        "finish s.tosign s.sig daily.pub.pem s.update program",
+        "finish u.tosign s.sig daily.pub.pem s.update program",
+    ] {
+        assert!(!f.sign(bad).0, "{bad}");
+        assert!(!f.there("s.update") && !f.there("x.tosign"), "{bad}");
+    }
+    let (ok, text) = f.sign("finish s.tosign s.sig daily.pub.pem s.update program other");
+    assert!(
+        ok && text.contains("system 2.0.0 with version 1.2.3 for nanokvm-cube"),
+        "{text}"
+    );
+
     // Other keys are refused, not misread.
     f.openssl("genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out small.pem");
     f.openssl("pkey -in small.pem -pubout -out small.pub.pem");

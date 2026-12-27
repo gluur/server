@@ -13,7 +13,7 @@ import { Live } from "./live.js";
 import { fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyLogin } from "./passkeys.js";
-import { goBack, install, restarted, showVersion } from "./update.js";
+import { explain, goBack, hasFailed, install, lookNow, lookSometimes, restarted, setLook, showVersion } from "./update.js";
 import { closeUser, listUsers, sendUser, setMe } from "./users.js";
 
 const door = get("door", HTMLElement);
@@ -67,6 +67,7 @@ async function start() {
   if (!r.data.signedIn) return show(login);
   enter(r.data.user);
   openLive();
+  if (may("updates")) aboutUpdates();
 }
 
 /** @type {import("./users.js").Me} Whoever is logged in. */
@@ -484,6 +485,15 @@ async function confirmNetwork() {
   get("network", HTMLElement).scrollIntoView();
 }
 
+/** An update that did not stay is shown once, because nobody would look for that. */
+async function aboutUpdates() {
+  if ((await hasFailed()) && !settings.open && !livePage.hidden) {
+    openSettings();
+    get("version", HTMLElement).scrollIntoView();
+  }
+  await lookSometimes();
+}
+
 for (const [id, send] of /** @type {const} */ ([["wired", sendWired], ["wifi", sendWifi], ["wifi-off", sendWifiOff]])) {
   onSubmit(get(id, HTMLFormElement), async () => {
     const text = await send();
@@ -619,17 +629,17 @@ onSubmit(get("certificate", HTMLFormElement), async () => {
 onSubmit(get("certificate-reset", HTMLFormElement), async () =>
   newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));
 
-/** The device starts another version. @param {string} title @param {string} text */
-async function restarting(title, text) {
+/** Another version or another system starts. @param {string} title @param {string} text @param {boolean} system */
+async function restarting(title, text, system) {
   get("restart-title", HTMLElement).textContent = title;
   get("restart-text", HTMLElement).textContent = text;
   get("restart-bar", HTMLElement).hidden = false;
   get("restart-button", HTMLElement).hidden = true;
   show(restart);
   // The other version has another page too.
-  if (await restarted()) return location.reload();
+  if (await restarted(system)) return location.reload();
   get("restart-title", HTMLElement).textContent = "The device does not answer yet";
-  get("restart-text", HTMLElement).textContent = "If the new version does not work, the old one comes back by itself. That can take 10 minutes.";
+  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take 10 minutes and one more restart.";
   get("restart-bar", HTMLElement).hidden = true;
   get("restart-button", HTMLElement).hidden = false;
 }
@@ -638,16 +648,40 @@ get("restart-button", HTMLButtonElement).addEventListener("click", () => locatio
 onSubmit(get("update", HTMLFormElement), async () => {
   const file = get("update-file", HTMLInputElement).files?.[0];
   if (!file) return "Choose a file.";
-  const text = await install(file, value("update-password"));
-  if (!text) restarting("Starting the new version\u2026", "Log in again afterwards. Otherwise the old version comes back after 10 minutes.");
-  return text;
+  const wrong = await explain();
+  if (wrong) return wrong;
+  const { problem, system } = await install(file, value("update-password"));
+  if (!problem && system) restarting("The device restarts with the new system\u2026", "That takes about a minute, and the computer keeps running. Log in again afterwards. Otherwise the old system comes back after 10 minutes.", true);
+  else if (!problem) restarting("Starting the new version\u2026", "Log in again afterwards. Otherwise the old version comes back after 10 minutes.", false);
+  return problem;
+});
+get("update-file", HTMLInputElement).addEventListener("change", async () => {
+  /** @type {HTMLElement} */ (get("update", HTMLFormElement).querySelector(".problem")).textContent = await explain();
 });
 
 onSubmit(get("back", HTMLFormElement), async () => {
-  const text = await goBack(value("back-password"));
-  if (!text) restarting("Starting the version before\u2026", "Log in again afterwards.");
+  const text = await goBack(value("back-password"), false);
+  if (!text) restarting("Starting the version before\u2026", "Log in again afterwards.", false);
   return text;
 });
+
+onSubmit(get("system-back", HTMLFormElement), async () => {
+  const text = await goBack(value("system-back-password"), true);
+  if (!text) restarting("The device restarts with the system before\u2026", "That takes about a minute, and the computer keeps running. Log in again afterwards. Otherwise the system that ran until now comes back after 10 minutes.", true);
+  return text;
+});
+
+get("look", HTMLButtonElement).addEventListener("click", async () => {
+  const button = get("look", HTMLButtonElement);
+  button.disabled = true;
+  await lookNow();
+  button.disabled = false;
+});
+get("look-auto", HTMLInputElement).addEventListener("change", (e) => setLook(/** @type {HTMLInputElement} */ (e.target).checked));
+// Only while somebody who may install updates has the page open.
+setInterval(() => {
+  if (may("updates") && !livePage.hidden) lookSometimes();
+}, 3600000);
 
 onSubmit(get("codes-new", HTMLFormElement), () => beginCodes(value("codes-new-password")));
 onSubmit(get("codes-check", HTMLFormElement), () => turnOnCodes(value("codes-code")));

@@ -305,7 +305,7 @@ async fn guard(request: Request, next: Next) -> Response {
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
-            // The browser can read the list of updates, when somebody asks for that. The device never connects to it. See `updates.js`.
+            // The browser can read the list of updates, when somebody asks for that. The device never connects to it. See `releases.js`.
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://gluur.github.io/updates.json; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
              trusted-types 'none'",
@@ -363,6 +363,7 @@ const ASSETS: &[Asset] = assets! {
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
     "/update.js" "update.js" "text/javascript; charset=utf-8",
+    "/releases.js" "releases.js" "text/javascript; charset=utf-8",
     "/users.js" "users.js" "text/javascript; charset=utf-8",
     "/icon.svg" "icon.svg" "image/svg+xml",
     "/wordmark.svg" "wordmark.svg" "image/svg+xml",

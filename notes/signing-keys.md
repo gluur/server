@@ -65,6 +65,14 @@ Write the two fingerprints down on paper, beside the offline key.
    gluur-sign prepare 1.2.3 nanokvm-cube update.tosign out/riscv64/gluur
    ```
 
+   For a whole system, give its version, the version of the server in it, and its two files:
+
+   ```bash
+   gluur-sign prepare --system 1.3.0 1.2.3 nanokvm-cube update.tosign KERNEL_FILE SYSTEM_FILE
+   ```
+
+   Step 3 then needs these two files instead of the program.
+
 2. Sign `update.tosign`, which is a short text, with openssl:
 
    ```bash

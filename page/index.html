@@ -79,7 +79,7 @@
       <button id="power-open" type="button" data-needs="power" popovertarget="power" hidden>Power</button>
       <button id="drive-open" type="button" data-needs="drive images" popovertarget="drive" hidden>Disk</button>
       <button id="fullscreen" type="button" data-needs="watch">Full screen</button>
-      <button id="settings-open" type="button">Settings</button>
+      <button id="settings-open" type="button">Settings<span id="settings-news" hidden>: update</span></button>
     </div>
   </header>
   <div id="stage" class="stage" tabindex="0" role="application" aria-label="Screen of the computer. Keys go to the computer. Press Ctrl, Alt, Shift and K to return to this page.">
@@ -498,21 +498,24 @@
     </details>
   </section>
 
-  <section data-needs="updates">
+  <section id="version" data-needs="updates">
     <h2>Version</h2>
     <p id="update-version"></p>
     <p id="update-failed" hidden></p>
+    <p id="update-trial" hidden>This is still a trial. It stays as soon as the page has a connection to the picture and the keyboard.</p>
     <p id="update-never" class="hint" hidden>Updates are not set up on this device.</p>
     <details id="update-part" hidden>
       <summary>Install an update</summary>
       <form id="update">
         <input type="text" name="username" autocomplete="username" hidden>
         <label for="update-file">Update file</label>
-        <input id="update-file" type="file" accept=".update" required aria-describedby="update-hint">
-        <p id="update-hint" class="hint">The device restarts, and the picture is gone for a moment. The computer keeps running. Log in within 10 minutes afterwards, or the old version comes back.</p>
+        <input id="update-file" type="file" accept=".update" required aria-describedby="update-about">
+        <p id="update-about" class="hint" role="status" hidden></p>
         <label for="update-password">Password</label>
         <input id="update-password" type="password" autocomplete="current-password" maxlength="200" required>
         <p class="problem" role="alert"></p>
+        <p id="update-step" class="hint" role="status"></p>
+        <progress id="update-bar" aria-labelledby="update-step" hidden></progress>
         <button class="main">Install</button>
       </form>
     </details>
@@ -525,6 +528,27 @@
         <p class="problem" role="alert"></p>
         <button id="back-button" class="main"></button>
       </form>
+    </details>
+    <details id="system-back-part" hidden>
+      <summary>Go back to the system before</summary>
+      <form id="system-back">
+        <input type="text" name="username" autocomplete="username" hidden>
+        <p class="hint">The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. Log in within 10 minutes afterwards.</p>
+        <label for="system-back-password">Password</label>
+        <input id="system-back-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <p class="problem" role="alert"></p>
+        <button id="system-back-button" class="main"></button>
+      </form>
+    </details>
+    <details id="look-part" hidden>
+      <summary>Look for updates</summary>
+      <p class="hint" id="look-hint">Your browser asks gluur.github.io for the list of updates. GitHub, which runs that site, sees the address of your browser. The device itself makes no connection, and nothing is installed by this.</p>
+      <button id="look" type="button" aria-describedby="look-hint">Look now</button>
+      <p id="look-text" role="status"></p>
+      <ul id="look-list"></ul>
+      <div class="choice">
+        <label><input id="look-auto" type="checkbox"><span>Look once a day<small>Only in this browser, and only while this page is open</small></span></label>
+      </div>
     </details>
   </section>
 

@@ -9,6 +9,7 @@ mod updates;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use common::{Dir, Output, PASSWORD, Server, code_of, eventually, lines};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -26,6 +27,8 @@ struct Tab {
     id: u64,
     /// Errors that the page or the browser reported.
     errors: Vec<String>,
+    /// Requests to other sites that wait for an answer, when the test wants to see them.
+    asked: Vec<Value>,
 }
 
 impl Drop for Tab {
@@ -86,6 +89,7 @@ impl Tab {
             session: String::new(),
             id: 0,
             errors: Vec::new(),
+            asked: Vec::new(),
         };
         let target = t
             .call("Target.createTarget", json!({ "url": "about:blank" }))
@@ -132,6 +136,9 @@ impl Tab {
                 }
                 assert!(m["error"].is_null(), "{method}: {}", m["error"]);
                 return m["result"].clone();
+            }
+            if m["method"] == "Fetch.requestPaused" {
+                self.asked.push(m["params"].clone());
             }
             let entry = &m["params"]["entry"];
             if m["method"] == "Runtime.exceptionThrown"
@@ -1469,7 +1476,24 @@ async fn a_person_installs_an_update_and_goes_back() {
     std::fs::write(&good, updates::update("9.0.1")).unwrap();
     std::fs::write(&bad, updates::signed("9.0.1", "sim", b"x", 2)).unwrap();
     t.unfold("#update").await;
+    // What it says is shown at once, but only the device knows whether that is true.
+    let text = folder.0.join("text.update");
+    std::fs::write(&text, "GLUUR UPDATE 1\nand nothing else").unwrap();
+    t.choose("#update-file", &text).await;
+    t.sees("This file is not an update for Gluur").await;
+    let other = folder.0.join("cube.update");
+    std::fs::write(&other, updates::signed("9.0.1", "nanokvm-cube", b"x", 0)).unwrap();
+    t.choose("#update-file", &other).await;
+    t.sees("This update is for another device").await;
+    let parts = updates::parts("9.0.1", b"x");
+    let other = folder.0.join("system.update");
+    std::fs::write(&other, updates::system("9.0.1", "9.0.1", "sim", parts, 0)).unwrap();
+    t.choose("#update-file", &other).await;
+    t.sees("This device can only get a new version of the server")
+        .await;
     t.choose("#update-file", &bad).await;
+    t.sees("The device does not restart, only the server does")
+        .await;
     t.write("#update-password", PASSWORD).await;
     t.click("#update button").await;
     t.sees("This update is not signed by the makers of Gluur")
@@ -1505,6 +1529,235 @@ async fn a_person_installs_an_update_and_goes_back() {
         "ERR_CONNECTION",
         "WebSocket",
         "ERR_EMPTY_RESPONSE",
+    ]);
+}
+
+/// The device restarts with a new system. Nobody can use the first one in time, and then the next one stays.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn a_person_updates_the_whole_system() {
+    let mut d = updates::Device::with_systems("8");
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    let folder = Dir::new();
+    let make = |version: &str| {
+        let file = folder.0.join(format!("system-{version}.update"));
+        let parts = updates::parts(version, updates::program());
+        std::fs::write(&file, updates::system(version, "9.0.0", "sim", parts, 0)).unwrap();
+        file
+    };
+    for version in ["1.1.0", "1.2.0"] {
+        if version == "1.1.0" {
+            t.click("#settings-open").await;
+        }
+        t.sees("This device runs system 1.0.0 with version").await;
+        t.unfold("#update").await;
+        t.choose("#update-file", &make(version)).await;
+        t.sees(&format!("This is system {version}, with version 9.0.0"))
+            .await;
+        t.sees("The device restarts: picture, keyboard and mouse are gone for about a minute")
+            .await;
+        t.write("#update-password", PASSWORD).await;
+        t.js("document.querySelector('#version').scrollIntoView()")
+            .await;
+        t.picture(&format!("system-{version}-light")).await;
+        t.click("#update button").await;
+        t.sees("The device restarts with the new system").await;
+        d.restarts();
+        t.until("document.querySelector('#login')?.checkVisibility() === true")
+            .await;
+        if version == "1.1.0" {
+            d.restarts();
+        }
+        t.write("#login-password", PASSWORD).await;
+        t.click("#login button").await;
+        if version == "1.1.0" {
+            // It opens by itself, once.
+            t.sees("Nobody logged in to system 1.1.0 in time, so this one came back.")
+                .await;
+            t.picture("system-failed-light").await;
+            t.call("Page.reload", json!({})).await;
+            t.sees("1280 \u{d7} 720").await;
+            t.click("#settings-open").await;
+        }
+    }
+    t.sees("1280 \u{d7} 720").await;
+    d.says("start: the new system works and stays", 1);
+    t.click("#settings-open").await;
+    t.sees("This device runs system 1.2.0 with version").await;
+    t.until("!document.querySelector('#update-failed').checkVisibility() && !document.querySelector('#update-trial').checkVisibility()").await;
+    t.unfold("#system-back").await;
+    t.sees("Go back to system 1.0.0").await;
+    t.write("#system-back-password", PASSWORD).await;
+    t.picture("system-back-light").await;
+    t.click("#system-back button").await;
+    t.sees("The device restarts with the system before").await;
+    d.restarts();
+    t.until("document.querySelector('#login')?.checkVisibility() === true")
+        .await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    d.says("start: the new system works and stays", 1);
+    t.no_errors(&[
+        "401 (Unauthorized)",
+        "ERR_CONNECTION",
+        "WebSocket",
+        "ERR_EMPTY_RESPONSE",
+    ]);
+}
+
+const UPDATES: &str = "https://gluur.github.io/updates.json";
+
+impl Tab {
+    /// Waits until the page asks for the list of updates, and answers instead of the internet.
+    async fn answer(&mut self, status: u32, body: &str) {
+        let id = self.asks().await;
+        let headers = [
+            json!({ "name": "access-control-allow-origin", "value": "*" }),
+            json!({ "name": "content-type", "value": "application/json" }),
+        ];
+        let body = base64::engine::general_purpose::STANDARD.encode(body);
+        let p = json!({ "requestId": id, "responseCode": status, "responseHeaders": headers, "body": body });
+        self.call("Fetch.fulfillRequest", p).await;
+    }
+
+    /// The number of a request to the outside. It must be the right one, and say nothing about us.
+    async fn asks(&mut self) -> Value {
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.asked.is_empty() {
+            assert!(Instant::now() < end, "the page did not ask");
+            self.js("0").await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let p = self.asked.remove(0);
+        let r = &p["request"];
+        assert_eq!((&r["url"], &r["method"]), (&json!(UPDATES), &json!("GET")));
+        let headers = r["headers"].to_string().to_lowercase();
+        assert!(
+            !headers.contains("cookie") && !headers.contains("referer"),
+            "{headers}"
+        );
+        p["requestId"].clone()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn only_the_browser_looks_for_updates_and_only_when_asked() {
+    let d = updates::Device::with_systems("60");
+    let mut t = Tab::empty(&[]).await;
+    t.call(
+        "Fetch.enable",
+        json!({ "patterns": [{ "urlPattern": "*gluur.github.io*" }] }),
+    )
+    .await;
+    t.go(&d.server.address.to_string()).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.click("#settings-open").await;
+    t.sees("This device runs system 1.0.0").await;
+    t.unfold("#look").await;
+    assert_eq!(
+        t.js("document.querySelector('#look-auto').checked").await,
+        false
+    );
+    assert!(t.asked.is_empty(), "nobody asked for that");
+
+    // Everything in the list is text of strangers.
+    let list = json!({ "format": 1, "releases": [
+        { "kind": "system", "version": "1.1.0", "server": "9.0.0", "boards": ["sim"], "link": "https://example.com/" },
+        { "kind": "system", "version": "1.2.0", "server": "9.0.0", "boards": ["nanokvm-cube", "sim"] },
+        { "kind": "system", "version": "1.3.0-dev.1", "server": "9.0.0", "boards": ["sim"] },
+        { "kind": "system", "version": "7.0.0", "server": "9.0.0", "boards": ["nanokvm-cube"] },
+        { "kind": "system", "version": "7.0.0", "server": "0.0.1", "boards": ["sim"] },
+        { "kind": "system", "version": "<img src=x onerror=alert(1)>", "server": "9.0.0", "boards": ["sim"] },
+        { "kind": "server", "version": "9.0.1", "boards": ["sim"] },
+        { "kind": "server", "version": "9.0.2/../../x", "boards": ["sim"] },
+        { "kind": "other", "version": "9.0.3", "boards": ["sim"] },
+        null, 3, [], {}
+    ] });
+    t.click("#look").await;
+    t.answer(200, &list.to_string()).await;
+    t.sees("There is something newer").await;
+    let found = t
+        .js("[...document.querySelectorAll('#look-list a')].map((a) => `${a.textContent} ${a.href} ${a.rel}`)")
+        .await;
+    let link = |v: &str| format!("https://gluur.github.io/updates/#{v} noopener noreferrer");
+    assert_eq!(
+        found,
+        json!([
+            format!(
+                "System 1.2.0 with version 9.0.0 of the server {}",
+                link("1.2.0")
+            ),
+            format!("Version 9.0.1 of the server {}", link("9.0.1"))
+        ])
+    );
+    t.sees("Settings: update").await;
+    t.js("document.querySelector('#look-part').scrollIntoView()")
+        .await;
+    t.picture("look-light").await;
+
+    for (status, body) in [
+        (404, "{}".to_owned()),
+        (200, "<html>".into()),
+        (200, "null".into()),
+        (200, "{\"format\":2,\"releases\":[]}".into()),
+        (200, format!("{list}{}", " ".repeat(70000))),
+    ] {
+        t.click("#look").await;
+        t.answer(status, &body).await;
+        t.sees("The list of updates cannot be read").await;
+        assert_eq!(
+            t.js("document.querySelectorAll('#look-list li').length")
+                .await,
+            0
+        );
+    }
+    t.click("#look").await;
+    t.answer(200, "{\"format\":1,\"releases\":[]}").await;
+    t.sees("There is nothing newer").await;
+
+    // From now on by itself, but only once a day.
+    t.click("#look-auto").await;
+    t.answer(200, &list.to_string()).await;
+    t.sees("There is something newer").await;
+    let reload = json!({});
+    t.call("Page.reload", reload.clone()).await;
+    t.sees("1280 \u{d7} 720").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    t.js("localStorage.setItem('gluur-looked', Date.now() - 25 * 3600000)")
+        .await;
+    assert!(t.asked.is_empty(), "again on the same day");
+    t.call("Page.reload", reload.clone()).await;
+    t.answer(200, &list.to_string()).await;
+    t.sees("Settings: update").await;
+    t.click("#settings-open").await;
+    t.unfold("#look").await;
+    t.click("#look-auto").await;
+    t.js("localStorage.setItem('gluur-looked', 0)").await;
+    t.call("Page.reload", reload).await;
+    t.sees("1280 \u{d7} 720").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    t.js("0").await;
+    assert!(t.asked.is_empty(), "it is off");
+
+    // The page can reach nothing else outside, not even on the same site.
+    for other in [
+        "https://gluur.github.io/",
+        "https://gluur.github.io/updates.json/x",
+        "https://example.com/",
+    ] {
+        let code = format!("fetch('{other}').then(() => 'read', () => 'refused')");
+        assert_eq!(t.js(&code).await, "refused", "{other}");
+    }
+    let code = "import('/releases.js').then(({ isNewer }) => ['1.0.0-dev.1', '1.0.0-dev.2', '1.0.0-dev.10', '1.0.0-rc', '1.0.0-rc.1', '1.0.0', '1.0.1', '1.10.0', '2.0.0'].every((a, i, all) => all.every((b, j) => isNewer(a, b) === i > j)) && !isNewer('1.0', '0.1.0') && !isNewer('01.0.0', '0.1.0') && isNewer('1.0.1', '1.0.0+3.gabc'))";
+    assert_eq!(t.js(code).await, true);
+    t.no_errors(&[
+        "404 (Not Found)",
+        "Content Security Policy",
+        "Content-Security-Policy",
     ]);
 }
 
