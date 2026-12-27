@@ -76,7 +76,9 @@ pub fn stream_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((a.into(), b.into()))
 }
 
+/// Never waits: a role that does not read must not stop the starting process too. Then the message is lost.
 pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
+    let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
     let (kind, fd) = match &message {
         ToRole::Video(fd) => (1, fd),
         ToRole::Input(fd) => (2, fd),
@@ -91,23 +93,21 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             let mut data = vec![9, known, p.v6.into()];
             data.extend(ip);
             data.extend(p.name.as_bytes());
-            // A display that hangs must not stop us too. Then the message is lost, and the caller tries again.
-            let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
             rustix::net::send(to, &data, flags)?;
             return Ok(());
         }
         ToRole::Part(fd) => (10, fd),
         ToRole::Look(fd) => (12, fd),
         ToRole::Answer(why) => {
-            rustix::net::send(to, &[11, *why], SendFlags::NOSIGNAL)?;
+            rustix::net::send(to, &[11, *why], flags)?;
             return Ok(());
         }
         ToRole::Buttons(None) => {
-            rustix::net::send(to, &[7], SendFlags::NOSIGNAL)?;
+            rustix::net::send(to, &[7], flags)?;
             return Ok(());
         }
         ToRole::VideoStuck(is) => {
-            rustix::net::send(to, &[5, u8::from(*is)], SendFlags::NOSIGNAL)?;
+            rustix::net::send(to, &[5, u8::from(*is)], flags)?;
             return Ok(());
         }
     };
@@ -117,12 +117,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
     if !extra.push(SendAncillaryMessage::ScmRights(&fds)) {
         return Err(io::Error::other("no room for a socket"));
     }
-    rustix::net::sendmsg(
-        to,
-        &[IoSlice::new(&[kind])],
-        &mut extra,
-        SendFlags::NOSIGNAL,
-    )?;
+    rustix::net::sendmsg(to, &[IoSlice::new(&[kind])], &mut extra, flags)?;
     Ok(())
 }
 

@@ -103,9 +103,8 @@ Usage: gluur run --board <name> --state <folder> [options]
   --groups          `off`: hand each video packet to the kernel on its own
 
 As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105, screen 8106. The one that installs an update stays root, but
-without the special rights of root, and sees only the folder of the versions. The one that looks for updates, when that is on, is 8107 and
-runs only for that moment. For a new system it also gets the two places of the one that does
-not run, as open files.
+without the special rights of root, and sees only the folder of the versions. For a new system it also gets the two places of the one that does
+not run, as open files. The one that looks for updates, when that is on, is 8107 and runs only for that moment.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
 system has to do itself is in the folder of --system-out afterwards: ssh, hostname and authorized_keys. When gluur.toml has a mistake and

@@ -85,7 +85,7 @@ There are two ways, and neither installs anything.
 - **The button.** The browser reads `https://gluur.github.io/updates.json`. The page says that GitHub sees the address of the browser. The content security policy allows this one
   address and no other.
 - **Once a day, by the device.** It is off at first, and somebody with the right `updates` turns it on for the whole device. Then the device reads the same list, also when no page is
-  open. While it is off, the device opens no connection to the internet at all.
+  open. While it is off, the server opens no connection to the internet at all. (Other programs of the system, such as one that sets the clock, are not part of this.)
 
 ### The role `look`
 
@@ -94,8 +94,8 @@ at most 60 seconds, and ends at once when somebody turns this off.
 
 1. Before it gives up its rights, it reads `/etc/resolv.conf`. After that it has an empty root folder, no device, and no secret.
 2. It asks the resolver for `gluur.github.io` and connects to port 443. Addresses of the own network do not count.
-3. **Then a second filter takes away all calls that open or connect a socket.** Only after that it reads anything from the site: the certificate, the answer and the list.
-4. TLS 1.3 with the certificates that browsers trust, compiled in. The answer must be `200` with a length of at most 64 KB. It follows no other address.
+3. **Then a second filter takes away all calls that open or connect a socket**, from all its threads. Only after that it reads anything from the site: the certificate, the answer and the list.
+4. TLS 1.3 with the certificates that browsers trust (`webpki-roots`), compiled in. The answer must be `200` with a length of at most 64 KB. It follows no other address.
 5. It sends the web role at most one system and one server with their versions, and ends.
 
 The request is always this, without a version, a number or the name of a program:
@@ -112,9 +112,11 @@ The first look comes a few seconds after it was turned on, then every 20 to 28 h
 the list was last read. The time also counts across restarts, so a device that restarts often does not ask each time.
 
 The filter of the kernel cannot look at addresses. So until step 3 only our own code limits where the role connects to. A firewall in the system image can do that by user: 8107 only to
-UDP 53 and TCP 443, and no way out for the other roles.
+UDP 53 and TCP 443. The other roles never open a TCP connection. The web role sends video to viewers over UDP, so that must stay.
 
-**The size:** SIZE_TEXT
+**The size:** the program for the NanoKVM boards grew from 7.66 to 8.03 MB, about 0.37 MB or 5 %. That is the client side of TLS, 112 root certificates, the reading of the list, and
+the fixes of the same day. Only `webpki-roots` is new. TLS itself was already there for the page. The list of certificates only changes with an update of the server, so one that is
+years old may not be able to look any more. Then the file still works.
 
 The form of the list:
 

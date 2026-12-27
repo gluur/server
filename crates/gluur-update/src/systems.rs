@@ -286,13 +286,22 @@ impl Systems {
         Ok(())
     }
 
-    /// The system on trial does not stay. The device must restart after this.
-    pub fn give_up(&mut self, why: Why) {
+    /// The system on trial does not stay. The device must restart after this, but only with `true`: otherwise the card cannot store that the other
+    /// one should start, and this one would start again and again.
+    pub fn give_up(&mut self, why: Why) -> bool {
         let mut notes = self.notes();
-        if let Some(t) = &mut notes.trial {
+        // If somebody used it, that is not the reason.
+        if let Some(t) = &mut notes.trial
+            && !(t.why == Why::Storage && why == Why::Unused)
+        {
             t.why = why;
             self.try_save(&notes);
         }
+        let other = Mark {
+            kept: self.board.start().running.other(),
+            once: false,
+        };
+        self.board.mark().is_ok_and(|m| m == other) || self.board.set_mark(other).is_ok()
     }
 
     /// Opens the places of the system that does not run, for parts of these sizes. From now on that system is not whole, and nobody can go
@@ -779,6 +788,20 @@ mod tests {
             assert!(c.systems().is_wrong());
         }
         assert!(!Card::new().start().0.is_wrong());
+    }
+
+    /// Without this, the device would restart for ever.
+    #[test]
+    fn a_card_that_stores_nothing_is_no_reason_to_restart() {
+        let (c, mut s, _) = Card::on_trial();
+        assert!(s.give_up(Why::Ended));
+        // The mark is gone, and a new one cannot be stored.
+        c.write("mark", b"x");
+        cut_power_after(Some(0));
+        assert!(!s.give_up(Why::Ended));
+        cut_power_after(None);
+        assert!(s.give_up(Why::Ended));
+        assert_eq!(c.version(), v("1.0.0"));
     }
 
     #[test]

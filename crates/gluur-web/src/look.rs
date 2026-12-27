@@ -97,6 +97,11 @@ impl Look {
         if on && !self.info.possible {
             return Ok(false);
         }
+        let turn = || self.on.send_if_modified(|o| std::mem::replace(o, on) != on);
+        // Off counts at once, also when the card cannot store it.
+        if !on {
+            turn();
+        }
         self.change(|s| {
             s.on = on;
             // What was found long ago says nothing.
@@ -104,7 +109,7 @@ impl Look {
                 (s.worked, s.found) = (None, Vec::new());
             }
         })?;
-        self.on.send_if_modified(|o| std::mem::replace(o, on) != on);
+        turn();
         Ok(true)
     }
 
@@ -126,7 +131,8 @@ impl Look {
                 json!({ "kind": kind, "version": r.version.to_string(), "server": r.server.to_string() })
             })
             .collect();
-        json!({ "on": state.on, "worked": state.worked, "found": found })
+        // Also right when it could not be stored.
+        json!({ "on": *self.on.borrow(), "worked": state.worked, "found": found })
     }
 
     /// The connection to the role that we asked for.
@@ -156,28 +162,38 @@ impl Look {
         let mut on = self.on.subscribe();
         let mut wait = self.first();
         let mut asked: Option<Instant> = None;
+        let mut is_new = false;
         loop {
-            // Whatever is still there is an answer to an older question.
-            while links.try_recv().is_ok() {}
             if !*on.borrow_and_update() {
                 if on.changed().await.is_err() {
                     return;
                 }
+                is_new = true;
+                continue;
+            }
+            if std::mem::take(&mut is_new) {
                 // Somebody has just turned it on and may wait for that. But the starting process allows a look only every few minutes.
                 let soon = between(self.hour / 3600, self.hour / 360);
                 let seldom = asked.map(|a| (self.hour / 12).saturating_sub(a.elapsed()));
                 wait = soon + seldom.unwrap_or_default();
-                continue;
             }
             tokio::select! {
                 () = sleep(wait) => {}
-                _ = on.changed() => continue,
+                _ = on.changed() => {
+                    is_new = true;
+                    continue;
+                }
             }
             asked = Some(Instant::now());
+            // Whatever is still there is an answer to an older question.
+            while links.try_recv().is_ok() {}
             let answer = tokio::select! {
                 a = timeout(LAST, self.ask(&mut links)) => a.ok().flatten(),
                 // The role ends by itself when we close the link.
-                _ = on.changed() => continue,
+                _ = on.changed() => {
+                    is_new = true;
+                    continue;
+                }
             };
             let done = answer.map(|found| {
                 self.change(|s| {
@@ -260,6 +276,13 @@ mod tests {
             l.show(),
             json!({ "on": false, "worked": null, "found": [] })
         );
+        // Off counts also when it cannot be stored. Otherwise the owner's no would not count.
+        let mut l = look(&dir, true);
+        l.set(true).unwrap();
+        l.file = dir.join("none/look.toml");
+        assert!(l.set(false).is_err());
+        assert_eq!((*l.on.borrow(), &l.show()["on"]), (false, &json!(false)));
+        look(&dir, true).set(false).unwrap();
         // Without updates it is never on.
         assert!(!look(&dir, false).set(true).unwrap());
         look(&dir, true).set(true).unwrap();

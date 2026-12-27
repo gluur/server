@@ -230,7 +230,7 @@ impl List {
 
 const KEYS_MAX: usize = 8;
 
-fn is_fingerprint(text: &str) -> bool {
+pub fn is_fingerprint(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -248,6 +248,10 @@ pub fn retired(versions: &Path) -> Result<Vec<String>, Problem> {
 
 /// Writes down that these keys no longer count, in one step that also survives a power cut.
 pub fn retire(versions: &Path, new: &[String]) -> Result<(), Problem> {
+    // Each is one line of the file, so nothing else may get in.
+    if !new.iter().all(|f| is_fingerprint(f)) {
+        return Err(Problem::Form);
+    }
     let mut all = retired(versions)?;
     let old = all.len();
     for n in new {

@@ -62,7 +62,7 @@ impl Look {
             .with_no_client_auth();
         let resolvers = match instead {
             Some(i) => vec![i.resolver],
-            None => dns::resolvers(&std::fs::read_to_string(resolvers)?),
+            None => dns::resolvers(&small_file(resolvers)?),
         };
         Ok(Look {
             resolvers,
@@ -98,6 +98,19 @@ impl Look {
         stream.write_all(REQUEST.as_bytes())?;
         answer(&mut stream)
     }
+}
+
+/// Another role may have written this file, and we still have all rights here. So it cannot make us wait, and not fill the memory.
+fn small_file(path: &Path) -> io::Result<String> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the list of resolvers is not a file"));
+    }
+    let mut text = Vec::new();
+    file.take(8192).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// The site is on the internet. A resolver that says something else must not make us knock at a device of the owner's network.
@@ -245,6 +258,21 @@ mod tests {
         }
         let endless = format!("HTTP/1.1 200 OK\r\n{}", "a: b\r\n".repeat(5000));
         assert!(ask(&endless).is_err());
+    }
+
+    #[test]
+    fn a_strange_list_of_resolvers_does_not_stop_us() {
+        let dir = std::env::temp_dir().join(format!("gluur-resolv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pipe = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for bad in [&pipe, Path::new("/dev/zero"), &dir, &dir.join("none")] {
+            assert!(small_file(bad).is_err(), "{bad:?}");
+        }
+        std::fs::write(dir.join("large"), vec![b'#'; 100_000]).unwrap();
+        assert_eq!(small_file(&dir.join("large")).unwrap().len(), 8192);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

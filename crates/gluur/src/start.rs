@@ -461,17 +461,28 @@ struct Updating<'a> {
     opened: bool,
     /// What it installed.
     done: Option<Wish>,
-    /// The launcher was asked for another version or system. From then on nothing may change here.
-    over: bool,
+    /// The launcher was asked for another version or system, and when. From then on nothing may change here. It normally ends us.
+    over: Option<Instant>,
+    /// When the role started.
+    since: Instant,
     /// What to tell the launcher, and when: the browser should hear first how it went.
     wish: Option<(Wish, Instant)>,
 }
 
 const ANSWER: Duration = Duration::from_secs(1);
+/// If we still run after this, the launcher could not do what we asked for. The other system is marked only after we have ended, so it is safe
+/// to go on.
+const REFUSED: Duration = Duration::from_secs(60);
+/// For a whole update. The web role gives up earlier.
+const UPDATE: Duration = Duration::from_secs(2 * 3600);
 
 impl Updating<'_> {
     fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
-        if self.launcher.is_none() || self.role.is_some() || self.wish.is_some() || self.over {
+        if self.launcher.is_none() || !options.info.possible {
+            return Ok(());
+        }
+        if self.is_busy() {
+            gluur_core::log!("start: another update is still going on");
             return Ok(());
         }
         if let (Some(slot), Some(versions)) = (options.info.slot, &options.versions) {
@@ -482,7 +493,7 @@ impl Updating<'_> {
         handoff::send_to_role(&role.1, ToRole::Update(a))?;
         web.give(ToRole::Update(b));
         self.role = Some(role);
-        (self.opened, self.done) = (false, None);
+        (self.opened, self.done, self.since) = (false, None, Instant::now());
         Ok(())
     }
 
@@ -528,13 +539,17 @@ impl Updating<'_> {
         }
     }
 
+    fn is_busy(&self) -> bool {
+        self.role.is_some() || self.wish.is_some() || self.over.is_some()
+    }
+
     fn soon(&mut self, wish: Wish) {
         self.wish = Some((wish, Instant::now() + ANSWER));
     }
 
     /// Going back is not possible while an update is written: perhaps over the system to which that would lead.
     fn back(&mut self, wish: Wish) {
-        if self.role.is_some() || self.wish.is_some() || self.over {
+        if self.is_busy() {
             gluur_core::log!("start: nobody can go back while an update is installed");
         } else {
             self.soon(wish);
@@ -542,7 +557,18 @@ impl Updating<'_> {
     }
 
     fn work(&mut self, options: &Options) -> io::Result<()> {
+        if self.over.is_some_and(|t| t.elapsed() > REFUSED) {
+            gluur_core::log!("start: the version was not changed");
+            self.over = None;
+        }
         let ended = match &mut self.role {
+            Some((child, _)) if self.since.elapsed() > UPDATE => {
+                gluur_core::log!("start: the update takes too long");
+                self.done = None;
+                let _ = child.kill();
+                child.wait()?;
+                true
+            }
             Some((child, _)) => child.try_wait()?.is_some(),
             None => false,
         };
@@ -558,7 +584,7 @@ impl Updating<'_> {
             && Instant::now() >= at
         {
             self.wish = None;
-            self.over = true;
+            self.over = Some(Instant::now());
             self.tell(wish);
         }
         Ok(())
@@ -680,11 +706,12 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     let mut watch = Watch::new(options);
     let mut updating = Updating {
         launcher: launcher.as_ref(),
-        systems: crate::boards::systems(options),
+        systems: crate::boards::systems(options).and_then(Result::ok),
         role: None,
         opened: false,
         done: None,
-        over: false,
+        over: None,
+        since: Instant::now(),
         wish: None,
     };
     let mut stuck = Stuck::default();

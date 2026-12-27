@@ -536,7 +536,10 @@ pub fn no_more_connections() -> io::Result<()> {
         libc::SYS_socket,
     ];
     let calls = calls.map(|c| (number(c), Vec::new())).into();
-    apply(calls, SeccompAction::Allow, SeccompAction::Trap)
+    let program = compile(calls, SeccompAction::Allow, SeccompAction::Trap)?;
+    // Also for the thread that waits, because all threads share their memory.
+    seccompiler::apply_filter_all_threads(&program)
+        .map_err(|e| io::Error::other(format!("the second filter does not work: {e}")))
 }
 
 const NON_BLOCKING: u32 = 0x5421;
@@ -701,11 +704,11 @@ fn rule(
     SeccompRule::new(vec![c]).map_err(io::Error::other)
 }
 
-fn apply(
+fn compile(
     calls: BTreeMap<i64, Vec<SeccompRule>>,
     others: SeccompAction,
     these: SeccompAction,
-) -> io::Result<()> {
+) -> io::Result<BpfProgram> {
     // `seccompiler` does not know ARM with 32 bits. See `for_arm`.
     let chip = match std::env::consts::ARCH {
         "arm" => TargetArch::riscv64,
@@ -716,6 +719,15 @@ fn apply(
     if cfg!(target_arch = "arm") {
         for_arm(&mut program)?;
     }
+    Ok(program)
+}
+
+fn apply(
+    calls: BTreeMap<i64, Vec<SeccompRule>>,
+    others: SeccompAction,
+    these: SeccompAction,
+) -> io::Result<()> {
+    let program = compile(calls, others, these)?;
     seccompiler::apply_filter(&program)
         .map_err(|e| io::Error::other(format!("the filter for system calls does not work: {e}")))
 }

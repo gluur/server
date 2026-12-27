@@ -569,3 +569,31 @@ async fn nobody_goes_back_to_a_system_that_is_being_overwritten() {
     let mut c = d.login().await;
     assert_eq!(info(&mut c).await["system"], "1.2.0");
 }
+
+/// An update that breaks off has already taken the place of the version before.
+#[tokio::test]
+async fn after_going_back_to_nothing_updates_still_work() {
+    let d = Device::start("60");
+    let mut c = d.server.owner().await;
+    for (n, version) in ["9.0.1", "9.0.2"].into_iter().enumerate() {
+        assert_eq!(install(&mut c, update(version)).await.0, StatusCode::OK);
+        d.runs(n + 2);
+        c = d.login().await;
+        drop(c.page().await);
+        d.says(&format!("start: version {version} works and stays"), 1);
+    }
+    let mut bad = update("9.0.3");
+    *bad.last_mut().unwrap() ^= 1;
+    assert_eq!(install(&mut c, bad).await.0, StatusCode::CONFLICT);
+    back(&mut c, false).await;
+    d.says("start: there is no version to go back to", 1);
+    d.runs(4);
+    let mut c = d.login().await;
+    let i = info(&mut c).await;
+    assert_eq!(
+        (&i["version"], &i["before"]),
+        (&json!("9.0.2"), &Value::Null)
+    );
+    assert_eq!(install(&mut c, update("9.0.3")).await.0, StatusCode::OK);
+    d.runs(5);
+}

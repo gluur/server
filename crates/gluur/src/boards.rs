@@ -148,14 +148,14 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
     }
 }
 
-/// The two systems, if this device has them and there is a folder for updates.
-pub fn systems(options: &Options) -> Option<Systems> {
+/// The two systems, if this device has them and there is a folder for updates. An error: it has them, but they cannot be used.
+pub fn systems(options: &Options) -> Option<io::Result<Systems>> {
     let folder = options.versions.as_deref()?;
     match options.hardware().systems(options)? {
-        Ok(s) => Some(Systems::new(s, folder)),
+        Ok(s) => Some(Ok(Systems::new(s, folder))),
         Err(e) => {
             gluur_core::log!("start: the systems on the card cannot be used: {e}");
-            None
+            Some(Err(e))
         }
     }
 }

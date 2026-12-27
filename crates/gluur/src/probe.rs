@@ -216,6 +216,15 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
             },
         ),
     });
+    // This thread is there before the second filter, like the one that waits in the real role.
+    let (go, waits) = std::sync::mpsc::channel();
+    let older = (layers == "connected").then(|| {
+        let (what, inside, options) = (what.to_owned(), place.inside.clone(), options.clone());
+        std::thread::spawn(move || {
+            let _ = waits.recv();
+            attempt(&what, &inside, parent, &options)
+        })
+    });
     let entered = entered.and_then(|()| match layers {
         "connected" => sandbox::no_more_connections(),
         _ => Ok(()),
@@ -231,7 +240,14 @@ pub fn run(role: &str, layers: &str, what: &str, options: &Options) -> ExitCode 
             use rustix::fs::Access;
             rustix::fs::access(device, Access::READ_OK | Access::WRITE_OK).map_err(Into::into)
         }
-        _ => attempt(what, &place.inside, parent, options),
+        _ => match older {
+            Some(thread) => {
+                let _ = go.send(());
+                let broken = |_| Err(io::Error::other("the thread ended"));
+                thread.join().unwrap_or_else(broken)
+            }
+            None => attempt(what, &place.inside, parent, options),
+        },
     };
     match result {
         Ok(()) => ExitCode::from(WORKED),

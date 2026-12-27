@@ -205,7 +205,6 @@ impl io::Read for Patient {
     }
 }
 
-/// Checks and installs one update.
 /// The longest time for a look, whatever the other side does.
 const LOOK_TIME: Duration = Duration::from_secs(60);
 
@@ -228,7 +227,9 @@ fn look_for_updates(
             tv_sec: LOOK_TIME.as_secs() as i64,
             tv_nsec: 0,
         };
-        let _ = poll(&mut fds, Some(&most));
+        if poll(&mut fds, Some(&most)) == Ok(0) {
+            gluur_core::log!("look: no list of updates this time: it took too long");
+        }
         std::process::exit(0)
     });
     let now = Running {
@@ -307,6 +308,7 @@ impl gluur_update::package::Helper for Asking<'_> {
     }
 }
 
+/// Checks and installs one update.
 fn update(
     control: &OwnedFd,
     options: &Options,

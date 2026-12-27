@@ -51,6 +51,16 @@ struct This {
 const AGAIN: Duration = Duration::from_secs(60);
 
 impl This {
+    /// The system on trial does not stay. `false`: the card does not store that, so a restart would only start this one again.
+    fn lose(&mut self, why: Why) -> bool {
+        self.trial = None;
+        let can = self.systems.give_up(why);
+        if !can {
+            gluur_core::log!("start: the card does not store that the other system should start");
+        }
+        can
+    }
+
     fn keep(&mut self) {
         self.trial = None;
         self.unsaved = match self.systems.keep() {
@@ -69,7 +79,10 @@ impl This {
 }
 
 pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
-    let mut this = crate::boards::systems(options).map(|mut systems| {
+    let systems = crate::boards::systems(options).transpose();
+    // Then it is not known in which one we are, and an update could go to the wrong place.
+    let broken = systems.is_err();
+    let mut this = systems.ok().flatten().map(|mut systems| {
         let trial = systems.begin(options.trial_time).trial;
         let trial = trial.map(|left| Instant::now() + left);
         This {
@@ -84,8 +97,9 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         && t.systems.is_wrong()
     {
         gluur_core::log!("start: the new system has another version than its update said");
-        t.systems.give_up(Why::Wrong);
-        return t.systems.restart();
+        if t.lose(Why::Wrong) {
+            return t.systems.restart();
+        }
     }
     let mut versions = match &this {
         Some(t) => Versions::open(&t.systems.versions()),
@@ -95,6 +109,9 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
     set_child_subreaper(Some(rustix::process::getpid()))?;
     loop {
         let mut chosen = versions.choose();
+        if broken {
+            (chosen.info.possible, chosen.info.damaged) = (false, true);
+        }
         if let Some(t) = &mut this {
             describe(&mut chosen.info, t.systems.begin(options.trial_time));
             if t.never.is_some() {
@@ -115,8 +132,10 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
             }
             Err(e) => match &mut this {
                 Some(t) if t.trial.is_some() => {
-                    t.systems.give_up(Why::Ended);
-                    return t.systems.restart();
+                    if t.lose(Why::Ended) {
+                        return t.systems.restart();
+                    }
+                    return Err(e);
                 }
                 _ => return Err(e),
             },
@@ -132,7 +151,11 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         drop(control);
         let status = end(&mut child)?;
         match next? {
-            Next::Again => {}
+            Next::Again => {
+                if let Some(t) = &mut this {
+                    t.never = None;
+                }
+            }
             // Only now, when nobody can have the other system open for writing any more.
             Next::Other(new) => {
                 if let Some(t) = &mut this
@@ -203,6 +226,22 @@ fn spawn(chosen: &Chosen, options: &Options) -> io::Result<(Child, OwnedFd)> {
     Ok((child, ours))
 }
 
+/// Somebody used the version on trial. Returns when to try again to store that.
+fn keep(versions: &mut Versions, v: Version) -> Option<Instant> {
+    match versions.keep() {
+        Ok(()) => {
+            gluur_core::log!("start: version {v} works and stays");
+            None
+        }
+        Err(e) => {
+            gluur_core::log!(
+                "start: version {v} works, but that cannot be stored, so it is gone after a restart: {e}"
+            );
+            Some(Instant::now() + AGAIN)
+        }
+    }
+}
+
 /// Does what the version wishes, until another one must start.
 fn follow(
     control: &OwnedFd,
@@ -214,14 +253,20 @@ fn follow(
     let v = chosen.info.version;
     let end = Instant::now() + trial_time;
     let mut trial = chosen.info.trial;
+    // Somebody used this version, but that is not stored. When to try that again.
+    let mut unsaved: Option<Instant> = None;
     loop {
         let mut fds = [PollFd::new(control, PollFlags::IN)];
         let system_end = this.as_ref().and_then(|t| t.trial.or(t.unsaved));
-        let first = trial.then_some(end).into_iter().chain(system_end).min();
+        let ends = trial.then_some(end).into_iter();
+        let first = ends.chain(system_end).chain(unsaved).min();
         let left = first.map(|t| t.saturating_duration_since(Instant::now()));
         let timeout = left.map(|l| l.try_into()).transpose();
         match poll(&mut fds, timeout.map_err(io::Error::other)?.as_ref()) {
             Ok(0) => {
+                if unsaved.is_some_and(|at| Instant::now() >= at) {
+                    unsaved = keep(versions, v);
+                }
                 if let Some(t) = this
                     && t.unsaved.is_some_and(|at| Instant::now() >= at)
                 {
@@ -231,8 +276,9 @@ fn follow(
                     && t.trial.is_some_and(|end| Instant::now() >= end)
                 {
                     gluur_core::log!("start: nobody used the new system in time");
-                    t.systems.give_up(Why::Unused);
-                    return Ok(Next::Restart);
+                    if t.lose(Why::Unused) {
+                        return Ok(Next::Restart);
+                    }
                 }
                 if !trial || Instant::now() < end {
                     continue;
@@ -253,8 +299,9 @@ fn follow(
             match &wish {
                 None if t.trial.is_some() && !trial => {
                     gluur_core::log!("start: the server ended while the system was on trial");
-                    t.systems.give_up(Why::Ended);
-                    return Ok(Next::Restart);
+                    if t.lose(Why::Ended) {
+                        return Ok(Next::Restart);
+                    }
                 }
                 Some(Some(Wish::Keep)) if t.trial.is_some() => t.keep(),
                 Some(Some(Wish::TrySystem(new))) => return Ok(Next::Other(Some(*new))),
@@ -270,24 +317,26 @@ fn follow(
             }
             None => return Ok(Next::Ended),
             Some(Some(Wish::Keep)) if trial => {
-                match versions.keep() {
-                    Ok(()) => gluur_core::log!("start: version {v} works and stays"),
-                    Err(e) => gluur_core::log!(
-                        "start: version {v} works, but that cannot be stored, so it is gone after a restart: {e}"
-                    ),
-                }
+                unsaved = keep(versions, v);
                 trial = false;
             }
-            Some(Some(Wish::Try(new))) => match versions.try_version(new) {
-                Ok(true) => return Ok(Next::Again),
-                Ok(false) => gluur_core::log!("start: there is no whole version {new}"),
-                Err(e) => gluur_core::log!("start: cannot try version {new}: {e}"),
-            },
-            Some(Some(Wish::Back)) => match versions.back() {
-                Ok(true) => return Ok(Next::Again),
-                Ok(false) => gluur_core::log!("start: there is no version to go back to"),
-                Err(e) => gluur_core::log!("start: cannot go back: {e}"),
-            },
+            // The version starts again also when this fails. Otherwise it goes on with what it knew before, and the page is wrong.
+            Some(Some(Wish::Try(new))) => {
+                match versions.try_version(new) {
+                    Ok(true) => {}
+                    Ok(false) => gluur_core::log!("start: there is no whole version {new}"),
+                    Err(e) => gluur_core::log!("start: cannot try version {new}: {e}"),
+                }
+                return Ok(Next::Again);
+            }
+            Some(Some(Wish::Back)) => {
+                match versions.back() {
+                    Ok(true) => {}
+                    Ok(false) => gluur_core::log!("start: there is no version to go back to"),
+                    Err(e) => gluur_core::log!("start: cannot go back: {e}"),
+                }
+                return Ok(Next::Again);
+            }
             // From a newer version, or not needed.
             Some(_) => {}
         }

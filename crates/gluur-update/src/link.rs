@@ -176,7 +176,7 @@ impl Report {
         let words: Vec<&str> = text.split(' ').collect();
         match words[..] {
             ["open", k, s] => Some(Report::Open([k.parse().ok()?, s.parse().ok()?])),
-            ["retire", f] => Some(Report::Retire(f.into())),
+            ["retire", f] if crate::package::is_fingerprint(f) => Some(Report::Retire(f.into())),
             ["server", v] => Some(Report::Server(v.parse().ok()?)),
             ["system", v] => Some(Report::System(v.parse().ok()?)),
             _ => None,
@@ -263,11 +263,21 @@ mod tests {
         let open = Report::Open([1, u64::MAX]);
         for r in [
             open,
-            Report::Retire("00ff".into()),
+            Report::Retire("0f".repeat(32)),
             Report::Server(new),
             Report::System(new),
         ] {
             assert_eq!(Report::read(&r.text()), Some(r));
+        }
+        // Two keys in one message would go past the rule that one is always left.
+        let key = "0f".repeat(32);
+        for bad in [
+            format!("{key}\n{key}"),
+            "00ff".into(),
+            String::new(),
+            key.to_uppercase(),
+        ] {
+            assert_eq!(Report::read(&format!("retire {bad}")), None);
         }
         for bad in ["", "open", "open 1", "open 1 -1", "open 1 2 3", "system x"] {
             assert_eq!(Report::read(bad), None);
