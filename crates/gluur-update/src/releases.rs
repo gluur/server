@@ -139,6 +139,30 @@ mod tests {
         Some(all.iter().map(Release::to_string).collect())
     }
 
+    /// The first people get a candidate, and must hear of the release after it.
+    #[test]
+    fn a_candidate_hears_of_the_release() {
+        let list = r#"{ "format": 1, "releases": [
+            { "kind": "system", "version": "V", "server": "V", "boards": ["sim"] },
+            { "kind": "server", "version": "V", "boards": ["sim"] }
+        ] }"#;
+        for (new, is_news) in [
+            ("0.1.0", true),
+            ("0.1.1", true),
+            ("0.2.0", true),
+            ("0.1.0-rc.2", true),
+            ("0.1.0-rc.1", false),
+            ("0.1.0-dev.99", false),
+        ] {
+            let list = list.replace('V', new);
+            let all = found(&list, "0.1.0-rc.1", Some("0.1.0-rc.1")).unwrap();
+            let system = format!("system {new} {new}");
+            assert_eq!(all, if is_news { vec![system] } else { vec![] }, "{new}");
+            let all = found(&list, "0.1.0-rc.1", None).unwrap();
+            assert_eq!(all.len(), usize::from(is_news), "{new}");
+        }
+    }
+
     #[test]
     fn the_newest_ones_for_this_device_are_found() {
         let list = r#"{ "format": 1, "more": 3, "releases": [

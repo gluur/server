@@ -94,21 +94,26 @@ impl Device {
 
     /// With two systems. The version of the first is 1.0.0.
     pub fn with_systems(trial: &str) -> Self {
-        Self::with_card(trial, None, "sim")
+        Self::with_card(trial, None, "sim", "1.0.0")
     }
 
     /// With two systems, and a site for the list of updates.
     pub fn looking(site: &str) -> Self {
-        Self::with_card("60", Some(site), "sim")
+        Self::with_card("60", Some(site), "sim", "1.0.0")
+    }
+
+    /// The same with this version of the first system.
+    pub fn looking_with(site: &str, system: &str) -> Self {
+        Self::with_card("60", Some(site), "sim", system)
     }
 
     pub fn with_systems_for(board: &str) -> Self {
-        Self::with_card("60", None, board)
+        Self::with_card("60", None, board, "1.0.0")
     }
 
-    fn with_card(trial: &str, site: Option<&str>, board: &str) -> Self {
+    fn with_card(trial: &str, site: Option<&str>, board: &str, system: &str) -> Self {
         let card = Dir::new();
-        systems::make(&card.0, "1.0.0", program()).unwrap();
+        systems::make(&card.0, system, program()).unwrap();
         systems::boot(&card.0).unwrap();
         Self::new(trial, Some(card), site, board)
     }

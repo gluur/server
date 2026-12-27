@@ -1903,8 +1903,19 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
         .await;
     t.picture("look-light").await;
 
+    // Before the first release there is none.
+    t.click("#look").await;
+    t.answer(404, "<html>Not found").await;
+    t.sees("There is no list of updates yet. It comes with the first release.")
+        .await;
+    t.js("document.querySelector('#look-part').scrollIntoView()")
+        .await;
+    t.picture("look-none-light").await;
+    // Only a build for tests accepts test keys, and it says so.
+    t.sees("This is a build for tests. It accepts updates that are signed with test keys")
+        .await;
     for (status, body) in [
-        (404, "{}".to_owned()),
+        (500, "{}".to_owned()),
         (200, "<html>".into()),
         (200, "null".into()),
         (200, "{\"format\":2,\"releases\":[]}".into()),
@@ -1961,6 +1972,7 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     assert_eq!(t.js(code).await, true);
     t.no_errors(&[
         "404 (Not Found)",
+        "500 (Internal Server Error)",
         "Content Security Policy",
         "Content-Security-Policy",
     ]);

@@ -138,6 +138,7 @@ export async function showVersion() {
   part("update-version").textContent = system
     ? `This device runs system ${system} with version ${version} of the server.`
     : `This device runs version ${version}.`;
+  part("update-test-keys").hidden = !r.data.test_keys;
   const text = part("update-failed");
   text.textContent = failures();
   text.hidden = !text.textContent;
@@ -229,7 +230,8 @@ export async function lookNow() {
   try {
     const found = await look(device);
     looked = true;
-    showNews(found.length ? NEWER : "There is nothing newer.", found);
+    if (found) showNews(found.length ? NEWER : "There is nothing newer.", found);
+    else showNews("There is no list of updates yet. It comes with the first release.");
   } catch {
     showNews("The list of updates cannot be read. Your browser needs a connection to the internet for that.");
   }

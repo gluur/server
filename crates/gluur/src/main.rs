@@ -223,7 +223,27 @@ impl Options {
 }
 
 /// This build is for tests: it accepts updates that are signed with the keys of the option `--update-key <194 hexadecimal digits>`.
+/// Then the keys of releases do not count.
 const TEST_KEYS: bool = cfg!(any(debug_assertions, feature = "test-keys"));
+
+/// Public test keys for a build of an image that is tried in a virtual machine, with a comma between them.
+const GIVEN_KEYS: Option<&str> = option_env!("GLUUR_TEST_KEYS");
+const _: () = assert!(
+    TEST_KEYS || GIVEN_KEYS.is_none(),
+    "GLUUR_TEST_KEYS is only for a build with the feature test-keys, which nobody may release"
+);
+
+/// The keys whose signatures count from the start: never those of releases and test keys together.
+fn built_in_keys() -> Result<Vec<PublicKey>, String> {
+    if !TEST_KEYS {
+        return Ok(KEYS.to_vec());
+    }
+    let given = GIVEN_KEYS.unwrap_or_default().split(',');
+    let given = given.filter(|k| !k.is_empty());
+    given
+        .map(|k| gluur_update::package::public_key(k).ok_or("GLUUR_TEST_KEYS was wrong".into()))
+        .collect()
+}
 
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
@@ -238,7 +258,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
     let (mut model_file, mut name_file) = (None, None);
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
-    let (mut versions, mut keys, mut trial_time) = (None, KEYS.to_vec(), TRIAL);
+    let (mut versions, mut keys, mut trial_time) = (None, built_in_keys()?, TRIAL);
     let (mut no_images, mut systems, mut look) = (false, None, None);
     let mut card = board_sg2002::Card::default();
     let (mut video_input, mut software_encoder) = (None, false);
@@ -593,7 +613,11 @@ fn main() -> ExitCode {
             }
         }
         Some("--version") => {
-            println!("gluur {}", gluur_update::this());
+            let tests = match TEST_KEYS {
+                true => " (only for tests: accepts updates with test keys, and none of a release)",
+                false => "",
+            };
+            println!("gluur {}{tests}", gluur_update::this());
             return ExitCode::SUCCESS;
         }
         Some("--help" | "-h") => {

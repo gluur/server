@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 # With "dirty" when something was not committed. Without Git the version is the one in Cargo.toml.
 GLUUR_VERSION=$(git describe --tags --dirty --match 'v[0-9]*' 2>/dev/null) || GLUUR_VERSION=
 export GLUUR_VERSION
+# Public test keys, only for the server for tests below. See notes/signing-keys.md.
+TEST_KEYS=${GLUUR_TEST_KEYS:-}
+unset GLUUR_TEST_KEYS
 RV=riscv64gc-unknown-linux-musl
 [ $# -gt 0 ] || set -- --workspace
 # Side by side, each in its own folder: cargo would otherwise make one wait for the other.
@@ -29,14 +32,17 @@ for b in gluur gluur-bench; do
 done
 cp "$T/watch/$PC/release/gluur-peep" "$T/watch/$PC/release/gluur" out/x86_64/
 cp "$T/release/gluur-sign" out/x86_64/
-# The server for tests of updates: only this one takes other keys than the built-in ones. It must never be released.
+if out/x86_64/gluur --version | grep -q tests; then echo "the normal build accepts test keys" >&2; exit 1; fi
+# The server for tests of updates: only this one takes test keys, and it does not take those of releases. It must never be released.
 if [ "$*" = --workspace ]; then
+    [ -z "$TEST_KEYS" ] || export GLUUR_TEST_KEYS=$TEST_KEYS
     CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV --workspace --features gluur/test-keys & card=$!
     CARGO_TARGET_DIR=$T/watch RUSTFLAGS='-C target-feature=+crt-static --cfg getrandom_backend="linux_getrandom"' cargo build -q -j 4 --release --locked --target $PC -p gluur-client -p gluur --features gluur/test-keys
     wait $card
     mkdir -p out/test/riscv64 out/test/x86_64
     cp "$T/card/$RV/release/gluur" out/test/riscv64/
     cp "$T/watch/$PC/release/gluur" out/test/x86_64/
+    out/test/x86_64/gluur --version | grep -q tests
 fi
 for f in out/riscv64/* out/aarch64/*; do
     file "$f" 2>/dev/null || true

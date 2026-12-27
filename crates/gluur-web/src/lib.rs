@@ -66,6 +66,8 @@ pub struct Config {
     pub info: gluur_update::link::Info,
     /// The system lets us turn SSH on and set the password of root.
     pub system: bool,
+    /// Updates count when they are signed with test keys. Only a build for tests can do that, and the page says so.
+    pub test_keys: bool,
     /// The board can have buttons for power and reset. Without that nothing here speaks of them.
     pub power: bool,
     /// There is a role for the network settings.
@@ -92,6 +94,7 @@ struct App {
     updates: update::Updates,
     system: system::System,
     look: look::Look,
+    test_keys: bool,
     images: media::Images,
     network: network::Net,
     /// The tiny screen on the device.
@@ -241,6 +244,7 @@ async fn web(
         updates: update::Updates::new(config.board, config.info, control.clone()),
         system: system::System::new(config.system.then(|| control.clone())),
         look,
+        test_keys: config.test_keys,
         images,
         network: network::Net::new(config.network),
         panel,

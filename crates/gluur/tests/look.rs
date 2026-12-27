@@ -236,3 +236,65 @@ async fn only_somebody_who_may_install_updates_changes_it() {
     let r = owner.call("POST", "/api/update/look", on).await;
     assert_eq!(r.0, StatusCode::CONFLICT);
 }
+
+/// The version after this one that is not a candidate: 0.1.0 for each build before it, and 0.1.1 for 0.1.0 itself.
+fn release_after(this: &str) -> String {
+    let (numbers, before) = this.split_once('-').unwrap_or((this, ""));
+    let numbers = numbers.split('+').next().unwrap();
+    if !before.is_empty() {
+        return numbers.to_owned();
+    }
+    let (front, last) = numbers.rsplit_once('.').unwrap();
+    format!("{front}.{}", last.parse::<u32>().unwrap() + 1)
+}
+
+/// From the list of the site to the installed release, first the whole system and then the server alone.
+#[tokio::test]
+async fn a_candidate_becomes_the_release_that_it_finds() {
+    let new = release_after(&gluur_update::this().to_string());
+    let all = |v: &str| {
+        list(&json!([
+            { "kind": "system", "version": v, "server": v, "boards": ["sim"] },
+            { "kind": "server", "version": v, "boards": ["sim"] },
+        ]))
+    };
+    let site = Site::start(all(&new));
+    let mut d = Device::looking_with(&site.option(HOUR), &format!("{new}-rc.1"));
+    let mut c = d.server.owner().await;
+    turn(&mut c, true).await;
+    let is = json!([{ "kind": "system", "version": new, "server": new }]);
+    finds(&mut c, is).await;
+    let program = updates::program();
+    let parts = updates::parts(&new, program);
+    let update = updates::system(&new, &new, "sim", parts, 0);
+    assert_eq!(put(&mut c, update).await, StatusCode::OK);
+    d.restarts();
+    let mut c = d.login().await;
+    let (_, i) = c.call("GET", "/api/update", None).await;
+    assert_eq!((&i["system"], &i["trial"]), (&json!(new), &json!(true)));
+    drop(c.page().await);
+    d.says("start: this system works and stays", 1);
+
+    // Then a server alone.
+    let next = release_after(&new);
+    site.does(list(
+        &json!([{ "kind": "server", "version": next, "boards": ["sim"] }]),
+    ));
+    let is = json!([{ "kind": "server", "version": next, "server": next }]);
+    finds(&mut c, is).await;
+    let update = updates::signed(&next, "sim", program, 0);
+    assert_eq!(put(&mut c, update).await, StatusCode::OK);
+    d.says(&format!("start: version {next}, on trial"), 1);
+}
+
+async fn put(c: &mut Client, update: Vec<u8>) -> StatusCode {
+    let password = json!({ "password": common::PASSWORD });
+    let (_, body) = c.call("POST", "/api/update/permit", Some(password)).await;
+    let r = hyper::Request::builder()
+        .method("PUT")
+        .uri("/api/update")
+        .header("origin", c.origin())
+        .header("update-permit", body["permit"].as_str().unwrap());
+    let body = http_body_util::Full::from(update);
+    c.send(r.body(body).unwrap()).await.status()
+}

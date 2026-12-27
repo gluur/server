@@ -64,6 +64,7 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": false,
             "system": null, "system_before": null, "system_failed": null, "why": null, "system_unchosen": false,
+            "test_keys": true,
             "look": { "on": false, "worked": null, "found": [] }
         })
     );
@@ -221,6 +222,25 @@ async fn only_our_updates_with_the_password() {
     // The server ran the whole time.
     d.runs(1);
     assert_eq!(d.server.output.text().matches("web: listening").count(), 1);
+}
+
+/// Somebody took the wrong file, and sends the right one at once.
+#[tokio::test]
+async fn right_after_a_refused_update_the_next_one_works() {
+    let d = Device::start("60");
+    let mut c = d.server.owner().await;
+    for _ in 0..5 {
+        let two = [permit(&mut c).await, permit(&mut c).await];
+        for p in &two {
+            let (_, answer) = send(&c, p, vec![7; 3000]).await;
+            assert_eq!(answer["error"], "form");
+        }
+    }
+    let two = [permit(&mut c).await, permit(&mut c).await];
+    assert_eq!(send(&c, &two[0], b"x".to_vec()).await.1["error"], "cut");
+    let (status, _) = send(&c, &two[1], update("9.0.1")).await;
+    assert_eq!(status, StatusCode::OK);
+    d.runs(2);
 }
 
 /// No process of the old version may be left when the new one starts, and none at all when the launcher is killed.
@@ -408,6 +428,7 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
         json!({
             "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": true,
             "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null, "system_unchosen": false,
+            "test_keys": true,
             "look": { "on": false, "worked": null, "found": [] }
         })
     );

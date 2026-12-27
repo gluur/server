@@ -74,11 +74,12 @@ export function news(list, device) {
 /** The page about it. @param {string} version */
 export const linkTo = (version) => PAGE + encodeURIComponent(version);
 
-/** Reads the list. @param {Device} device */
+/** Reads the list. `null`: the site has none yet. @param {Device} device */
 export async function look(device) {
   const r = await fetch(LIST, {
     cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", signal: AbortSignal.timeout(20000),
   });
+  if (r.status === 404) return null;
   if (!r.ok || !r.body) throw new Error("no list");
   const [reader, text] = [r.body.getReader(), new TextDecoder()];
   let [all, size] = ["", 0];

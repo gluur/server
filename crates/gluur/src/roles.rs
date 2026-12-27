@@ -60,6 +60,7 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 info: options.info,
                 system: options.system.is_some(),
                 power: options.hardware().has_power(),
+                test_keys: crate::TEST_KEYS && !options.update_keys.is_empty(),
                 network: options.network,
                 screen: options.screen.is_some(),
                 screen_button: options.screen.as_ref().is_some_and(|s| s.button.is_some()),

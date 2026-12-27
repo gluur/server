@@ -487,6 +487,13 @@ impl Updating<'_> {
         if self.launcher.is_none() || !options.info.possible {
             return Ok(());
         }
+        // The web role asks for one after the other. The role before this one may have given its answer a moment ago, and is about to end.
+        let end = Instant::now() + Duration::from_millis(300);
+        self.work(options)?;
+        while self.role.is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            self.work(options)?;
+        }
         if self.is_busy() {
             gluur_core::log!("start: another update is still going on");
             return Ok(());

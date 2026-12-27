@@ -95,6 +95,23 @@ Write the two fingerprints down on paper, beside the offline key.
 
 4. `gluur-sign check gluur-1.2.3.update` checks it with the built-in keys, as a device does.
 
+## Test keys
+
+A build for tests has the feature `test-keys` (`out/test/`). It accepts updates with test keys and none with the keys of releases. `--version` and the page say so. A normal build does not
+know the option for them, and stops if somebody gives it `GLUUR_TEST_KEYS`. So no program accepts both.
+
+`gluur-sign` makes test keys. They protect nothing. To build them in, for an image that is tried in a virtual machine:
+
+```bash
+gluur-sign test-key FOLDER/test-1
+```
+
+```bash
+GLUUR_TEST_KEYS=$(gluur-sign public FOLDER/test-1.pub),$(gluur-sign public FOLDER/test-2.pub) tools/build.sh
+```
+
+`gluur-sign test-pack FOLDER/test-1 --system VERSION VERSION_OF_ITS_SERVER BOARDS NEW_FILE KERNEL_FILE SYSTEM_FILE` makes and signs an update for such a build.
+
 ## When a key is lost or stolen
 
 1. Make a new key in its place, and build it in instead of the old one. `KEYS` has two again.

@@ -889,6 +889,72 @@ pub(crate) mod tests {
         assert!(with("2.0.0") > with("1.0.0") + (30 << 20));
     }
 
+    /// Whoever has the candidate can install the release, the server alone and the whole system.
+    #[test]
+    fn the_release_is_newer_than_its_candidate() {
+        struct Two(Dir);
+        impl Helper for Two {
+            fn open(&mut self, _: [u64; 2]) -> Result<[File; 2], Problem> {
+                let mut o = OpenOptions::new();
+                o.read(true).write(true).create(true).truncate(true);
+                Ok(SYSTEM.map(|n| o.open(self.0.0.join(n)).unwrap()))
+            }
+            fn retire(&mut self, _: &[String]) -> Result<(), Problem> {
+                Ok(())
+            }
+        }
+        let rc = v("0.1.0-rc.1");
+        let (pair, public) = key(1);
+        let sim = ["sim".to_owned()];
+        for (new, good) in [
+            ("0.1.0", true),
+            ("0.1.1", true),
+            ("1.0.0", true),
+            ("0.1.0-rc.2", true),
+            ("0.1.0-rc.1", false),
+            ("0.1.0-dev.99", false),
+        ] {
+            let new = v(new);
+            for system in [None, Some(new)] {
+                let names: &[&str] = if system.is_some() {
+                    &SYSTEM
+                } else {
+                    &[PROGRAM]
+                };
+                let files: Vec<_> = names
+                    .iter()
+                    .map(|n| ((*n).to_owned(), vec![7; 9000]))
+                    .collect();
+                let list = to_sign(new, system, &sim, &files, &[]).unwrap();
+                let signature = pair.sign(&SystemRandom::new(), &list).unwrap();
+                let u = finish(&list, signature.as_ref().try_into().unwrap(), &files).unwrap();
+                let dir = Dir::new();
+                let device = Device {
+                    keys: &[public],
+                    board: "sim",
+                    server: rc,
+                    system: Some(rc),
+                    versions: &dir.0,
+                    retired: &[],
+                };
+                let done = super::install(&mut &u[..], &device, &mut Two(Dir::new()));
+                let installed = match system {
+                    Some(s) => Installed::System(s),
+                    None => Installed::Server(new),
+                };
+                assert_eq!(
+                    done,
+                    if good {
+                        Ok(installed)
+                    } else {
+                        Err(Problem::Old)
+                    },
+                    "{new}"
+                );
+            }
+        }
+    }
+
     /// Each byte matters, and nothing is left behind.
     #[test]
     fn a_changed_or_cut_update_is_refused() {
