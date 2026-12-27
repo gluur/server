@@ -43,6 +43,11 @@ A driver that hangs can hold the process in the kernel, where nothing can end it
 
 `tools/test-screen.sh` runs the real program in a virtual machine, with a display made by CUSE and a key made by uinput (`gluur-peep glass`). It also makes the display vanish and hang.
 
-`gluur test-screen SECONDS` is for a person in front of the device. No other program may use the display then. On the NanoKVM PCIe it is not known which part of the memory of the chip the display shows, so the test draws both, one after the other. Use the one that was complete with `--screen-first-page 0` or `8`.
+`gluur test-screen SECONDS` is for a person in front of the device. No other program may use the display then. A display with 64x32 pixels shows only half of the memory of its chip. The test draws a frame and a large sign, `F0` or `F4`, into one half after the other, while the other half stays dark. If only the second sign is visible, use its number with `--screen-first-page`.
 
-No real display has been tested yet.
+The whole memory is cleared before the display goes on, so a wrong setting shows nothing instead of noise.
+
+## Real displays
+
+- **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked, says the owner. For that the picture is turned round, unlike in `s10-display-and-key.md`: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This was measured with 0.1.0-rc.1 and options; the version with this as its default was not seen yet.
+- **NanoKVM Cube:** nobody has seen a picture on its display yet.

@@ -418,8 +418,8 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
 
 // ---- The test ----
 
-/// Shows a frame and a line of text with each of the page numbers that a small module may want, says how long that took, and tells of
-/// each press of the button. Only a person can see what the display shows.
+/// Shows a frame and a large sign in each part of the memory that a small display may show, says how long that took, and tells of each
+/// press of the button. Only a person can see what the display shows.
 pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
     let wiring = options
         .screen
@@ -431,11 +431,15 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
         ..options.clone()
     };
     crate::start::folders(options)?;
-    let rows = wiring.panel.height.div_ceil(8) as u8;
     let mut displays = Vec::new();
     let first = wiring.panel.first_page;
-    let other = if first == 0 { 8 } else { 0 };
-    for first_page in [first, other] {
+    let rows = usize::from(wiring.panel.height.div_ceil(8));
+    let others = wiring.panel.first_pages().step_by(rows);
+    let all: Vec<u8> = [first]
+        .into_iter()
+        .chain(others.filter(|p| *p != first))
+        .collect();
+    for first_page in all.iter().copied() {
         let panel = Panel {
             first_page,
             ..wiring.panel
@@ -472,8 +476,8 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
     let bus = wiring.bus.display();
     say!("info  {w}x{h} at 0x{:02x} on {bus}", wiring.address);
     for (i, (first, display)) in displays.iter_mut().enumerate() {
-        let pages = format!("PAGES {first}-{}", *first + rows - 1);
-        let picture = gluur_screen::check(w, h, &pages);
+        let sign = format!("F{first}");
+        let picture = gluur_screen::check(w, h, &sign);
         let shown = (|| {
             display.power(false)?;
             let before = (Instant::now(), processor_time());
@@ -484,10 +488,13 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
         })();
         match shown {
             Ok((time, processor)) => {
-                say!("ok    a whole picture took {time:.1?}, and {processor:.1?} of the processor");
                 say!(
-                    "look  {} of 2, for {seconds} s: a frame around all pixels, the word Gluur, and {pages}. Is it complete, upright and not mirrored?",
-                    i + 1
+                    "ok    clearing the memory and a whole picture took {time:.1?}, and {processor:.1?} of the processor"
+                );
+                say!(
+                    "look  {} of {}, for {seconds} s: a frame around all pixels, and in it {sign} in large letters. Is it complete, upright and not mirrored?",
+                    i + 1,
+                    all.len()
                 );
             }
             Err(e) => {
@@ -499,8 +506,14 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
         display.show(&Mono::new(w, h))?;
         display.power(false)?;
     }
+    say!("look  the display is off. If F{first} was right, everything is.");
+    for other in &all[1..] {
+        say!(
+            "look  if F{other} was complete, and F{first} was dark: use --screen-first-page {other}"
+        );
+    }
     say!(
-        "look  the display is off. If only one of the two was right, use --screen-first-page {first} or {other}"
+        "look  if it was upside down: try this again with the other value of --screen-upside-down"
     );
     Ok(good)
 }

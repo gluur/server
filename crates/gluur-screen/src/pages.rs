@@ -271,14 +271,18 @@ fn in_use(m: &mut Mono, l: &Layout, k: &Keeper, now: Instant) {
     }
 }
 
-/// For a test by a person: a frame around all pixels and two words, which show whether something is missing, turned or mirrored.
+/// For a test by a person: a frame around all pixels, and a sign of two letters as large as possible. Choose letters that look different
+/// when they are turned or mirrored.
 pub fn check(width: u16, height: u16, text: &str) -> Mono {
     let mut m = Mono::new(width, height);
     let area = m.area();
     d::frame(&mut m, area, true);
-    let middle = area.height / 2;
-    d::centered(&mut m, middle - 10, M1, "Gluur", true);
-    d::centered(&mut m, middle + 3, S1, text, true);
+    let sign = (1..=16)
+        .map(|n| M1.times(n))
+        .take_while(|s| s.height() + 6 <= area.height && s.width(text) + 6 <= area.width)
+        .last();
+    let sign = sign.unwrap_or(M1);
+    d::centered(&mut m, (area.height - sign.height()) / 2, sign, text, true);
     m
 }
 
@@ -527,10 +531,11 @@ mod tests {
 
     #[test]
     fn the_picture_for_a_person_has_all_four_sides() {
-        let m = check(64, 32, "PAGES 0-3");
+        let m = check(64, 32, "F4");
         for (x, y) in [(0, 0), (63, 0), (0, 31), (63, 31), (30, 0), (0, 15)] {
             assert!(m.get(x, y));
         }
-        assert!(has(&m, S1, "PAGES 0-3"));
+        assert!(has(&m, M1.times(3), "F4"));
+        assert!(has(&check(128, 64, "F0"), M1.times(8), "F0"));
     }
 }

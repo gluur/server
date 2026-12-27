@@ -219,7 +219,7 @@ async fn each_board_takes_only_its_own_systems() {
 fn options_for_what_is_not_there_are_mistakes() {
     for more in [
         ["--screen", "on"],
-        ["--screen-first-page", "8"],
+        ["--screen-first-page", "0"],
         ["--power-button", "23"],
     ] {
         for board in ["sim-lite", "nanokvm-lite"] {

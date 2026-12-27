@@ -1,5 +1,5 @@
 //! A display with an SSD1306 on an I2C bus, and a key, both made with interfaces that the kernel has for that: CUSE (`linux/fuse.h`) and
-//! uinput (`linux/uinput.h`). So a server can be tested with the real calls. It knows the commands of the data sheet that a picture needs.
+//! uinput (`linux/uinput.h`). The glass is that of a NanoKVM PCIe, as its owner saw it. So a server can be tested with the real calls. It knows the commands of the data sheet that a picture needs.
 
 use std::convert::Infallible;
 use std::fs::{File, OpenOptions};
@@ -14,6 +14,9 @@ struct Glass {
     column: usize,
     on: bool,
     pump: bool,
+    /// The settings: segments and lines in the other order, and how many lines.
+    turned: [bool; 2],
+    lines: usize,
     /// The bytes that a command still needs.
     waits: Vec<u8>,
 }
@@ -21,7 +24,7 @@ struct Glass {
 impl Glass {
     fn command(&mut self, byte: u8) {
         self.waits.push(byte);
-        let long = matches!(self.waits[0], 0x81 | 0x8d | 0xa8 | 0xd3 | 0xda);
+        let long = matches!(self.waits[0], 0x20 | 0x81 | 0x8d | 0xa8 | 0xd3 | 0xda);
         if long && self.waits.len() < 2 {
             return;
         }
@@ -31,6 +34,9 @@ impl Glass {
             // The data sheet knows only 0 to 7. We take the others for the same.
             [c @ 0xb0..=0xbf] => self.page = usize::from(c & 7),
             [c @ 0xae..=0xaf] => self.on = c == 0xaf,
+            [c @ 0xa0..=0xa1] => self.turned[0] = c == 0xa1,
+            [c @ (0xc0 | 0xc8)] => self.turned[1] = c == 0xc8,
+            [0xa8, n] => self.lines = usize::from(n) + 1,
             [0x8d, v] => self.pump = v & 4 != 0,
             _ => {}
         }
@@ -41,7 +47,7 @@ impl Glass {
         self.column = (self.column + 1) % 128;
     }
 
-    /// Rows of 64x32 pixels in the middle, as the small modules have them.
+    /// 64x32 pixels: the first 32 lines of the controller, and the columns in the middle.
     fn text(&self) -> String {
         let mut text = String::from(match (self.on, self.pump) {
             (true, true) => "on\n",
@@ -50,6 +56,12 @@ impl Glass {
         });
         for y in 0..32 {
             for x in 32..96 {
+                let x = if self.turned[0] { 127 - x } else { x };
+                let y = if self.turned[1] {
+                    self.lines - 1 - y
+                } else {
+                    y
+                };
                 let lit = self.on && self.memory[y / 8][x] >> (y % 8) & 1 == 1;
                 text.push(if lit { '#' } else { '.' });
             }
@@ -93,6 +105,8 @@ pub fn run(bus: &str, address: u16, folder: &Path) -> io::Result<Infallible> {
         column: 0,
         on: false,
         pump: false,
+        turned: [false; 2],
+        lines: 64,
         waits: Vec::new(),
     };
     // Which address the program uses.

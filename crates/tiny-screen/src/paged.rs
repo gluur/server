@@ -1,6 +1,7 @@
 //! Controllers whose memory has pages of 8 lines: the SSD1306 of Solomon Systech and the SH1106 of Sino Wealth, from their data sheets.
 
 use std::io;
+use std::ops::RangeInclusive;
 
 use crate::{Connection, Display, Mono};
 
@@ -8,6 +9,16 @@ use crate::{Connection, Display, Mono};
 pub enum Controller {
     Ssd1306,
     Sh1106,
+}
+
+impl Controller {
+    /// Of its memory.
+    fn columns(self) -> u16 {
+        match self {
+            Controller::Ssd1306 => 128,
+            Controller::Sh1106 => 132,
+        }
+    }
 }
 
 /// How the glass is connected to the controller.
@@ -18,7 +29,8 @@ pub struct Panel {
     pub height: u16,
     /// The column of the controller that is at the left.
     pub first_column: u8,
-    /// The number that is sent for the page at the top. It is 0 by the data sheets, and some modules want another one.
+    /// The page of the memory that is at the top. It is not 0 if the glass has fewer lines than the controller drives, and is connected to
+    /// the others. [`Panel::first_pages`] says what is possible.
     pub first_page: u8,
     /// The number of lines that the controller drives, from 16 to 64.
     pub lines: u8,
@@ -30,14 +42,15 @@ pub struct Panel {
 impl Panel {
     /// The usual wiring of displays with this size, if it is known.
     pub fn new(controller: Controller, width: u16, height: u16) -> Option<Self> {
-        let (first_column, lines, alternative) = match (controller, width, height) {
-            (Controller::Ssd1306, 128, 64) => (0, 64, true),
-            (Controller::Ssd1306, 128, 32) => (0, 32, false),
+        let (first_column, first_page, lines, alternative) = match (controller, width, height) {
+            (Controller::Ssd1306, 128, 64) => (0, 0, 64, true),
+            (Controller::Ssd1306, 128, 32) => (0, 0, 32, false),
             // The small ones are in the middle.
-            (Controller::Ssd1306, 64, 48) => (32, 48, true),
-            (Controller::Ssd1306, 64, 32) => (32, 64, true),
+            (Controller::Ssd1306, 64, 48) => (32, 0, 48, true),
+            // Seen on one: it has the first half of the lines, and those come from the end of the memory this way round.
+            (Controller::Ssd1306, 64, 32) => (32, 4, 64, true),
             // It has 132 columns.
-            (Controller::Sh1106, 128, 64) => (2, 64, true),
+            (Controller::Sh1106, 128, 64) => (2, 0, 64, true),
             _ => return None,
         };
         Some(Panel {
@@ -45,11 +58,21 @@ impl Panel {
             width,
             height,
             first_column,
-            first_page: 0,
+            first_page,
             lines,
             alternative,
             upside_down: false,
         })
+    }
+
+    /// Which pages can be at the top. The range is empty if there are more lines on the glass than the controller drives.
+    #[allow(clippy::reversed_empty_ranges)]
+    pub fn first_pages(&self) -> RangeInclusive<u8> {
+        let rows = self.height.div_ceil(8);
+        match u16::from(self.lines / 8).checked_sub(rows) {
+            Some(last) => 0..=last as u8,
+            None => 1..=0,
+        }
     }
 }
 
@@ -64,6 +87,8 @@ pub struct Paged<C> {
     panel: Panel,
     /// What the display has. Nothing is known before the first picture and after an error.
     has: Option<Mono>,
+    /// The parts of the memory that nobody should see are dark.
+    cleared: bool,
     on: bool,
     contrast: u8,
 }
@@ -71,15 +96,16 @@ pub struct Paged<C> {
 impl<C: Connection> Paged<C> {
     /// Sends nothing yet. [`Display::power`] with `false` is a harmless first command, and shows whether something answers.
     pub fn new(connection: C, panel: Panel) -> io::Result<Self> {
-        let pages = u16::from(panel.first_page) + panel.height.div_ceil(8);
         let columns = u16::from(panel.first_column) + panel.width;
-        if !(16..=64).contains(&panel.lines) || pages > 16 || columns > 132 {
+        let page = panel.first_pages().contains(&panel.first_page);
+        if !(16..=64).contains(&panel.lines) || !page || columns > panel.controller.columns() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "no such panel"));
         }
         Ok(Paged {
             connection,
             panel,
             has: None,
+            cleared: false,
             on: false,
             contrast: CONTRAST,
         })
@@ -109,11 +135,22 @@ impl<C: Connection> Paged<C> {
             0xa6, // 1 is light
         ];
         // Both make the voltage for the glass themselves, and only while the display is on.
-        all.extend(match p.controller {
-            Controller::Ssd1306 => [0x8d, 0x14],
-            Controller::Sh1106 => [0xad, 0x8b],
+        all.extend::<&[u8]>(match p.controller {
+            // Before that: the column goes on within a page, and not to the next page. The other one knows nothing else.
+            Controller::Ssd1306 => &[0x20, 0x02, 0x8d, 0x14],
+            Controller::Sh1106 => &[0xad, 0x8b],
         });
         self.connection.command(&all)
+    }
+
+    /// The memory begins with noise. With this, a wrong first page or column shows nothing, and never noise.
+    fn clear(&mut self) -> io::Result<()> {
+        let dark = vec![0; self.panel.controller.columns().into()];
+        for page in 0..8 {
+            self.connection.command(&[0xb0 | page, 0, 0x10])?;
+            self.connection.data(&dark)?;
+        }
+        Ok(())
     }
 
     fn update(&mut self, picture: &Mono) -> io::Result<()> {
@@ -121,6 +158,10 @@ impl<C: Connection> Paged<C> {
         let has = self.has.take();
         if has.is_none() {
             self.begin()?;
+            // Again after an error: perhaps it was without power.
+            if !std::mem::take(&mut self.cleared) {
+                self.clear()?;
+            }
         }
         for (page, new) in picture.pages().enumerate() {
             let old = has.as_ref().and_then(|h| h.pages().nth(page));
@@ -138,6 +179,7 @@ impl<C: Connection> Paged<C> {
             self.connection.command(&[0xaf])?;
         }
         self.has = Some(picture.clone());
+        self.cleared = true;
         Ok(())
     }
 
@@ -146,7 +188,7 @@ impl<C: Connection> Paged<C> {
         if self.has.is_some() {
             self.connection
                 .command(bytes)
-                .inspect_err(|_| self.has = None)?;
+                .inspect_err(|_| (self.has, self.cleared) = (None, false))?;
         }
         Ok(())
     }
@@ -241,10 +283,10 @@ mod tests {
                         0x10..=0x1f => {
                             self.column = self.column & 0x0f | usize::from(b & 0xf) << 4;
                         }
-                        // The fourth bit is not in the data sheet.
-                        0xb0..=0xbf => self.page = usize::from(b & 7),
+                        0xb0..=0xb7 => self.page = usize::from(b & 7),
                         0xae | 0xaf => self.on = b == 0xaf,
-                        0xa1 => self.mirrored = true,
+                        0xa0 | 0xa1 => self.mirrored = b == 0xa1,
+                        0x20 => assert_eq!(c.next(), Some(2)),
                         0x40 | 0xc8 | 0xa4 | 0xa6 => {}
                         0xa8 | 0xd3 | 0xda | 0x81 | 0x8d => {
                             c.next().unwrap();
@@ -260,7 +302,8 @@ mod tests {
             let mut m = Mono::new(panel.width, panel.height);
             for y in 0..usize::from(panel.height) {
                 for x in 0..usize::from(panel.width) {
-                    let b = self.memory[y / 8][usize::from(panel.first_column) + x];
+                    let page = usize::from(panel.first_page) + y / 8;
+                    let b = self.memory[page][usize::from(panel.first_column) + x];
                     m.set(x as i32, y as i32, b >> (y % 8) & 1 == 1);
                 }
             }
@@ -285,7 +328,7 @@ mod tests {
             (Controller::Ssd1306, 64, 32),
             (Controller::Sh1106, 128, 64),
         ] {
-            for first_page in [0, 8] {
+            for first_page in Panel::new(c, w, h).unwrap().first_pages() {
                 let panel = Panel {
                     first_page,
                     ..Panel::new(c, w, h).unwrap()
@@ -295,12 +338,22 @@ mod tests {
                 let (mut glass, mut m) = (Glass::new(), picture(&panel));
                 // Nothing is on before the picture is there, because the memory begins with noise.
                 assert!(d.connection().sent.iter().all(|s| !s.contains(&0xaf)));
+                // Everything around it is dark when it goes on.
+                let dark = |g: &Glass| {
+                    let rows =
+                        usize::from(first_page)..usize::from(first_page) + usize::from(h / 8);
+                    let around = g.memory.iter().enumerate();
+                    let around = around.filter(|(n, _)| !rows.contains(n));
+                    around
+                        .flat_map(|(_, m)| &m[..c.columns().into()])
+                        .all(|b| *b == 0)
+                };
                 for step in 0..3 {
                     m.invert(Rect::new(10 * step, 3, 5, 20));
                     d.show(&m).unwrap();
                     glass.get(&std::mem::take(&mut d.connection().sent));
                     assert_eq!(glass.shows(&panel), m);
-                    assert!(glass.on && glass.mirrored);
+                    assert!(glass.on && glass.mirrored && dark(&glass));
                 }
             }
         }
@@ -346,6 +399,14 @@ mod tests {
         assert!(glass.on);
         assert_eq!(glass.shows(&panel), m);
         assert!(d.connection().sent[0].windows(2).any(|w| w == [0x81, 10]));
+        // It may have been without power, so the other half was noise again.
+        assert_eq!(glass.memory[0][..128], [0; 128]);
+        // Off and on is no reason for that.
+        d.power(false).unwrap();
+        d.connection().sent.clear();
+        d.power(true).unwrap();
+        d.show(&m).unwrap();
+        assert!(!d.connection().sent.iter().any(|s| s.contains(&0xb0)));
     }
 
     #[test]
@@ -378,7 +439,7 @@ mod tests {
         for bad in [
             Panel { lines: 15, ..panel },
             Panel {
-                first_page: 13,
+                first_page: 5,
                 ..panel
             },
             Panel {
@@ -387,6 +448,19 @@ mod tests {
             },
         ] {
             assert!(Paged::new(Wire::default(), bad).is_err());
+        }
+        for (height, lines, last) in [
+            (32, 64, Some(4)),
+            (64, 64, Some(0)),
+            (32, 32, Some(0)),
+            (64, 32, None),
+        ] {
+            let p = Panel {
+                height,
+                lines,
+                ..panel
+            };
+            assert_eq!(p.first_pages().last(), last, "{height} of {lines}");
         }
         let broken = Wire {
             fails: Some(io::ErrorKind::NotFound),

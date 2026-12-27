@@ -265,6 +265,29 @@ fn panel(controller: Controller, width: u16, height: u16) -> Result<Panel, Strin
     panel.ok_or_else(|| format!("no {controller:?} display with {width}x{height} pixels is known"))
 }
 
+/// The panel as it is normally in this device, or turned round if the owner wants that. If the glass uses only a part of the lines, the
+/// other end of the memory is at the top then.
+fn turned(panel: Panel, wanted: &Wanted) -> Result<Panel, String> {
+    let turn = wanted.upside_down == Some(true);
+    let pages = panel.first_pages();
+    let normally = match turn {
+        true => pages.end() - panel.first_page,
+        false => panel.first_page,
+    };
+    let first_page = wanted.first_page.unwrap_or(normally);
+    if !pages.contains(&first_page) {
+        return Err(match pages.end() {
+            0 => "--screen-first-page can only be 0 for this display".into(),
+            last => format!("--screen-first-page must be from 0 to {last} for this display"),
+        });
+    }
+    Ok(Panel {
+        first_page,
+        upside_down: panel.upside_down != turn,
+        ..panel
+    })
+}
+
 // ---- Boards with the SG2002 ----
 
 struct Sg2002 {
@@ -342,13 +365,14 @@ impl Board for Sg2002 {
             "nanokvm-pcie" => ((64, 32), 0x3c),
             _ => ((128, 64), 0x3d),
         };
+        let mut panel = panel(Controller::Ssd1306, width, height)?;
+        if name == "nanokvm-pcie" {
+            // Seen on the card on 2026-12-27: this way the picture is upright, and the pages 0 to 3 are visible. The other way it is upside
+            // down, and they are 4 to 7. Nobody has seen the display of a Cube yet.
+            (panel.upside_down, panel.first_page) = (true, 0);
+        }
         Ok(Some(Wiring {
-            panel: Panel {
-                // On the PCIe card nobody has seen yet whether 0 or 8 is right.
-                first_page: wanted.first_page.unwrap_or(0),
-                upside_down: wanted.upside_down.unwrap_or(false),
-                ..panel(Controller::Ssd1306, width, height)?
-            },
+            panel: turned(panel, wanted)?,
             bus: "/dev/i2c-5".into(),
             address,
             button: Some(board_gpio::ButtonAt::Key {
@@ -439,11 +463,7 @@ impl Board for RaspberryPi {
         };
         let (width, height) = wanted.size.unwrap_or((128, 64));
         Ok(Some(Wiring {
-            panel: Panel {
-                first_page: wanted.first_page.unwrap_or(0),
-                upside_down: wanted.upside_down.unwrap_or(false),
-                ..panel(controller, width, height)?
-            },
+            panel: turned(panel(controller, width, height)?, wanted)?,
             // Pins 3 and 5 of the header.
             bus: wanted.bus.clone().unwrap_or_else(|| "/dev/i2c-1".into()),
             address: wanted.address.unwrap_or(0x3c),
@@ -669,11 +689,13 @@ impl Board for PiKvm {
             return Ok(None);
         }
         Ok(Some(Wiring {
-            panel: Panel {
-                first_page: wanted.first_page.unwrap_or(0),
-                upside_down: wanted.upside_down.unwrap_or(self.upside_down),
-                ..panel(Controller::Ssd1306, 128, self.height)?
-            },
+            panel: turned(
+                Panel {
+                    upside_down: self.upside_down,
+                    ..panel(Controller::Ssd1306, 128, self.height)?
+                },
+                wanted,
+            )?,
             bus: "/dev/i2c-1".into(),
             address: 0x3c,
             // None is described.
@@ -713,6 +735,26 @@ mod tests {
             );
             assert_eq!(w.bus, PathBuf::from("/dev/i2c-5"));
             assert_eq!((w.panel.lines, w.panel.alternative), (64, true));
+            // The owner saw both on the PCIe card.
+            let card = name == "nanokvm-pcie";
+            for (turn, page, is) in [
+                (None, None, Some((card, 0))),
+                (Some(false), None, Some((card, 0))),
+                (Some(true), None, Some((!card, if card { 4 } else { 0 }))),
+                (Some(true), Some(0), Some((!card, 0))),
+                (None, Some(4), card.then_some((true, 4))),
+                (None, Some(5), None),
+                (None, Some(8), None),
+            ] {
+                let w = Wanted {
+                    upside_down: turn,
+                    first_page: page,
+                    ..none.clone()
+                };
+                let w = at(name, &w).ok().flatten();
+                let w = w.map(|w| (w.panel.upside_down, w.panel.first_page));
+                assert_eq!(w, is, "{name} {turn:?} {page:?}");
+            }
             let bus = Wanted {
                 bus: Some("/dev/i2c-4".into()),
                 ..none.clone()
@@ -728,7 +770,7 @@ mod tests {
             assert!(!find(name).unwrap().has_power());
             assert_eq!(at(name, &none), Ok(None));
             for on in [Some(true), None] {
-                let first_page = on.is_none().then_some(8);
+                let first_page = on.is_none().then_some(0);
                 let some = Wanted {
                     on,
                     first_page,

@@ -140,8 +140,9 @@ A button is optional. Connect it between a free GPIO pin and ground, and add `:l
 | `--screen-address` | The address of the display | `0x3c` |
 | `--screen-button` | A GPIO, with `:low` if a low level is a press, or `NAME:CODE` of a key on an input device | None |
 | `--screen-upside-down` | `on` turns the picture by half a turn | `off` |
+| `--screen-first-page` | For a display with 64x32 pixels that stays dark: the page of the memory at the top, 0 to 4 | `4`, or `0` with `--screen-upside-down on` |
 
-To try it, stop the server and run `gluur test-screen 10` with the same options. It draws a frame and text, and says when the button is pressed and released. If the picture is shifted by two pixels, try the other chip.
+To try it, stop the server and run `gluur test-screen 10` with the same options. It draws a frame and a large sign, and says when the button is pressed and released. If the picture is shifted by two pixels, try the other chip.
 
 GPIO 2 and 3 belong to the display, so they cannot be used for the power and reset buttons then.
 

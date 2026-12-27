@@ -54,7 +54,11 @@ mkfifo $G/key
 ./gluur test-screen 3 --board nanokvm-pcie --state /disk/test >test.txt 2>&1; is "the test is content" "$?" 0; cat test.txt
 says 'the button is pressed' test.txt; says 'the button is released' test.txt
 cat first
-for f in first second; do is "all four sides are there: $f" "$(sed -n '2p;33p' $f | sort -u) $(sed -n '2,33p' $f | grep -c '^#.*#$')" "$(printf '#%.0s' $(seq 64)) 32"; done
+sides() { is "all four sides are there: $1" "$(sed -n '2p;33p' $1 | sort -u) $(sed -n '2,33p' $1 | grep -c '^#.*#$')" "$(printf '#%.0s' $(seq 64)) 32"; }
+sides first; is "the other half is dark, and not noise" "$(head -n 1 second) $(grep -c '#' second)" "on 0"
+(sleep 1.5; cp $G/shown turned) &
+./gluur test-screen 3 --board nanokvm-pcie --state /disk/test --screen-upside-down on >test.txt 2>&1; cat test.txt; sides turned
+says 'F4 in large' test.txt; if [ "$(cat turned)" = "$(cat first)" ]; then echo "FAIL  it is not turned"; else echo "ok    it is turned"; fi; cat turned
 is "the display is off" "$(light)" off
 touch $G/gone; ./gluur test-screen 1 --board nanokvm-pcie --state /disk/test >test.txt 2>&1; is "without an answer it ends" "$?" 1; says 'the display does not answer' test.txt; rm $G/gone
 
@@ -72,6 +76,8 @@ until_is off "after the time"
 key; until_is on "after the button"
 is "only this address was used" "$(sort -u $G/addresses)" 0x3c
 stop; until_is off "at the end"
+
+server --board nanokvm-pcie --screen-first-page 4; until_is on; is "a wrong setting shows nothing" "$(grep -c '#' $G/shown)" 0; stop
 
 echo "== the display is there later"
 touch $G/gone

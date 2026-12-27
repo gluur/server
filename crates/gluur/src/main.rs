@@ -74,8 +74,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --screen-address <number>  raspberry-pi: normally 0x3c
   --screen-button <what>     raspberry-pi: a button that wakes the screen and shows the next page: a GPIO number, like 17:low, or the name
                              of an input device and the code of a key, like gpio-keys:431
-  --screen-first-page <n>    0, or 8 for modules that show nothing otherwise; `gluur test-screen` helps to find out
-  --screen-upside-down       `on`: turn the picture around
+  --screen-first-page <n>    for a display with 32 lines that shows nothing: which part of its memory it shows, 0 to 4. Normally right for boards
+                             that have a display; `gluur test-screen` helps to find out
+  --screen-upside-down       `on`: turn the picture around, from how it normally is on this board
   --name-file <file>         the system writes there the name that it announces in the network, like gluur.local, for the tiny screen. The file
                              may change and disappear at any time. Without it, the screen shows only the address
 
@@ -329,11 +330,13 @@ fn options(args: &[String]) -> Result<Options, String> {
                 })?;
                 display.button = Some(button);
             }
-            "--screen-first-page" => match value.as_str() {
-                "0" => display.first_page = Some(0),
-                "8" => display.first_page = Some(8),
-                _ => return Err(format!("{name} must be 0 or 8")),
-            },
+            // What is possible depends on the display.
+            "--screen-first-page" => {
+                let page = value
+                    .parse()
+                    .map_err(|_| format!("{name} must be a number"))?;
+                display.first_page = Some(page);
+            }
             "--screen-minute" => {
                 screen_minute = Duration::from_millis(number(name, value, 1, 60_000)?.into());
             }
@@ -673,6 +676,8 @@ mod tests {
             "--board raspberry-pi --state x --screen ssd1306 --screen-size 1x1",
             "--board raspberry-pi --state x --screen ssd1306 --screen-address 60",
             "--board raspberry-pi --state x --screen ssd1306 --screen-first-page 3",
+            "--board nanokvm-pcie --state x --screen-first-page 8",
+            "--board nanokvm-pcie --state x --screen-first-page x",
             "--board raspberry-pi --state x --screen ssd1306 --reset-button 27 --screen-button 27:low",
             "--board nanokvm-pcie --state x --screen-bus /dev/i2c-4",
             "--board pikvm-v3 --state x --power-button 23",
