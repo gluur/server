@@ -65,7 +65,8 @@ is "the input role has its user and filter" "$(for p in $(ours 'input '); do awk
 press state:on:power,reset; stop; jet --atx-board on; press light; stop
 jet --atx-board on; press buttons; is "both buttons are up" "$(both)" "0 0"; stop
 jet --atx-board on; press hold >/dev/null; is "the button is down" "$(both)" "1 0"; kill $(cat server.pid); sleep 1; is "the server ends, and it is up" "$(both)" "0 0"; stop
-jet --atx-board on; press hold >/dev/null; kill -9 $(ours); sleep 1; is "all are killed at once: it stays down, as the notes say" "$(both)" "1 0"
+# `kill` ends one after the other, and the starting process would let go of the button when it sees that. So that one stops first.
+jet --atx-board on; press hold >/dev/null; kill -STOP $(cat server.pid); kill -9 $(ours); sleep 1; is "all are killed at once: it stays down, as the notes say" "$(both)" "1 0"
 jet --atx-board on; is "the next start lets go" "$(both)" "0 0"
 touch /atx/gone; sleep 5; press state:unknown:power,reset; stop; rm /atx/gone; sleep 2
 touch /atx/gone; jet --atx-board on; says 'no power buttons: .*no ATX board answers'; taken; stop; kill $atx

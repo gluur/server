@@ -15,3 +15,5 @@ export AR_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-ar
 export CFLAGS_aarch64_unknown_linux_musl="-isystem $A/aarch64-linux-gnu/include -U_FORTIFY_SOURCE -fno-stack-protector -mno-outline-atomics"
 # The data for faster repeated builds takes many gigabytes, and the disk of the build machine is small.
 export CARGO_INCREMENTAL=0
+# The whole debug information of all tests takes 10 GB, and the disk is small.
+export CARGO_PROFILE_DEV_DEBUG=line-tables-only
