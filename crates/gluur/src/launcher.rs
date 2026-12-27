@@ -41,6 +41,8 @@ struct This {
     systems: Systems,
     /// Until when somebody must have used it.
     trial: Option<Instant>,
+    /// It is not what its update said, so it cannot stay, also when somebody uses it.
+    wrong: bool,
     /// Nobody chose this one. If somebody uses it, it stays.
     unchosen: bool,
     /// Somebody used it, but that is not stored. When to try that again.
@@ -55,6 +57,8 @@ const AGAIN: Duration = Duration::from_secs(60);
 impl This {
     /// The system on trial does not stay. `false`: the card does not store that, so a restart would only start this one again.
     fn lose(&mut self, why: Why) -> bool {
+        // That is the reason, whatever happens until the card stores it.
+        let why = if self.wrong { Why::Wrong } else { why };
         let can = self.systems.give_up(why);
         // Then try again soon. Until that works, somebody can still use it, and then it stays.
         self.trial = (!can).then(|| Instant::now() + AGAIN);
@@ -91,6 +95,7 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         This {
             systems,
             trial,
+            wrong: false,
             unchosen: is.unchosen,
             unsaved: None,
             never: None,
@@ -101,6 +106,7 @@ pub fn run(folder: &Path, options: &Options) -> io::Result<()> {
         && t.systems.is_wrong()
     {
         gluur_core::log!("start: the new system has another version than its update said");
+        t.wrong = true;
         if t.lose(Why::Wrong) {
             return t.systems.restart();
         }
@@ -280,7 +286,9 @@ fn follow(
                 if let Some(t) = this
                     && t.trial.is_some_and(|end| Instant::now() >= end)
                 {
-                    gluur_core::log!("start: nobody used the new system in time");
+                    if !t.wrong {
+                        gluur_core::log!("start: nobody used the new system in time");
+                    }
                     if t.lose(Why::Unused) {
                         return Ok(Next::Restart);
                     }
@@ -307,6 +315,9 @@ fn follow(
                     if t.lose(Why::Ended) {
                         return Ok(Next::Restart);
                     }
+                }
+                Some(Some(Wish::Keep)) if t.wrong => {
+                    gluur_core::log!("start: somebody uses this system, but it cannot stay");
                 }
                 Some(Some(Wish::Keep)) if t.trial.is_some() || t.unchosen => t.keep(),
                 Some(Some(Wish::TrySystem(new))) => return Ok(Next::Other(Some(*new))),

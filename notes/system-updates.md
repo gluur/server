@@ -78,6 +78,7 @@ The time of a trial is the one since the start of the device, so neither the clo
 | The new system has another version than its update said | the device restarts into the old one |
 | The kernel of the kept system cannot be loaded | the other one runs and stays when somebody uses it, see above |
 | The boot loader cannot store that the trial is over | the kept one starts, and the new one at a later start |
+| The new system is wrong, but the card does not store that | it runs on, and that is tried again every minute. It does not stay, also when somebody logs in |
 | Going back | the system before is on trial too. If it does not work any more, this one comes back |
 
 A test cuts the power at each step that stores something, with one or both copies of the mark damaged, and checks each time that a whole system runs and that the next update works.

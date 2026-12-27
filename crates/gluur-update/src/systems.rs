@@ -12,10 +12,12 @@
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gluur_core::board::{How, Mark, Slot, TwoSystems};
+use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
 
 use crate::package::Problem;
@@ -23,6 +25,8 @@ use crate::versions::save;
 use crate::{Version, this};
 
 const NOTES: &str = "systems.toml";
+/// How long one process waits until the other one has changed the notes.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 
 /// Why a system did not stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,13 +166,22 @@ impl Systems {
     }
 
     /// The process that starts the versions and the one that hands out the places both change the notes, and each must see what the other one
-    /// did. Without this file, the notes cannot be stored either.
-    fn lock(&self) -> Option<File> {
+    /// did. An error: the other one does not let go in time. Without this file, the notes cannot be stored either.
+    fn lock(&self) -> io::Result<Option<File>> {
         let mut o = std::fs::OpenOptions::new();
-        let f = o.write(true).create(true).truncate(false);
-        let f = f.open(self.folder.join("systems.lock")).ok()?;
-        rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
-        Some(f)
+        // Who can open it can also hold it, so no role may do that.
+        let f = o.write(true).create(true).truncate(false).mode(0o600);
+        let Ok(f) = f.open(self.folder.join("systems.lock")) else {
+            return Ok(None);
+        };
+        let end = Instant::now() + PATIENCE;
+        loop {
+            match rustix::fs::flock(&f, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(Some(f)),
+                Err(e) if Instant::now() > end => return Err(e.into()),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 
     fn try_save(&self, notes: &Notes) {
@@ -329,16 +342,21 @@ impl Systems {
 
     /// Somebody uses the system on trial, or the one that nobody chose, so it stays. After an error it is gone at the next restart, and this can be tried again.
     pub fn keep(&mut self) -> io::Result<()> {
-        let _lock = self.lock();
+        // The mark is what counts. Without the lock, the next start puts the notes right.
+        let lock = self.lock();
         let mut notes = self.notes();
         let trial = self.is_on_trial(&notes);
         if !trial && !self.is_unchosen(&notes) {
+            if self.board.start().how == How::Trial {
+                // The card has stored it already, although it said that it had not.
+                self.tell_guard();
+            }
             return Ok(());
         }
         let kept = self.board.start().running;
         if let Err(e) = self.board.set_mark(Mark { kept, once: false }) {
             if trial {
-                self.leave(Why::Storage);
+                self.leave(Why::Storage, lock.is_ok());
             }
             return Err(e);
         }
@@ -348,22 +366,26 @@ impl Systems {
         // If the power goes here, the next start does the same.
         notes.settle(kept);
         *notes.whole(kept) = self.version();
-        self.try_save(&notes);
+        if lock.is_ok() {
+            self.try_save(&notes);
+        }
         Ok(())
     }
 
     /// The system on trial does not stay. The device must restart after this, but only with `true`: otherwise the card cannot store that the other
     /// one should start, and this one would start again and again.
     pub fn give_up(&mut self, why: Why) -> bool {
-        let _lock = self.lock();
-        self.leave(why)
+        let lock = self.lock();
+        self.leave(why, lock.is_ok())
     }
 
-    fn leave(&mut self, why: Why) -> bool {
+    fn leave(&mut self, why: Why, save: bool) -> bool {
         let mut notes = self.notes();
-        // If somebody used it, that is not the reason.
+        // That nobody used it is no reason if something else was wrong before.
+        let known = |t: &Trial| !matches!(t.why, Why::Never | Why::Start | Why::Restart);
         if let Some(t) = &mut notes.trial
-            && !(t.why == Why::Storage && why == Why::Unused)
+            && save
+            && !(why == Why::Unused && known(t))
         {
             t.why = why;
             self.try_save(&notes);
@@ -392,7 +414,7 @@ impl Systems {
             gluur_core::log!("update: {e}");
             Problem::Storage
         };
-        let _lock = self.lock();
+        let _lock = self.lock().map_err(storage)?;
         let running = self.board.start().running;
         // Otherwise the other one is what starts next time, and must not be touched.
         let mark = self.board.mark().map_err(storage)?;
@@ -1034,6 +1056,51 @@ mod tests {
             });
             assert_eq!(c.systems().begin(TIME).before, None);
         }
+    }
+
+    #[test]
+    fn a_process_that_does_not_let_go_stops_nobody() {
+        use std::os::unix::fs::PermissionsExt;
+        let (c, mut s, _) = Card::on_trial();
+        drop(s.lock().unwrap());
+        let file = c.notes.0.join("systems.lock");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let other = c.systems().lock().unwrap();
+        s.keep().unwrap();
+        assert!(stays_file(&c.card.0).exists());
+        assert_eq!(s.open_other([1, 1]).err(), Some(Problem::Storage));
+        drop(other);
+        let (mut s, status) = c.start();
+        assert_eq!((status.version, status.failed), (Some(v("2.0.0")), None));
+        assert_eq!(status.before, Some(v("1.0.0")));
+        assert!(s.open_other([1, 1]).is_ok());
+        let (c, mut s, _) = Card::on_trial();
+        let _other = c.systems().lock().unwrap();
+        assert!(s.give_up(Why::Unused));
+        assert_eq!(c.version(), v("1.0.0"));
+    }
+
+    #[test]
+    fn the_first_reason_stays() {
+        for why in [Why::Wrong, Why::Ended, Why::Storage] {
+            let (c, mut s, _) = Card::on_trial();
+            assert!(s.give_up(why) && s.give_up(Why::Unused));
+            assert_eq!(c.start().1.failed.map(|f| f.why), Some(why));
+        }
+    }
+
+    /// The card said that it could not store the mark, but it did.
+    #[test]
+    fn the_guard_hears_it_also_at_the_second_try() {
+        let (c, mut s, _) = Card::on_trial();
+        let (kept, once) = (Slot::B, false);
+        s.board.set_mark(Mark { kept, once }).unwrap();
+        assert!(!stays_file(&c.card.0).exists());
+        s.keep().unwrap();
+        assert!(stays_file(&c.card.0).exists());
     }
 
     #[test]
