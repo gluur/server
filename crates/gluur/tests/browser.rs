@@ -325,6 +325,16 @@ impl Tab {
         std::fs::write(file, data.as_str().unwrap()).unwrap();
     }
 
+    /// The same screen on a phone. Nothing may stick out.
+    async fn on_a_phone(&mut self, name: &str) {
+        self.size(390, 844, true).await;
+        self.js("document.querySelector('#pages').scrollTop = 0")
+            .await;
+        self.fits(390).await;
+        self.picture(name).await;
+        self.size(1280, 800, false).await;
+    }
+
     async fn setup(&mut self) {
         self.setup_with(1280).await;
     }
@@ -2439,6 +2449,7 @@ async fn a_person_installs_the_new_version_with_one_button() {
     let top = "document.querySelector('#pages').scrollTop = 0";
     t.js(top).await;
     t.picture("fetch-found-light").await;
+    t.on_a_phone("fetch-found-phone").await;
     t.dark(true).await;
     t.picture("fetch-found-dark").await;
     t.dark(false).await;
@@ -2457,6 +2468,7 @@ async fn a_person_installs_the_new_version_with_one_button() {
     t.sees("If the device has no way to GitHub, download the file with this browser")
         .await;
     t.picture("fetch-failed-light").await;
+    t.on_a_phone("fetch-failed-phone").await;
 
     let pause = Duration::from_millis(20);
     site.has(site::Files {
@@ -2469,6 +2481,7 @@ async fn a_person_installs_the_new_version_with_one_button() {
     t.sees("Version 1.1.0 is being installed").await;
     assert_eq!(t.js(&format!("{button}.checkVisibility()")).await, false);
     t.picture("fetch-download-light").await;
+    t.on_a_phone("fetch-download-phone").await;
     // Somebody who loads the page again sees how far it is.
     t.call("Page.reload", json!({})).await;
     t.until("document.querySelector('#fetch-bar')?.value > 40")
@@ -2476,11 +2489,13 @@ async fn a_person_installs_the_new_version_with_one_button() {
     t.sees("Getting the update:").await;
     t.sees("The device restarts with the new system").await;
     t.picture("fetch-restart-light").await;
+    t.on_a_phone("fetch-restart-phone").await;
     d.restarts();
     t.until("document.querySelector('#login')?.checkVisibility() === true")
         .await;
     t.sees("The device is back after the update.").await;
     t.picture("fetch-login-light").await;
+    t.on_a_phone("fetch-login-phone").await;
     t.write("#login-password", PASSWORD).await;
     t.click("#login button").await;
     // The page of the updates opens by itself, once.
@@ -2490,6 +2505,7 @@ async fn a_person_installs_the_new_version_with_one_button() {
         .await;
     t.js(top).await;
     t.picture("fetch-done-light").await;
+    t.on_a_phone("fetch-done-phone").await;
     t.click("#settings-close").await;
     t.until("location.hash === ''").await;
     t.js("window.before = true").await;
