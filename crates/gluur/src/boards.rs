@@ -143,6 +143,7 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "nanokvm-lite" => Some(&Sg2002 { bare: true }),
         "raspberry-pi" => Some(&RaspberryPi),
         "jetkvm" => Some(&JetKvm),
+        "comet-poe" => Some(&Comet),
         "pikvm-v3" => Some(&PIKVM_V3),
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
         "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
@@ -525,6 +526,33 @@ impl Board for JetKvm {
         let line = options.serial_line.as_deref();
         let line = line.unwrap_or(std::path::Path::new(board_jetkvm::LINE));
         Ok(Box::new(board_jetkvm::atx::Buttons::open(line)?))
+    }
+}
+
+// ---- The GL.iNet Comet PoE, with an open kernel ----
+
+struct Comet;
+
+impl Board for Comet {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        RaspberryPi.video(options)
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        RaspberryPi.video_requests()
+    }
+
+    fn shares_buttons(&self) -> bool {
+        true
+    }
+
+    fn shared_buttons(&self, line: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        Some(Box::new(board_glinet::Buttons::from_fd(line)))
+    }
+
+    /// The extension has a number on USB, so nobody needs to say that it is there.
+    fn buttons(&self, _options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        Ok(Box::new(board_glinet::Buttons::open()?))
     }
 }
 

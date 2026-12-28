@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::input::ToInput;
 use crate::media::Image;
 use crate::net::{Link, Settings, Station};
-use crate::power::{Button, Computer, Usb};
+use crate::power::{Button, Computer, Press, Usb};
 use crate::sizes::Next;
 use crate::video::{Picture, Rate, Signal};
 
@@ -128,6 +128,12 @@ pub trait DeviceButton {
 
 /// The power and reset buttons of the attached computer.
 pub trait PowerButtons {
+    /// Begins this press. The caller lets go of the button with [`Self::set`] when [`Press::time`] is over. A board that times a press
+    /// itself needs to know from the start which one it is.
+    fn press(&mut self, press: Press) -> io::Result<()> {
+        self.set(press.button(), true)
+    }
+
     /// Presses a button or lets go of it. To let go of a button that is not down is fine.
     fn set(&mut self, button: Button, down: bool) -> io::Result<()>;
 

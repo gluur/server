@@ -199,3 +199,20 @@ The ATX board has no time limit of its own: a button that is down stays down unt
 The DC extension board, which switches the supply of a small computer, has code in `crates/board-jetkvm`, but the server does not use it yet.
 
 What is known about both boards is in [the fact sheet](extension-boards.md). `tools/test-gpio.sh` tests the buttons with the whole server in a virtual machine, with a simulated ATX board. The same steps passed in a virtual machine for ARM with 32 bits.
+
+## GL.iNet Comet PoE
+
+> [!NOTE]
+> In development. Nobody has run this on a real Comet yet. It needs a Linux system with open drivers for the video.
+
+`--board comet-poe` takes the video through V4L2, like the Raspberry Pi.
+
+### Power and reset buttons
+
+They need the power extension GL-ATXPC, in a USB port of the device. The server finds it by its USB number, so there is no option for it.
+
+- The buttons are there only if the extension answers when the server starts. After you connect it later, restart the server.
+- If it is pulled out and plugged in again, the first press fails and the next one works.
+- The extension ends each press by itself, also when the server is killed. A press cannot be cut short.
+
+What is known about it is in [the fact sheet](extension-boards.md).

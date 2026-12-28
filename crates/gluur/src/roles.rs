@@ -695,7 +695,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                 (ToInput::Press(p), Some(b)) => {
                     if presser.ask(p, now) {
                         gluur_core::log!("input: {p:?} press, {:?} button", p.button());
-                        b.set(p.button(), true)?;
+                        b.press(p)?;
                     }
                 }
                 (ToInput::Press(_), None) => {}
