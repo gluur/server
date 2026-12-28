@@ -62,7 +62,7 @@ A driver that hangs can hold the process in the kernel, where nothing can end it
 
 `--board sim-touch` has a simulated touch screen with 300x240 pixels, or with `--screen-size 240x240`. The picture is `sim-display.png` in the folder of the simulator. Write lines to `sim-touch` there: `120 200` for a finger at that place, `up`, or `lost`. The tests are in `crates/gluur/tests/touch.rs`.
 
-`tools/arm/vm-arm.sh glass` runs the real program on 32-bit ARM with the kernel of `gluur/linux-rv1106`, with a framebuffer that the kernel has for tests, a touch panel made by uinput and a plain folder for the backlight. It does not test the panel, its wiring or its driver.
+`tools/arm/vm-arm.sh glass` runs the real program on 32-bit ARM with the kernel `soc/rv1106` of `gluur/gluur`, with a framebuffer that the kernel has for tests, a touch panel made by uinput and a plain folder for the backlight. It does not test the panel, its wiring or its driver.
 
 `gluur test-screen SECONDS --board jetkvm` shows colours and a frame, follows the finger, and says how much of the processor a picture takes.
 

@@ -17,14 +17,15 @@ The scripts are in `tools/arm`; `env.sh` there has the settings.
 
 QEMU user mode passes system calls on to a PC. It says nothing about drivers, seccomp, or speed. So there is a virtual machine too, `tools/arm/vm-arm.sh`:
 
-| Mode | Debian's Linux 6.12 | Our Linux 7.4 |
+| Mode | Debian's Linux 6.12 | Our Linux 7.3.11 |
 |---|---|---|
 | `roles`: what every role cannot do | passed | passed |
 | `server`: 30 pictures per second, three viewers | passed | passed |
 | `video`: HDMI input and camera of `vivid` | passed | passed |
 | `parts`: an HDMI input in several parts, with our test driver | not possible | passed |
-| `atx`: the ATX board of the JetKVM, simulated | passed | not run |
-| `drive`: the virtual drive | passed | not run |
+| `atx`: the ATX board of the JetKVM, simulated | passed | passed |
+| `drive`: the virtual drive | passed | passed |
+| `glass`: the touch screen with colours, 240x300 and 240x240 | not possible | passed |
 | `update`: a good update, and a broken one that goes back | passed | not run |
 
 Speed on the real chip is **open**.
@@ -40,7 +41,7 @@ Speed on the real chip is **open**.
 ## What was not tested
 
 - Encoders that take pictures only as `NV12`: unit tests only, never a real encoder.
-- HDMI inputs in several parts (media controller): only our own test driver, `test-driver` of `linux-rv1106`. Not the real drivers, not pictures that go directly into the memory of an encoder chip. `vimc` has no HDMI timings.
+- HDMI inputs in several parts (media controller): only our own test driver, `soc/rv1106/tests/vm/parts` of `gluur/gluur`. Not the real drivers, not pictures that go directly into the memory of an encoder chip. `vimc` has no HDMI timings.
 - The kernel has no pad number for timings, so they always go to pad 0 of the receiver. That is right for the TC358743; a receiver with several inputs would need more.
 - `tools/test-screen.sh` did not run on ARM: it needs a kernel with `gpio-sim` and `cuse`.
 

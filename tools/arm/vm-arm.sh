@@ -1,11 +1,11 @@
 #!/bin/bash
 # vm-arm.sh roles|server|video|parts|drive|update|atx|glass: tests the server in a small virtual machine with 32-bit ARM, on the build machine.
 # roles: what every role cannot do. server: the simulated board with a browser client. video: V4L2 with the kernel's test driver `vivid`.
-# parts: an HDMI input in several parts, with the test driver of `linux-rv1106`, built by its `scripts/test-driver.sh` (only with KERNEL; PARTS=<folder with the driver>).
+# parts: an HDMI input in several parts, with the test driver `soc/rv1106/tests/vm/parts` of `gluur/gluur` (only with KERNEL; PARTS=<folder with the driver>).
 # drive: the virtual drive. update: signed updates, a broken one, and a power cut (needs `gluur-test`, built with the feature `test-keys`).
 # atx: `--board jetkvm` with a simulated ATX board; the steps are those of `tools/test-gpio.sh`.
 # glass: the touch screen with colours, with the kernel's framebuffer for tests `vfb`, a folder for the backlight and a touch panel of uinput (only with KERNEL).
-# Other programs: T=<folder>. Our own kernel in place of Debian's: KERNEL=<build folder>.
+# Other programs: T=<folder>. Our own kernel in place of Debian's: KERNEL=<build folder>, which is `out` of `VARIANT=vm soc/build.sh rv1106 all` in `gluur/gluur`.
 set -euo pipefail
 S=$(cd "$(dirname "$0")/../.." && pwd)
 . "$S/tools/arm/env.sh"
@@ -47,7 +47,7 @@ if [ "$MODE" = video ] || [ "$MODE" = parts ]; then
     done
 fi
 [ "$MODE" != glass ] || cp "$KERNEL/drivers/video/fbdev/vfb.ko" "$W/disk/m/"
-[ "$MODE" != parts ] || cp "${PARTS:-$J/kernel/parts}/gluur-parts.ko" "$W/disk/t/"
+[ "$MODE" != parts ] || cp "${PARTS:-$KERNEL/../vm/parts}/gluur-parts.ko" "$W/disk/t/"
 cat >"$W/disk/init" <<'I'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
