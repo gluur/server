@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use gluur_core::handoff::ToRole;
 use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, geteuid, kill_process_group};
 
 use crate::{Around, sandbox};
 
@@ -92,8 +92,11 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
 }
 
 /// Replaces a file as a whole. Without a change nothing is written.
+/// The system refuses a file with another owner or mode, so that counts as a change.
 fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
-    if read(path, text.len() as u64 + 1).as_deref() == Some(text) {
+    let ours = fs::symlink_metadata(path)
+        .is_ok_and(|m| m.mode() & 0o7777 == mode && m.uid() == geteuid().as_raw());
+    if ours && read(path, text.len() as u64 + 1).as_deref() == Some(text) {
         return Ok(());
     }
     let folder = path.parent().unwrap_or(Path::new("/"));
@@ -393,6 +396,21 @@ mod tests {
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
+        }
+        // The same text with another mode is written again, and without a change nothing is.
+        let which = || fs::metadata(&path).unwrap().ino();
+        let before = which();
+        replace(&path, "two\n", 0o600).unwrap();
+        assert_eq!(which(), before);
+        for mode in [0o644, 0o400, 0o4600] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            replace(&path, "two\n", 0o600).unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+                0o600,
+                "{mode:o}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
         }
         // What an earlier try left there does not matter.
         fs::write(path.with_extension("new"), "half").unwrap();

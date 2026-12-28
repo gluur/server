@@ -108,9 +108,15 @@ async fn the_system_gets_what_somebody_chose() {
     assert_eq!(r.1["servers"], json!(["time.example:1234", "2001:db8::1"]));
     let text = "ntp on\nserver time.example:1234\nserver 2001:db8::1\n";
     assert_eq!(d.read("system/time").as_deref(), Some(text));
-    let mode = fs::metadata(d.path("system/time")).unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o600);
+    let file = d.path("system/time");
+    let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(), 0o600);
     assert_eq!(d.runs().len(), runs + 1);
+    // Somebody changed the file by hand. The system refuses it like this, so storing the same again makes it right.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let r = choose(&mut c, true, &["time.example:1234", "2001:db8::1"]).await;
+    assert_eq!((r.0, mode()), (StatusCode::OK, 0o600));
+    assert_eq!(d.read("system/time").as_deref(), Some(text));
     // Who did it is in the log, and not what it was.
     d.server
         .output
