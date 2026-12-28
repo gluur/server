@@ -14,5 +14,7 @@ mod software;
 mod tests;
 mod video;
 
-pub use node::REQUESTS;
+pub use encoder::{Encoder, Raw, Shared};
+pub use node::{Code, Format, REQUESTS};
+pub use picture::{Yuv, copy_packed};
 pub use video::{Settings, open};

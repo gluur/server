@@ -20,6 +20,7 @@ board-glinet = { path = "crates/board-glinet" }
 board-gpio = { path = "crates/board-gpio" }
 board-sg2002 = { path = "crates/board-sg2002" }
 board-v4l2 = { path = "crates/board-v4l2" }
+board-rockchip = { path = "crates/board-rockchip" }
 board-sim = { path = "crates/board-sim" }
 gluur-core = { path = "crates/gluur-core" }
 gluur-look = { path = "crates/gluur-look" }

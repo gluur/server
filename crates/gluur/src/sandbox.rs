@@ -270,8 +270,22 @@ fn readable_by_all(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The user, the rights and the filter are those of one thread. Another one, for example of a library, would keep the old ones.
+fn alone() -> io::Result<()> {
+    // SAFETY: this changes nothing. It only fails if there are other threads.
+    if unsafe { libc::unshare(libc::CLONE_THREAD) } != 0 {
+        return Err(io::Error::other(
+            "there are other threads, which would keep all rights",
+        ));
+    }
+    Ok(())
+}
+
 /// Gives up everything that the role does not need. There is no way back.
 pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
+    if layers != Layers::NONE {
+        alone()?;
+    }
     if is_root() {
         if let Some(root) = &place.root
             && layers.folder

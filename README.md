@@ -146,7 +146,7 @@ These limits are known:
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |
 | `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
-| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-glinet`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, the power extension of the GL.iNet Comet, and the simulated board |
+| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-glinet`, `crates/board-rockchip`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, the power extension and the video encoder of the GL.iNet Comet, and the simulated board |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |

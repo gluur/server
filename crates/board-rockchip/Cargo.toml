@@ -1,0 +1,24 @@
+[package]
+name = "board-rockchip"
+description = "The video encoder of the RV1126B through the library of Rockchip, for the Gluur server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Contains the library `mpp`. Its folder must be in GLUUR_MPP, see tools/mpp/build.sh.
+mpp = []
+# The library talks to the driver in src/simulated.c. Only for tests.
+simulated = ["mpp"]
+
+[dependencies]
+board-v4l2.workspace = true
+gluur-core.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

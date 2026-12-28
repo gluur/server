@@ -420,6 +420,7 @@ impl Board for RaspberryPi {
         board_v4l2::open(board_v4l2::Settings {
             device: options.video_input.clone(),
             software: options.software_encoder,
+            encoder: None,
             rate: options.rate,
         })
     }
@@ -535,11 +536,39 @@ struct Comet;
 
 impl Board for Comet {
     fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
-        RaspberryPi.video(options)
+        let encoder = if options.software_encoder {
+            None
+        } else {
+            board_rockchip::open()
+                .inspect(|_| gluur_core::log!("video: encoder of the RV1126B"))
+                .inspect_err(|e| gluur_core::log!("video: {e}"))
+                .ok()
+        };
+        board_v4l2::open(board_v4l2::Settings {
+            device: options.video_input.clone(),
+            software: options.software_encoder,
+            encoder,
+            rate: options.rate,
+        })
     }
 
     fn video_requests(&self) -> &'static [u32] {
-        RaspberryPi.video_requests()
+        const FIRST: usize = board_v4l2::REQUESTS.len();
+        const COUNT: usize = FIRST + board_rockchip::REQUESTS.len();
+        const ALL: [u32; COUNT] = {
+            let mut all = [0; COUNT];
+            let mut i = 0;
+            while i < COUNT {
+                all[i] = if i < FIRST {
+                    board_v4l2::REQUESTS[i]
+                } else {
+                    board_rockchip::REQUESTS[i - FIRST]
+                };
+                i += 1;
+            }
+            all
+        };
+        &ALL
     }
 
     fn shares_buttons(&self) -> bool {
