@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 gluur-rtc.workspace = true
+gluur-web.workspace = true
 argon2.workspace = true
 memmap2 = "0.9"
+ml-kem.workspace = true
 rcgen.workspace = true
 rustix = { version = "1", features = ["fs"] }
 rustls.workspace = true

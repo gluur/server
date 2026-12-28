@@ -48,6 +48,8 @@ use cert::Certificate;
 use hub::{Hub, ToHub};
 
 pub use http::API;
+/// For the bench, which measures the same one.
+pub use hybrid::X25519_MLKEM768;
 pub use look::HOUR;
 pub use rights::{Need, Rights};
 

@@ -4,12 +4,17 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gluur_web::X25519_MLKEM768;
+use ml_kem::{Decapsulate, DecapsulationKey768, Kem, KeyExport, MlKem768};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{
+    ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
+    ring::kx_group::X25519,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, HandshakeKind,
+    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, HandshakeKind, NamedGroup,
     RootCertStore, ServerConfig, ServerConnection, SignatureScheme,
 };
 
@@ -22,6 +27,46 @@ const TIME: Duration = Duration::from_millis(1200);
 #[allow(deprecated)]
 pub fn ring() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
+}
+
+/// The post-quantum key exchange of the server, with the side of a client added, which the server does not have. Only the server's is timed.
+#[derive(Debug)]
+struct Hybrid;
+
+struct Started(DecapsulationKey768, Box<dyn ActiveKeyExchange>, Vec<u8>);
+
+impl SupportedKxGroup for Hybrid {
+    fn name(&self) -> NamedGroup {
+        X25519_MLKEM768.name()
+    }
+    fn start(&self) -> std::result::Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        let (private, public) = MlKem768::generate_keypair();
+        let x25519 = X25519.start()?;
+        let share = [&public.to_bytes()[..], x25519.pub_key()].concat();
+        Ok(Box::new(Started(private, x25519, share)))
+    }
+    fn start_and_complete(
+        &self,
+        share: &[u8],
+    ) -> std::result::Result<CompletedKeyExchange, rustls::Error> {
+        X25519_MLKEM768.start_and_complete(share)
+    }
+}
+
+impl ActiveKeyExchange for Started {
+    fn complete(self: Box<Self>, share: &[u8]) -> std::result::Result<SharedSecret, rustls::Error> {
+        let wrong = || rustls::Error::General("wrong share".into());
+        let (text, key) = share.split_at_checked(1088).ok_or_else(wrong)?;
+        let first = self.0.decapsulate(text.try_into().map_err(|_| wrong())?);
+        let second = self.1.complete(key)?;
+        Ok([&first[..], second.secret_bytes()].concat().into())
+    }
+    fn pub_key(&self) -> &[u8] {
+        &self.2
+    }
+    fn group(&self) -> NamedGroup {
+        X25519_MLKEM768.name()
+    }
 }
 
 /// Like the server: its own certificates have a P-384 key.
@@ -199,7 +244,8 @@ fn connections() -> Result<()> {
             Ok(())
         })?;
         println!("tls new certificate, {name}: {:.2} ms", ms(t, n));
-        let all = ring();
+        let mut all = ring();
+        all.kx_groups.insert(0, &Hybrid);
         for group in &all.kx_groups {
             let mut provider = all.clone();
             provider.kx_groups = vec![*group];

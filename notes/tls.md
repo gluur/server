@@ -78,6 +78,7 @@ The work of the server for one connection, `gluur-bench tls`, for riscv64 in QEM
 |---|---|---|---|
 | P-256 | X25519 | 0.7 ms | 0.4 ms |
 | P-384 | X25519 | 3.5 ms | 0.4 ms |
+| P-384 | X25519MLKEM768 | 3.7 ms | 0.6 ms |
 | P-256 | P-384 | 6.2 ms | 5.9 ms |
 | P-384 | P-384 | 8.8 ms | 5.9 ms |
 
