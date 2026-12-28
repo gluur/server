@@ -15,6 +15,7 @@ mod hybrid;
 pub mod import;
 mod jpeg;
 mod keys;
+mod known;
 mod live;
 mod look;
 mod mcp;

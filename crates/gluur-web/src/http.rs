@@ -132,6 +132,11 @@ impl From<Denied> for Refusal {
             Denied::Wait(t) => {
                 Refusal(StatusCode::TOO_MANY_REQUESTS, "wait", Some(t.as_secs() + 1))
             }
+            Denied::Guessed(t) => Refusal(
+                StatusCode::TOO_MANY_REQUESTS,
+                "guessed",
+                Some(t.as_secs() + 1),
+            ),
             Denied::Busy => Refusal(StatusCode::SERVICE_UNAVAILABLE, "busy", None),
             Denied::NotHere => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "not-here", None),
             Denied::Unfit => Refusal(StatusCode::UNPROCESSABLE_ENTITY, "unfit", None),

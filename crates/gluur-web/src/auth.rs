@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, watch};
 use crate::codes::{self, Checked, Codes, Secret};
 use crate::files::{self, hex, random, unhex};
 use crate::import::Closed;
+use crate::known::{Guesses, Known, Whose};
 use crate::passkey::{Answer, New, PASSKEYS_MAX, Passkey, Questions, Site};
 use crate::rights::{Need, Rights};
 use crate::system::root_hash;
@@ -41,6 +42,8 @@ const SESSION_IDLE: Duration = Duration::from_secs(12 * 3600);
 const SESSION_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Logins that may wait for their turn. Each check takes much memory and time, so only one runs.
 const WAITING_MAX: usize = 4;
+/// Of these, for logins from addresses where that user never logged in. One place always stays free for the others.
+const STRANGERS_MAX: usize = 3;
 
 /// Why somebody was not let in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,8 @@ pub enum Denied {
     Clock,
     /// Too many wrong tries; come back after this time.
     Wait(Duration),
+    /// The same, because of many wrong passwords from addresses where this user never logged in.
+    Guessed(Duration),
     /// Too many logins at the same moment.
     Busy,
     /// The new password is too short or too long.
@@ -563,6 +568,8 @@ struct Inner {
     nobody: Stored,
     sessions: Vec<Session>,
     throttle: Throttle,
+    guesses: Guesses,
+    known: Known,
     questions: Questions,
     /// Wrong codes, for each user and from everywhere: whoever tries them knows the password already. It does not count for recovery codes, so
     /// this cannot lock out the owner.
@@ -614,6 +621,7 @@ pub struct Auth {
     cost: Cost,
     inner: Mutex<Inner>,
     waiting: Semaphore,
+    strangers: Semaphore,
     checking: Semaphore,
 }
 
@@ -710,6 +718,8 @@ impl Auth {
                 },
                 sessions: Vec::new(),
                 throttle: Throttle::default(),
+                guesses: Guesses::default(),
+                known: Known::load(state),
                 questions: Questions::default(),
                 wrong_codes: HashMap::new(),
                 new_secrets: Vec::new(),
@@ -717,6 +727,7 @@ impl Auth {
                 root: None,
             }),
             waiting: Semaphore::new(WAITING_MAX),
+            strangers: Semaphore::new(STRANGERS_MAX),
             checking: Semaphore::new(1),
         })
     }
@@ -734,16 +745,28 @@ impl Auth {
         self.closed.filter(|_| self.needs_setup())
     }
 
-    /// Runs one password check or hash at a time, away from the network.
+    /// Runs one password check or hash at a time, away from the network. `stranger`: for whom, if it is a login at an address that is not known.
     async fn slowly<T: Send + 'static>(
         &self,
         ip: IpAddr,
+        stranger: Option<&Whose>,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, Denied> {
+        let _stranger = match stranger {
+            Some(_) => Some(self.strangers.try_acquire().map_err(|_| Denied::Busy)?),
+            None => None,
+        };
         let _place = self.waiting.try_acquire().map_err(|_| Denied::Busy)?;
         let _turn = self.checking.acquire().await.map_err(|_| Denied::Busy)?;
         // Tries that came in together must not all get past the delay.
-        self.inner().throttle.check(ip, Instant::now())?;
+        {
+            let (mut inner, now) = (self.inner(), Instant::now());
+            inner.throttle.check(ip, now)?;
+            if let Some(whose) = stranger {
+                inner.not_slow(whose, now)?;
+                inner.guesses.begins(whose, now);
+            }
+        }
         tokio::task::spawn_blocking(work)
             .await
             .map_err(|_| Denied::Busy)
@@ -792,6 +815,7 @@ impl Auth {
         };
         file.new_password(&id, root.as_ref());
         self.store_root(&mut inner, file, root)?;
+        inner.remember(ip, &id);
         Ok(inner.open(ip, browser, &id, None))
     }
 
@@ -982,7 +1006,7 @@ impl Auth {
             inner.file()?.user(&who.user)?.password.clone()
         };
         let whose = Some((who.user.clone(), stored));
-        self.compare(ip, whose, password).await?;
+        self.compare(ip, whose, None, password).await?;
         // The rights may have changed in the meantime.
         who.still()
     }
@@ -992,16 +1016,23 @@ impl Auth {
         &self,
         ip: IpAddr,
         whose: Option<(String, Stored)>,
+        stranger: Option<Whose>,
         password: String,
     ) -> Result<(), Denied> {
         let (id, stored) = whose.unzip();
         let stored = {
             let inner = self.inner();
-            inner.throttle.check(ip, Instant::now())?;
+            let now = Instant::now();
+            inner.throttle.check(ip, now)?;
+            if let Some(whose) = &stranger {
+                inner.not_slow(whose, now)?;
+            }
             stored.unwrap_or_else(|| inner.nobody.clone())
         };
         let right = password.len() <= PASSWORD_MAX
-            && self.slowly(ip, move || stored.matches(&password)).await?;
+            && self
+                .slowly(ip, stranger.as_ref(), move || stored.matches(&password))
+                .await?;
         let mut inner = self.inner();
         match id {
             Some(id) if right => {
@@ -1009,7 +1040,15 @@ impl Auth {
                 Ok(())
             }
             id => {
-                inner.throttle.wrong(ip, id.as_deref(), Instant::now());
+                let now = Instant::now();
+                inner.throttle.wrong(ip, id.as_deref(), now);
+                if let Some(whose) = stranger
+                    && inner.guesses.wrong(whose, now)
+                {
+                    crate::log(
+                        "many wrong passwords for one name: logins from new addresses are slow",
+                    );
+                }
                 Err(Denied::Wrong)
             }
         }
@@ -1024,13 +1063,20 @@ impl Auth {
         password: String,
         code: Option<&str>,
     ) -> Result<String, Denied> {
-        let whose = {
+        let (whose, stranger) = {
             let inner = self.inner();
-            let user = inner.file()?.typed(name).filter(|u| u.enabled);
-            user.map(|u| (u.id.clone(), u.password.clone()))
+            let user = inner.file()?.typed(name);
+            let (home, now) = (one_home(ip), codes::now());
+            let stranger = match user {
+                Some(u) if inner.known.has(&u.id, home, now) => None,
+                Some(u) => Some(Whose::User(u.id.clone())),
+                None => Some(Whose::name(name)),
+            };
+            let user = user.filter(|u| u.enabled);
+            (user.map(|u| (u.id.clone(), u.password.clone())), stranger)
         };
         let typed = self.system.then(|| password.clone());
-        self.compare(ip, whose.clone(), password).await?;
+        self.compare(ip, whose.clone(), stranger, password).await?;
         let (id, stored) = whose.ok_or(Denied::Wrong)?;
         let cookie = {
             let mut inner = self.inner();
@@ -1042,6 +1088,7 @@ impl Auth {
             if user.codes.is_some() {
                 self.use_code(&mut inner, &id, code)?;
             }
+            inner.remember(ip, &id);
             inner.open(ip, browser, &id, None)
         };
         if let Some(password) = typed {
@@ -1303,6 +1350,7 @@ impl Auth {
             crate::log("could not store the counter of a passkey");
         }
         inner.throttle.right(ip, &user);
+        inner.remember(ip, &user);
         Ok(inner.open(ip, browser, &user, Some(answer.id.clone())))
     }
 
@@ -1347,7 +1395,7 @@ impl Auth {
         root: bool,
     ) -> Result<(Stored, Option<RootHash>), Denied> {
         let cost = self.cost;
-        let made = self.slowly(ip, move || {
+        let made = self.slowly(ip, None, move || {
             let root = root.then(|| root_hash(&password)).flatten();
             Stored::new(&password, cost).map(|s| (s, root))
         });
@@ -1502,6 +1550,7 @@ impl Auth {
         self.store(&mut inner, file)?;
         inner.sessions.retain(|s| s.user != id);
         inner.used.retain(|u| u.user != id);
+        inner.known.forget(id);
         Ok(name)
     }
 
@@ -1712,6 +1761,20 @@ impl Inner {
             .retain(|n| n.session != session && now < n.made + NEW_SECRET);
     }
 
+    /// Whether somebody at an address that is not known may try this one now.
+    fn not_slow(&self, whose: &Whose, now: Instant) -> Result<(), Denied> {
+        self.guesses
+            .wait(whose, now)
+            .map_or(Ok(()), |t| Err(Denied::Guessed(t)))
+    }
+
+    /// Notes that this user logged in there, and has nothing more to prove.
+    fn remember(&mut self, ip: IpAddr, id: &str) {
+        let users = self.saved.as_ref().map_or(&[][..], |f| &f.users);
+        let is_user = |id: &str| users.iter().any(|u| u.id == id);
+        self.known.add(id, one_home(ip), codes::now(), is_user);
+    }
+
     fn prune(&mut self, now: Instant) {
         self.sessions
             .retain(|s| now < s.seen + SESSION_IDLE && now < s.created + SESSION_AGE);
@@ -1878,6 +1941,70 @@ mod tests {
             Err(Denied::Wait(_))
         ));
         assert!(a.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn guessing_from_many_addresses_gets_slow_and_does_not_lock_out() {
+        let dir = Dir::new();
+        let (a, cookie) = ready(&dir).await;
+        let far = |n: u8| IpAddr::from([198, 51, 100, n]);
+        // A name that nobody has does the same, so nobody learns who exists.
+        for name in [FIRST, "nobody"] {
+            for n in 0..40 {
+                let r = a.login(far(n), "", name, "wrong password".into(), None);
+                match r.await {
+                    Err(Denied::Wrong) if n < 10 => {}
+                    Err(Denied::Guessed(t)) if n >= 10 => assert!(t.as_secs() <= 30),
+                    r => panic!("{name} {n}: {r:?}"),
+                }
+            }
+        }
+        // The right password at a new address waits too. Where the owner logged in before it does not, also after a restart.
+        let right = async |a: &Auth, ip| a.login(ip, "", FIRST, PASSWORD.into(), None).await;
+        assert!(matches!(right(&a, far(50)).await, Err(Denied::Guessed(_))));
+        assert!(right(&a, IP).await.is_ok());
+        // Whoever is logged in does not wait anywhere.
+        let me = a.session(&cookie).unwrap();
+        assert_eq!(a.check(far(51), &me, PASSWORD.into()).await, Ok(()));
+        let b = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
+        for n in 0..10 {
+            let r = b.login(far(n), "", "", "wrong password".into(), None);
+            assert_eq!(r.await, Err(Denied::Wrong));
+        }
+        assert!(matches!(right(&b, far(50)).await, Err(Denied::Guessed(_))));
+        assert!(right(&b, IP).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn many_logins_at_once_leave_a_place_for_known_addresses() {
+        let dir = Dir::new();
+        let (a, _) = ready(&dir).await;
+        // Somebody is being checked.
+        let turn = a.checking.acquire().await.unwrap();
+        let far = |n: u8| {
+            let ip = IpAddr::from([198, 51, 100, n]);
+            a.login(ip, "", "", "wrong password".into(), None)
+        };
+        let owner = async {
+            a_turn().await;
+            assert_eq!(far(4).await, Err(Denied::Busy));
+            let login = a.login(IP, "", "", PASSWORD.into(), None);
+            let end = async {
+                a_turn().await;
+                drop(turn);
+            };
+            tokio::join!(login, end).0
+        };
+        let (r1, r2, r3, owner) = tokio::join!(far(1), far(2), far(3), owner);
+        assert!([r1, r2, r3].iter().all(|r| *r == Err(Denied::Wrong)));
+        assert!(owner.is_ok());
+    }
+
+    /// The others go on until they wait.
+    async fn a_turn() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
     }
 
     #[test]
@@ -2342,6 +2469,8 @@ mod tests {
             saved: None,
             nobody: Stored::new("", CHEAP).unwrap(),
             sessions: vec![],
+            guesses: Guesses::default(),
+            known: Known::load(Path::new("/nowhere")),
             throttle: Throttle::default(),
             questions: Questions::default(),
             wrong_codes: HashMap::new(),

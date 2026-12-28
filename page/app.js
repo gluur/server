@@ -144,7 +144,7 @@ onSubmit(login, async () => {
   const r = await call("POST", "/api/login", body);
   // Only who knows the password hears that a code is needed.
   const first = part.hidden && r.error === "code";
-  part.hidden = !["code", "wrong-code", "clock", "wait"].includes(r.error) || (part.hidden && !first);
+  part.hidden = !["code", "wrong-code", "clock", "wait", "guessed"].includes(r.error) || (part.hidden && !first);
   code.value = "";
   if (!part.hidden) code.focus();
   if (first) return null;

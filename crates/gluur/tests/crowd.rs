@@ -161,3 +161,51 @@ async fn there_is_no_http_2() {
         "{text}"
     );
 }
+
+/// A login from another address.
+async fn login_from(from: &str, to: &Client, name: &str, password: &str) -> String {
+    let mut s = to.connect_from(from.parse().unwrap()).await.unwrap();
+    let origin = to.origin();
+    let host = origin.trim_start_matches("https://");
+    let body = json!({ "name": name, "password": password }).to_string();
+    let head = format!(
+        "POST /api/login HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    in_time("an answer", answer(&mut s)).await
+}
+
+#[tokio::test]
+async fn guessing_from_many_addresses_gets_slow_but_not_for_the_owner() {
+    let mut server = Server::start();
+    drop(server.owner().await);
+    let to = server.client();
+    let (mut wrong, mut slow) = (0, 0);
+    for n in 1..=20 {
+        let from = format!("127.0.1.{n}");
+        let r = login_from(&from, &to, "admin", "wrong password").await;
+        wrong += u32::from(r.contains(r#""error":"wrong""#));
+        slow += u32::from(r.starts_with("HTTP/1.1 429 ") && r.contains(r#""error":"guessed""#));
+    }
+    assert_eq!((wrong, slow), (10, 10));
+    // The right password from a new address waits, and where the owner did the setup it does not.
+    let r = login_from("127.0.2.1", &to, "admin", common::PASSWORD).await;
+    assert!(r.contains(r#""error":"guessed""#), "{r}");
+    assert_eq!(
+        server.client().login(common::PASSWORD).await.0,
+        StatusCode::OK
+    );
+    // The device still knows the address after a restart.
+    server.restart(&[]);
+    let to = server.client();
+    for n in 1..=12 {
+        login_from(&format!("127.0.1.{n}"), &to, "admin", "wrong password").await;
+    }
+    let r = login_from("127.0.2.1", &to, "admin", common::PASSWORD).await;
+    assert!(r.contains(r#""error":"guessed""#), "{r}");
+    assert_eq!(
+        server.client().login(common::PASSWORD).await.0,
+        StatusCode::OK
+    );
+}

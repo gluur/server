@@ -18,6 +18,7 @@ use common::{Dir, Output, PASSWORD, Server, a_moment, code_of, eventually, lines
 use device::Device;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -532,6 +533,40 @@ async fn what_only_an_administrator_can_do() {
     drop(pages);
     a_moment().await;
     t.click("#notice-button").await;
+    t.sees("1280 \u{d7} 720").await;
+}
+
+/// Somebody guesses the password of Anna from many addresses, and she logs in for the first time.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn a_login_says_why_it_is_slow() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    let anna =
+        json!({ "name": "Anna", "rights": ["watch"], "secret": PASSWORD, "password": PASSWORD });
+    let r = c.call("POST", "/api/users", Some(anna)).await;
+    assert_eq!(r.0, 200, "{}", r.1);
+    let body = json!({ "name": "Anna", "password": "wrong password" }).to_string();
+    let (origin, len) = (c.origin(), body.len());
+    let host = origin.trim_start_matches("https://");
+    for n in 1..=10 {
+        let mut s = c.connect_from([127, 0, 1, n].into()).await.unwrap();
+        let ask = format!(
+            "POST /api/login HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n{body}"
+        );
+        s.write_all(ask.as_bytes()).await.unwrap();
+        let _ = s.read_to_end(&mut Vec::new()).await;
+    }
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.write("#login-name", "Anna").await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("Somebody tried many wrong passwords.").await;
+    t.picture("login-slow").await;
+    t.on_a_phone("login-slow-phone").await;
+    tokio::time::sleep(std::time::Duration::from_secs(31)).await;
+    t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
 }
 

@@ -43,6 +43,29 @@ administrator is one afterwards. The others lose `power`, also for later.
 - Whoever changes the own password can remove the own passkeys and tokens with it. The page offers that and has it turned on, and `POST /api/password` does it unless `others` is `false`. Login codes and SSH keys stay.
 - A new password from somebody else also removes the passkeys and the tokens for programs of that user, because whoever knew the old one may have added one.
 
+## Guessing passwords
+
+`auth.rs` and `known.rs`. There are two delays, and neither lasts for ever:
+
+- **For each address:** 3 wrong tries are free, then the time doubles from 1 second to 5 minutes. IPv6 addresses count as one for each /64.
+- **For each user, from all new addresses together:** after 10 wrong passwords there is one try in 30 seconds, until an hour passes without a wrong one. So whoever has many addresses gets
+  about 120 tries in an hour for one user.
+
+The second one does not count
+
+- at an address where this user logged in during the last 30 days, with a password or a passkey, and at the last one before that, however old it is,
+- for passkeys,
+- for somebody who is logged in and types the password again.
+
+A name that nobody has gets slow in the same way, so this does not tell who exists. Of the 4 logins that can wait for their check, new addresses get only 3.
+
+The addresses are in `known.toml`, readable only for the server: the id of the user, the address (or the /64), and the time of the login. There are at most 16 for each user, and they go with
+the user. When it is lost or damaged, no address is known
+until the next login there. That is so after the update to the first version with this list too. The wrong passwords are only counted in memory, so after a restart 10 are free again. Before the clock is right, no address is too old.
+
+What stays: during such an attack somebody at a new address and without a passkey competes with the attacker for the one try in 30 seconds, and can need many. Behind a proxy all people have
+the same address, so there only the first delay works, and it is the same for all of them.
+
 ## Places for pages
 
 8 pages can be open, with those of programs. A user who is no administrator has at most 4 of them. When all are taken, a new page of an administrator still gets in, and another one goes: first
