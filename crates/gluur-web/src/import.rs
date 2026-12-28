@@ -43,6 +43,8 @@ pub enum Closed {
     Name,
     /// The partition with the file cannot be read.
     Unreadable,
+    /// Not from the import: the users cannot be read, or the storage for them is missing.
+    Lost,
 }
 
 impl Closed {
@@ -51,6 +53,7 @@ impl Closed {
             Closed::Mistake => "mistake",
             Closed::Name => "name",
             Closed::Unreadable => "unreadable",
+            Closed::Lost => "lost",
         }
     }
 

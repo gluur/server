@@ -1,6 +1,6 @@
 //! The folder with the installed versions, and which of them runs.
 //!
-//! A new version is on trial until somebody uses it. If that does not happen in time, or if it ends or the device restarts too often, the one
+//! A new version is on trial until its server has started cleanly. If that does not happen in time, or if it ends or the device restarts too often, the one
 //! before comes back. The version in the system image is always there as the last resort.
 //!
 //! On a device with two systems each one has such a folder of its own, see [`crate::systems`].
@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::link::Info;
 use crate::{Version, package, this};
 
-/// How long somebody has to open the page of a new version.
-pub const TRIAL: Duration = Duration::from_secs(600);
+/// How long a new version may take until it has started. Normally that is some seconds. A guard outside of the server restarts the device after
+/// 15 minutes, so this must be shorter.
+pub const TRIAL: Duration = Duration::from_secs(180);
 /// How often a version on trial may start: once more, in case the power goes at a bad moment.
 const STARTS: u32 = 2;
 

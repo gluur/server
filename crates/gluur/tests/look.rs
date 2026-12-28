@@ -271,7 +271,7 @@ async fn a_candidate_becomes_the_release_that_it_finds() {
     d.restarts();
     let mut c = d.login().await;
     let (_, i) = c.call("GET", "/api/update", None).await;
-    assert_eq!((&i["system"], &i["trial"]), (&json!(new), &json!(true)));
+    assert_eq!((&i["system"], &i["new"]), (&json!(new), &json!(true)));
     drop(c.page().await);
     d.says("start: this system works and stays", 1);
 

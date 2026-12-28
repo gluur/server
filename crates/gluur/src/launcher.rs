@@ -39,13 +39,13 @@ enum Next {
 /// The system in which we are, if there are two.
 struct This {
     systems: Systems,
-    /// Until when somebody must have used it.
+    /// Until when its server must be ready.
     trial: Option<Instant>,
-    /// It is not what its update said, so it cannot stay, also when somebody uses it.
+    /// It is not what its update said, so it cannot stay, also when it works.
     wrong: bool,
     /// Nobody chose this one. If somebody uses it, it stays.
     unchosen: bool,
-    /// Somebody used it, but that is not stored. When to try that again.
+    /// It works, but that is not stored. When to try that again.
     unsaved: Option<Instant>,
     /// A system that could not be started, because that could not be stored.
     never: Option<Failed>,
@@ -60,7 +60,7 @@ impl This {
         // That is the reason, whatever happens until the card stores it.
         let why = if self.wrong { Why::Wrong } else { why };
         let can = self.systems.give_up(why);
-        // Then try again soon. Until that works, somebody can still use it, and then it stays.
+        // Then try again soon. Until that works, it can still get ready, and then it stays.
         self.trial = (!can).then(|| Instant::now() + AGAIN);
         if !can {
             gluur_core::log!("start: the card does not store that the other system should start");
@@ -237,7 +237,7 @@ fn spawn(chosen: &Chosen, options: &Options) -> io::Result<(Child, OwnedFd)> {
     Ok((child, ours))
 }
 
-/// Somebody used the version on trial. Returns when to try again to store that.
+/// The version on trial works. Returns when to try again to store that.
 fn keep(versions: &mut Versions, v: Version) -> Option<Instant> {
     match versions.keep() {
         Ok(()) => {
@@ -264,7 +264,7 @@ fn follow(
     let v = chosen.info.version;
     let end = Instant::now() + trial_time;
     let mut trial = chosen.info.trial;
-    // Somebody used this version, but that is not stored. When to try that again.
+    // This version works, but that is not stored. When to try that again.
     let mut unsaved: Option<Instant> = None;
     loop {
         let mut fds = [PollFd::new(control, PollFlags::IN)];
@@ -287,7 +287,7 @@ fn follow(
                     && t.trial.is_some_and(|end| Instant::now() >= end)
                 {
                     if !t.wrong {
-                        gluur_core::log!("start: nobody used the new system in time");
+                        gluur_core::log!("start: the new system was not ready in time");
                     }
                     if t.lose(Why::Unused) {
                         return Ok(Next::Restart);
@@ -296,7 +296,7 @@ fn follow(
                 if !trial || Instant::now() < end {
                     continue;
                 }
-                gluur_core::log!("start: nobody used version {v} in time");
+                gluur_core::log!("start: version {v} was not ready in time");
                 versions.failed();
                 return Ok(Next::Again);
             }
@@ -317,7 +317,7 @@ fn follow(
                     }
                 }
                 Some(Some(Wish::Keep)) if t.wrong => {
-                    gluur_core::log!("start: somebody uses this system, but it cannot stay");
+                    gluur_core::log!("start: this system works, but it cannot stay");
                 }
                 Some(Some(Wish::Keep)) if t.trial.is_some() || t.unchosen => t.keep(),
                 Some(Some(Wish::TrySystem(new))) => return Ok(Next::Other(Some(*new))),

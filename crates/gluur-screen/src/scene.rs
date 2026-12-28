@@ -221,7 +221,11 @@ impl Touched {
             }
             return Scene::Setup {
                 face: face(Mood::Awake),
-                title: if closed { "Check card" } else { "Set me up" },
+                title: if closed {
+                    "Setup is closed"
+                } else {
+                    "Set me up"
+                },
                 code: code.map(|a| format!("HTTPS://{}", words(&a, k.port))),
                 lines,
             };

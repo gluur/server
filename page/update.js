@@ -58,8 +58,8 @@ export async function explain() {
   if (!u.boards.includes(device.board)) return `This update is for ${u.boards.join(", ") || "another device"}, and this device is ${device.board}.`;
   if (u.system && !device.system) return "This update replaces the whole system. This device can only get a new version of the server.";
   text.textContent = u.system
-    ? `This is system ${u.system}, with version ${u.version} of the server. The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Log in within 10 minutes afterwards, or the old system comes back.`
-    : `This is version ${u.version} of the server. The device does not restart, only the server does: picture, keyboard and mouse are gone for some seconds. The computer keeps running. Log in within 10 minutes afterwards, or the old version comes back.`;
+    ? `This is system ${u.system}, with version ${u.version} of the server. The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. If the new system does not start, the old one comes back by itself.`
+    : `This is version ${u.version} of the server. The device does not restart, only the server does: picture, keyboard and mouse are gone for some seconds. The computer keeps running. If the new version does not start, the old one comes back by itself.`;
   text.hidden = false;
   return "";
 }
@@ -111,8 +111,8 @@ function reason(version, why) {
     case "storage": return `System ${version} worked, but the card could not store that, so this one came back. The card may be worn out.`;
     case "wrong": return `The update for system ${version} had another system in it, so this one came back. Tell the makers of Gluur.`;
     case "start": return `System ${version} did not start, so this one came back.`;
-    case "restart": return `The device restarted before anybody used system ${version}, so this one came back.`;
-    case "unused": return `Nobody logged in to system ${version} in time, so this one came back.`;
+    case "restart": return `The device restarted before system ${version} was ready, so this one came back.`;
+    case "unused": return `System ${version} was not ready in time, so this one came back.`;
     case "ended": return `The server in system ${version} stopped working, so this one came back.`;
     case "waits": return `System ${version} is installed, but the card could not store that it should start. The next restart of the device tries it again.`;
     default: return `System ${version} cannot be started any more, so the device uses this one. Install an update to replace it.`;
@@ -125,7 +125,7 @@ function failures() {
   const texts = [];
   if (system_failed) texts.push(reason(system_failed, why));
   else if (system_unchosen) texts.push("The system that should run cannot be started, so the device uses this one. Install an update to replace it.");
-  if (failed) texts.push(`Version ${failed} did not work or was not used in time, so this version came back.`);
+  if (failed) texts.push(`Version ${failed} of the server did not start, so this version came back.`);
   return texts.join(" ");
 }
 
@@ -160,7 +160,7 @@ export async function showVersion() {
   const r = await call("GET", "/api/update");
   if (!r.ok) return r;
   device = r.data;
-  const { version, before, possible, damaged, system, system_before, trial } = r.data;
+  const { version, before, possible, damaged, system, system_before } = r.data;
   part("system-row").hidden = !system;
   part("system-title").textContent = `System ${system}`;
   part("server-title").textContent = `Gluur server ${version}`;
@@ -168,7 +168,7 @@ export async function showVersion() {
   const text = part("update-failed");
   text.textContent = failures();
   text.hidden = !text.textContent;
-  part("update-trial").hidden = !trial;
+  part("update-done").hidden = !r.data.new;
   part("update-new").hidden = !possible;
   const never = part("update-never");
   never.hidden = possible;

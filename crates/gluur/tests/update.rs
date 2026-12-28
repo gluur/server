@@ -55,14 +55,14 @@ async fn info(c: &mut Client) -> Value {
 }
 
 #[tokio::test]
-async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
+async fn an_update_that_starts_stays_and_there_is_a_way_back() {
     let d = Device::start("60");
     let mut c = d.server.owner().await;
     let i = info(&mut c).await;
     assert_eq!(
         i,
         json!({
-            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": false,
+            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "new": false,
             "system": null, "system_before": null, "system_failed": null, "why": null, "system_unchosen": false,
             "test_keys": true,
             "look": { "on": false, "worked": null, "found": [] }
@@ -77,26 +77,24 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
         )
     );
 
-    // It runs, but is still on trial. The password is the same, and all sessions ended.
+    // It stays at once, and nobody has to come. The password is the same, and all sessions ended.
     d.runs(2);
     d.says("start: version 9.0.1, on trial", 1);
+    d.says("start: version 9.0.1 works and stays", 1);
     assert_eq!(
         c.call("GET", "/api/sessions", None).await.0,
         StatusCode::UNAUTHORIZED
     );
     let mut c = d.login().await;
     let i = info(&mut c).await;
-    assert_eq!((&i["before"], &i["trial"]), (&json!(this()), &json!(true)));
-    assert!(!d.server.output.text().contains("works and stays"));
+    assert_eq!((&i["before"], &i["new"]), (&json!(this()), &json!(true)));
     let mut page = c.page().await;
     common::has_control(&mut page).await;
-    d.says("start: version 9.0.1 works and stays", 1);
 
     // The next one, and then back, and forward again.
     assert_eq!(install(&mut c, update("9.1.0")).await.0, StatusCode::OK);
     d.runs(3);
     let mut c = d.login().await;
-    drop(c.page().await);
     d.says("start: version 9.1.0 works and stays", 1);
     assert_eq!(install(&mut c, update("9.0.9")).await.1["error"], "old");
     assert_eq!(
@@ -128,23 +126,48 @@ async fn an_update_that_somebody_uses_stays_and_there_is_a_way_back() {
     }
 }
 
-/// Nobody can open the page of the new version, or does not.
+/// It runs and says nothing. The link that it gets tells it when to end.
+const HANGS: &[u8] = b"#!/bin/sh\nexec cat >/dev/null\n";
+
 #[tokio::test]
-async fn without_a_visit_the_old_version_comes_back() {
-    let d = Device::start("4");
+async fn a_version_that_hangs_before_it_is_ready_goes_away() {
+    let d = Device::start("3");
     let mut c = d.server.owner().await;
-    assert_eq!(install(&mut c, update("9.0.1")).await.0, StatusCode::OK);
+    let start = Instant::now();
+    let bad = signed("9.0.1", "sim", HANGS, 0);
+    assert_eq!(install(&mut c, bad).await.0, StatusCode::OK);
+    d.says("start: version 9.0.1 was not ready in time", 1);
+    assert!(start.elapsed() >= Duration::from_secs(3));
     d.runs(2);
-    // A login alone does not show that the page works.
     let mut c = d.login().await;
-    d.says("start: nobody used version 9.0.1 in time", 1);
-    d.runs(3);
-    assert_eq!(c.login(PASSWORD).await.0, StatusCode::OK);
     let i = info(&mut c).await;
     assert_eq!(
         (&i["version"], &i["failed"]),
         (&json!(this()), &json!("9.0.1"))
     );
+}
+
+/// Before it was ready it gets one more try, in case that was a bad moment. Afterwards it is there for good.
+#[tokio::test]
+async fn a_power_cut_before_and_after_the_new_version_is_ready() {
+    let mut d = Device::start("60");
+    let mut c = d.server.owner().await;
+    let bad = signed("9.0.1", "sim", HANGS, 0);
+    assert_eq!(install(&mut c, bad).await.0, StatusCode::OK);
+    d.says("start: version 9.0.1, on trial", 1);
+    d.server.kill();
+    d.begins("start: version 9.0.1, on trial");
+    d.start_again();
+    d.says("start: version 9.0.1 did not work", 1);
+    let mut c = d.login().await;
+    assert_eq!(info(&mut c).await["version"], this());
+
+    assert_eq!(install(&mut c, update("9.0.2")).await.0, StatusCode::OK);
+    d.says("start: version 9.0.2 works and stays", 1);
+    for _ in 0..3 {
+        d.start_again();
+        assert_eq!(info(&mut d.login().await).await["version"], "9.0.2");
+    }
 }
 
 #[tokio::test]
@@ -346,13 +369,15 @@ async fn a_retired_key_no_longer_counts_for_the_old_version_either() {
 /// The partition for data is missing: no updates and no images, but the rest works, and the page says why.
 #[tokio::test]
 async fn without_the_storage_for_data_the_server_starts() {
-    let server = Server::with(&[
+    let mut server = Server::start();
+    server.owner().await;
+    server.restart(&[
         "--versions",
         "/dev/null/versions",
         "--images",
         "/dev/null/images",
     ]);
-    let mut c = server.owner().await;
+    let mut c = common::other(&server).await;
     let i = info(&mut c).await;
     assert_eq!(
         (&i["version"], &i["possible"], &i["damaged"]),
@@ -426,16 +451,14 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
     assert_eq!(
         i,
         json!({
-            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "trial": true,
+            "version": this(), "before": null, "failed": null, "possible": true, "damaged": false, "board": "sim", "new": true,
             "system": "1.1.0", "system_before": "1.0.0", "system_failed": null, "why": null, "system_unchosen": false,
             "test_keys": true,
             "look": { "on": false, "worked": null, "found": [] }
         })
     );
-    assert_eq!(put_system(&mut c, "1.2.0").await.1["error"], "trial");
-    drop(c.page().await);
+    // Nobody has to come.
     d.says("start: this system works and stays", 1);
-    assert_eq!(info(&mut c).await["trial"], false);
     d.power_cut();
     let mut c = d.login().await;
     assert_eq!(info(&mut c).await["system"], "1.1.0");
@@ -448,30 +471,7 @@ async fn a_new_system_stays_when_it_is_used_and_the_old_one_is_complete() {
         (&i["system"], &i["version"], &i["before"]),
         (&json!("1.0.0"), &json!("9.0.1"), &json!(this()))
     );
-    drop(c.page().await);
     d.says("start: this system works and stays", 1);
-}
-
-/// Nobody can open the page, or the power goes before somebody did.
-#[tokio::test]
-async fn a_new_system_that_nobody_uses_goes_away() {
-    let mut d = Device::with_systems("5");
-    let mut c = d.server.owner().await;
-    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
-    d.restarts();
-    d.restarts();
-    let mut c = d.login().await;
-    let failed = |i: &Value| {
-        let get = |n: &str| i[n].as_str().unwrap_or("").to_owned();
-        [get("system"), get("system_failed"), get("why")]
-    };
-    assert_eq!(failed(&info(&mut c).await), ["1.0.0", "1.1.0", "unused"]);
-
-    assert_eq!(put_system(&mut c, "1.1.1").await.0, StatusCode::OK);
-    d.restarts();
-    d.power_cut();
-    let mut c = d.login().await;
-    assert_eq!(failed(&info(&mut c).await), ["1.0.0", "1.1.1", "restart"]);
 }
 
 /// The new server ends at once, or the new system does not start at all.
@@ -516,7 +516,7 @@ async fn the_owner_hears_that_the_other_system_runs() {
     let mut c = d.login().await;
     let i = info(&mut c).await;
     assert_eq!(
-        (&i["system"], &i["system_unchosen"], &i["trial"]),
+        (&i["system"], &i["system_unchosen"], &i["new"]),
         (&json!("1.0.0"), &json!(true), &json!(false))
     );
     assert_eq!(
@@ -546,45 +546,89 @@ fn processes(what: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Its roles end again and again until the time is over, or its starting process ends.
 #[tokio::test]
-async fn a_new_system_goes_away_when_its_server_ends() {
-    let mut d = Device::with_systems("60");
+async fn a_new_system_goes_away_when_its_server_does_not_get_ready() {
+    let mut d = Device::with_systems("4");
     let mut c = d.server.owner().await;
-    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
-    d.restarts();
-    let program = d.card.as_ref().unwrap().0.join("program");
-    // A role that starts looks like its parent for a moment.
-    let server = eventually("one server", || {
-        match processes(&format!("{} serve ", program.display()))[..] {
-            [one] => Some(one),
-            _ => None,
-        }
-    });
-    let pid = rustix::process::Pid::from_raw(server.cast_signed()).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    d.restarts();
-    let mut c = d.login().await;
-    let i = info(&mut c).await;
-    assert_eq!(
-        (&i["system"], &i["system_failed"], &i["why"]),
-        (&json!("1.0.0"), &json!("1.1.0"), &json!("ended"))
-    );
+    for (version, why) in [("1.1.0", "unused"), ("1.1.1", "ended")] {
+        assert_eq!(put_system(&mut c, version).await.0, StatusCode::OK);
+        d.restarts_in_vain(|program| {
+            if why == "unused" {
+                return;
+            }
+            // A role that starts looks like its parent for a moment.
+            let server = eventually("one server", || {
+                match processes(&format!("{} serve ", program.display()))[..] {
+                    [one] => Some(one),
+                    _ => None,
+                }
+            });
+            let pid = rustix::process::Pid::from_raw(server.cast_signed()).unwrap();
+            rustix::process::kill_process(pid, Signal::KILL).unwrap();
+        });
+        c = d.login().await;
+        let i = info(&mut c).await;
+        assert_eq!(
+            (&i["system"], &i["system_failed"], &i["why"]),
+            (&json!("1.0.0"), &json!(version), &json!(why))
+        );
+    }
 }
 
-/// The starting process is killed during the trial and starts again. The trial goes on, and does not begin anew.
+/// The settings are gone or damaged at the start of the new version. It is no clean start, and nobody is offered the setup.
 #[tokio::test]
-async fn a_restart_of_the_server_is_not_the_end_of_the_trial() {
-    let mut d = Device::with_systems("60");
-    let mut c = d.server.owner().await;
-    assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
-    d.restarts();
-    d.server_cut();
-    let mut c = d.login().await;
-    let i = info(&mut c).await;
-    assert_eq!((&i["system"], &i["trial"]), (&json!("1.1.0"), &json!(true)));
-    drop(c.page().await);
-    d.says("start: this system works and stays", 1);
-    assert_eq!(put_system(&mut c, "1.1.0").await.1["error"], "old");
+async fn a_version_that_cannot_read_the_users_goes_away() {
+    for damage in [Some("damaged"), None] {
+        let mut d = Device::with_systems("4");
+        let mut c = d.server.owner().await;
+        let file = d.server.dir.0.join("web/auth.toml");
+        let good = std::fs::read(&file).unwrap();
+        assert_eq!(put_system(&mut c, "1.1.0").await.0, StatusCode::OK);
+        let (bad, back) = (file.clone(), file.clone());
+        d.restarts_without(
+            move || match damage {
+                Some(text) => std::fs::write(bad, text).unwrap(),
+                None => std::fs::remove_file(bad).unwrap(),
+            },
+            move || std::fs::write(back, good).unwrap(),
+        );
+        let mut c = d.login().await;
+        let i = info(&mut c).await;
+        assert_eq!(
+            (&i["system"], &i["system_failed"], &i["why"]),
+            (&json!("1.0.0"), &json!("1.1.0"), &json!("unused"))
+        );
+    }
+}
+
+/// The same without an update: an error, and never the first setup.
+#[tokio::test]
+async fn settings_that_cannot_be_read_are_an_error_and_no_new_device() {
+    let mut server = Server::start();
+    server.owner().await;
+    let file = server.dir.0.join("web/auth.toml");
+    let good = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "damaged").unwrap();
+    server.restart(&[]);
+    no_setup(&server).await;
+    // The partition with all data of the device is missing.
+    std::fs::remove_file(&file).unwrap();
+    server.restart(&["--versions", "/dev/null/versions"]);
+    no_setup(&server).await;
+    // It was only a bad moment.
+    std::fs::write(&file, good).unwrap();
+    server.restart(&[]);
+    let mut c = common::other(&server).await;
+    assert_eq!(info(&mut c).await["version"], this());
+}
+
+async fn no_setup(server: &Server) {
+    let mut c = server.client();
+    let (_, state) = c.call("GET", "/api/state", None).await;
+    assert_eq!(state["card"], "lost", "{state}");
+    assert_eq!(c.setup(PASSWORD).await.0, StatusCode::FORBIDDEN);
+    assert!(!c.login(PASSWORD).await.0.is_success());
 }
 
 #[tokio::test]

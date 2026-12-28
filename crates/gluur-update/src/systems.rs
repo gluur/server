@@ -1,6 +1,6 @@
 //! Two complete systems on the card: when to start the other one, whether it stays, and what to tell the owner.
 //!
-//! A new system starts once, on trial. It stays when somebody uses it in time. If not, the next start uses the one before, whatever happened
+//! A new system starts once, on trial. It stays when its server has started cleanly. If not, the next start uses the one before, whatever happened
 //! to the new one: the boot loader has forgotten the trial already before it began. So the way back needs nothing from the new system.
 //!
 //! The mark of the boot loader counts. The notes in `systems.toml` only say what the owner sees, and whether the other system is whole. When
@@ -36,15 +36,15 @@ pub enum Why {
     Never,
     /// Its server never ran.
     Start,
-    /// The device restarted before anybody used it: a crash, or the power was gone.
+    /// The device restarted before its server was ready: a crash, or the power was gone.
     Restart,
-    /// Nobody used it in time.
+    /// Its server was not ready in time. The name is from when somebody had to use it, and older versions must be able to read this.
     Unused,
     /// Its server ended.
     Ended,
     /// It was in use already, and then it could not be started any more.
     Later,
-    /// Somebody used it, but the card could not store that.
+    /// It works, but the card could not store that.
     Storage,
     /// The version in it is not the one that the update said.
     Wrong,
@@ -195,7 +195,7 @@ impl Systems {
         v.ok().and_then(|v| v.trim().parse().ok())
     }
 
-    /// Whether this start is on trial and nobody has used it yet.
+    /// Whether this start is on trial and not kept yet.
     fn is_on_trial(&self, notes: &Notes) -> bool {
         let s = self.board.start();
         if s.how == How::Other {
@@ -340,7 +340,7 @@ impl Systems {
         }
     }
 
-    /// Somebody uses the system on trial, or the one that nobody chose, so it stays. After an error it is gone at the next restart, and this can be tried again.
+    /// The system on trial has started, or somebody uses the one that nobody chose, so it stays. After an error it is gone at the next restart, and this can be tried again.
     pub fn keep(&mut self) -> io::Result<()> {
         // The mark is what counts. Without the lock, the next start puts the notes right.
         let lock = self.lock();
@@ -381,7 +381,7 @@ impl Systems {
 
     fn leave(&mut self, why: Why, save: bool) -> bool {
         let mut notes = self.notes();
-        // That nobody used it is no reason if something else was wrong before.
+        // That it was not ready in time is no reason if something else was wrong before.
         let known = |t: &Trial| !matches!(t.why, Why::Never | Why::Start | Why::Restart);
         if let Some(t) = &mut notes.trial
             && save

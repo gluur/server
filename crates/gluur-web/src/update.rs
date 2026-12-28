@@ -70,12 +70,22 @@ impl Updates {
         handoff::send_from_web(&*self.control, message)
     }
 
-    /// Somebody who is logged in has the page open, so this version works.
+    /// The server has started cleanly, so a new version or system stays. Nobody has to come for that.
+    pub fn started(&self) {
+        if self.is_new() {
+            let _ = self.tell(&FromWeb::Keep);
+        }
+    }
+
+    /// Whether this is the first start of this version or system after an update, or after going back.
+    pub fn is_new(&self) -> bool {
+        self.info.trial || self.info.system_trial
+    }
+
+    /// Somebody who is logged in has the page open. Only a person makes the system the kept one that runs because the kept one does not start.
     pub fn used(&self) {
-        let i = &self.info;
-        let trial = i.trial || i.system_trial || i.system_unchosen;
-        if trial && !self.used.swap(true, Ordering::Relaxed) {
-            crate::log("somebody uses this version, so it stays");
+        if self.info.system_unchosen && !self.used.swap(true, Ordering::Relaxed) {
+            crate::log("somebody uses this system, so it stays");
             let _ = self.tell(&FromWeb::Keep);
         }
     }
@@ -86,12 +96,6 @@ impl Updates {
             return Err(Failed::Never);
         }
         self.tell(&FromWeb::Back).map_err(|_| Failed::Busy)
-    }
-
-    /// Whether this version or this system goes away again if nobody uses it.
-    pub fn is_on_trial(&self) -> bool {
-        let trial = self.info.trial || self.info.system_trial;
-        trial && !self.used.load(Ordering::Relaxed)
     }
 
     /// Goes back to the system before. The device restarts a moment later.

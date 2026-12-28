@@ -23,7 +23,7 @@ pub struct Info {
     pub before: Option<Version>,
     /// One that did not work, so that this one runs again.
     pub failed: Option<Version>,
-    /// This version goes away again unless somebody uses it soon.
+    /// This version goes away again unless it starts cleanly.
     pub trial: bool,
     /// There is a folder for updates.
     pub possible: bool,
@@ -113,7 +113,7 @@ impl Info {
 /// From a running version to the process that started it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wish {
-    /// Somebody uses this version, so it works.
+    /// This version has started cleanly, or somebody uses the system that nobody chose.
     Keep,
     /// Try this one, which was just installed.
     Try(Version),

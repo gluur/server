@@ -55,6 +55,11 @@ A mistake in any part closes it, because the mistake can be in the word `[admin]
 An empty folder means that the file is gone. So the image must never run the import on the empty mount point when the partition could not be mounted: that would open the setup. It uses
 `--unreadable` instead, or leaves the import out, and then all stays as it was.
 
+**Without the import** the setup is closed too when `auth.toml` is there but cannot be read or understood, or when there is no user and the folder of `--versions` cannot be used. Then the
+storage for the data is probably missing, and nobody can say that the device is new. The page says "The settings of this device cannot be read". The server does not touch the file, and the password of `root` stays as it is, so that somebody can repair it over SSH. It cannot
+notice an empty folder that somebody mounted or left in place of that storage. So an image that does this must run `import-config --unreadable --state STATE` in that folder first.
+When the power goes during the first setup, the file is not there or it is whole, and without it the device is still new.
+
 The mark is written before `result.txt`, and removed only after everything was stored. It must be on the disk before the server starts, so the image waits for the import.
 
 ## A wrong name

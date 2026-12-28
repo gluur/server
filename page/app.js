@@ -3,6 +3,7 @@
 
 import { call, duration, problem } from "./api.js";
 import { showPanel } from "./screen.js";
+import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
@@ -61,7 +62,8 @@ async function start() {
   const r = await call("GET", "/api/state");
   if (!r.ok) return show(offline);
   if (r.data.card) {
-    for (const why of ["mistake", "name", "unreadable"]) get(`card-${why}`, HTMLElement).hidden = r.data.card !== why;
+    for (const why of ["mistake", "name", "unreadable", "lost"]) get(`card-${why}`, HTMLElement).hidden = r.data.card !== why;
+    get("card-title", HTMLElement).textContent = r.data.card === "lost" ? "The settings of this device cannot be read" : "The settings on the card do not work";
     return show(card);
   }
   if (r.data.setup) {
@@ -562,6 +564,7 @@ function loadSettings() {
   closeToken();
   showTokens(may("settings"));
   showPanel(may("settings"));
+  showTime(may("settings"));
   if (may("users")) listUsers();
   else showSsh(false);
   closeUser();
@@ -768,7 +771,7 @@ async function restarting(title, text, system) {
   // The other version has another page too.
   if (await restarted(system)) return location.reload();
   get("restart-title", HTMLElement).textContent = "The device does not answer yet";
-  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take 10 minutes and one more restart.";
+  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take a few minutes and one more restart.";
   get("restart-bar", HTMLElement).hidden = true;
   get("restart-button", HTMLElement).hidden = false;
 }
@@ -780,8 +783,8 @@ onSubmit(get("update", HTMLFormElement), async () => {
   const wrong = await explain();
   if (wrong) return wrong;
   const { problem, system } = await install(file, value("update-password"));
-  if (!problem && system) restarting("The device restarts with the new system\u2026", "That takes about a minute, and the computer keeps running. Log in again afterwards. Otherwise the old system comes back after 10 minutes.", true);
-  else if (!problem) restarting("Starting the new version\u2026", "Log in again afterwards. Otherwise the old version comes back after 10 minutes.", false);
+  if (!problem && system) restarting("The device restarts with the new system\u2026", "That takes about a minute, and the computer keeps running. If the new system does not start, the old one comes back by itself.", true);
+  else if (!problem) restarting("Starting the new version\u2026", "That takes some seconds. If the new version does not start, the old one comes back by itself.", false);
   return problem;
 });
 get("update-file", HTMLInputElement).addEventListener("change", async () => {
@@ -790,13 +793,13 @@ get("update-file", HTMLInputElement).addEventListener("change", async () => {
 
 onSubmit(get("back", HTMLFormElement), async () => {
   const text = await goBack(value("back-password"), false);
-  if (!text) restarting("Starting the version before\u2026", "Log in again afterwards.", false);
+  if (!text) restarting("Starting the version before\u2026", "That takes some seconds.", false);
   return text;
 });
 
 onSubmit(get("system-back", HTMLFormElement), async () => {
   const text = await goBack(value("system-back-password"), true);
-  if (!text) restarting("The device restarts with the system before\u2026", "That takes about a minute, and the computer keeps running. Log in again afterwards. Otherwise the system that ran until now comes back after 10 minutes.", true);
+  if (!text) restarting("The device restarts with the system before\u2026", "That takes about a minute, and the computer keeps running. If that system does not start, the one that ran until now comes back by itself.", true);
   return text;
 });
 

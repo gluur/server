@@ -253,6 +253,10 @@ ul.box { list-style: none; padding: 0; }
 #wifi > .choice { margin-top: 1rem; }
 #network-links .kind { min-width: 3.5rem; }
 #codes-on .kind, #versions .kind { min-width: 4rem; }
+#time-apart:empty { display: none; }
+#time-state { margin-top: .75rem; }
+#time-form { margin-top: 1rem; }
+#time-saved { margin-top: .75rem; }
 .rows small { color: var(--quiet); font-size: .8125rem; }
 .danger { color: var(--problem); }
 .danger:hover { border-color: var(--problem); }

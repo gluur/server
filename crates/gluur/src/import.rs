@@ -15,6 +15,7 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use gluur_core::clock;
 use gluur_core::net::{
     Address, Secret, Settings, Wireless, is_country, is_network_name, is_passphrase,
 };
@@ -239,6 +240,9 @@ struct Wanted {
     country: Option<String>,
     screen: Option<Dark>,
     screen_keys: Option<bool>,
+    automatic: Option<bool>,
+    /// The time servers. None in it: the default.
+    servers: Option<Vec<String>>,
 }
 
 impl Wanted {
@@ -251,6 +255,8 @@ impl Wanted {
             && self.country.is_none()
             && self.screen.is_none()
             && self.screen_keys.is_none()
+            && self.automatic.is_none()
+            && self.servers.is_none()
     }
 }
 
@@ -321,6 +327,20 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
         wanted.screen_keys = p.switch("power_buttons")?.map(|(_, on)| on);
         if wanted.screen.is_none() && wanted.screen_keys.is_none() {
             return p.missing("off_after");
+        }
+        p.end()?;
+    }
+    if let Some(mut p) = part("time")? {
+        wanted.automatic = p.switch("automatic")?.map(|(_, on)| on);
+        if let Some((line, servers)) = p.list("servers")? {
+            if clock::Settings::new(true, &servers).is_none() {
+                let text = "`servers` can have 4 names or addresses, like \"pool.ntp.org\" or \"192.0.2.1\"";
+                return wrong(CONFIG, line, text);
+            }
+            wanted.servers = Some(servers);
+        }
+        if wanted.automatic.is_none() && wanted.servers.is_none() {
+            return p.missing("automatic");
         }
         p.end()?;
     }
@@ -896,6 +916,21 @@ impl Import<'_> {
             } else {
                 "The touch screen on the device has no buttons for the computer.".into()
             });
+        }
+
+        if wanted.automatic.is_some() || wanted.servers.is_some() {
+            let before = system::time(self.system);
+            let before_servers = || before.servers().into_iter().map(str::to_owned).collect();
+            let servers = wanted.servers.unwrap_or_else(before_servers);
+            let automatic = wanted.automatic.unwrap_or(before.automatic);
+            let new = clock::Settings::new(automatic, &servers).unwrap_or_default();
+            let servers = new.servers().join(", ");
+            report.push(match automatic {
+                true => format!("The clock is set automatically, with {servers}."),
+                false => "Nothing sets the clock automatically.".into(),
+            });
+            let file = self.system.join(system::TIME);
+            add(file, new.text().into_bytes(), 0o600, None);
         }
 
         let net = self.state.join("net");
