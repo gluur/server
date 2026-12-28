@@ -13,7 +13,8 @@ const MISSING: &[libc::c_long] = &[
     #[cfg(not(target_arch = "arm"))]
     libc::SYS_fadvise64,
     #[cfg(target_arch = "arm")]
-    libc::SYS_arm_fadvise64_64,
+    // SYS_arm_fadvise64_64, which `libc` does not have for musl.
+    270,
     libc::SYS_process_madvise,
     libc::SYS_io_setup,
     libc::SYS_io_destroy,
