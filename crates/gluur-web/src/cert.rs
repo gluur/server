@@ -34,7 +34,7 @@ fn provider() -> CryptoProvider {
 }
 
 fn create(names: Vec<String>) -> io::Result<(String, String)> {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).map_err(other)?;
     let mut params = rcgen::CertificateParams::new(names).map_err(other)?;
     params.distinguished_name = rcgen::DistinguishedName::new();
     params
@@ -131,15 +131,49 @@ fn about(text: &str) -> Option<About> {
 }
 
 /// The certificate that we made, or a new one.
+///
+/// Older versions made one with a P-256 key. It stays where it was, so that such a version has its own again when somebody goes back.
 fn ours(state: &Path, names: &[String]) -> io::Result<Now> {
-    let (cert_file, key_file) = (state.join("tls.crt"), state.join("tls.key"));
-    if !key_file.exists() || !cert_file.exists() {
-        let (cert, key) = create(names.to_vec())?;
-        files::save(&key_file, key.as_bytes())?;
-        files::save(&cert_file, cert.as_bytes())?;
+    let file = state.join(OURS);
+    let read = std::fs::read_to_string;
+    let before = || {
+        Now::new(
+            &(read(state.join(OLD_KEY))? + &read(state.join(OLD))?),
+            false,
+        )
+    };
+    match read(file.clone()).and_then(|text| Now::new(&text, false)) {
+        Ok(mut now) => {
+            now.renewed = before().is_ok();
+            return Ok(now);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => crate::log(&format!("{OURS} does not work, so there is a new one: {e}")),
     }
-    let read = |f| std::fs::read_to_string(f);
-    Now::new(&(read(key_file)? + &read(cert_file)?), false)
+    let made = create(names.to_vec()).and_then(|(cert, key)| {
+        let text = key + &cert;
+        let now = Now::new(&text, false)?;
+        files::save(&file, text.as_bytes())?;
+        Ok(now)
+    });
+    match (made, before()) {
+        (Ok(mut now), Ok(old)) => {
+            let (new, old) = (&now.fingerprint, old.fingerprint);
+            crate::log(&format!(
+                "the device made a new certificate with a P-384 key, SHA-256 {new}, in place of {old}"
+            ));
+            now.renewed = true;
+            Ok(now)
+        }
+        // Better the old one than no page. The next start tries again.
+        (Err(e), Ok(old)) => {
+            crate::log(&format!(
+                "a new certificate cannot be stored, so the old one stays: {e}"
+            ));
+            Ok(old)
+        }
+        (made, Err(_)) => made,
+    }
 }
 
 /// The certificate that new connections get: one from the owner, or the one that we made ourselves at the first start.
@@ -153,6 +187,8 @@ struct Now {
     config: Arc<ServerConfig>,
     fingerprint: String,
     from_owner: bool,
+    /// We made it in place of one with a P-256 key.
+    renewed: bool,
     about: Option<About>,
 }
 
@@ -163,6 +199,7 @@ impl Now {
             config,
             fingerprint,
             from_owner,
+            renewed: false,
             about: about(text),
         })
     }
@@ -208,6 +245,11 @@ impl Certificate {
         self.now().about.clone()
     }
 
+    /// Whether it took the place of one that an older version made. Whoever trusted that one has to trust this one.
+    pub fn renewed(&self) -> bool {
+        self.now().renewed
+    }
+
     /// Uses another certificate from now on. `Ok(false)` if it does not work.
     pub fn replace(&self, text: &str) -> io::Result<bool> {
         let Ok(now) = Now::new(text, true) else {
@@ -229,6 +271,11 @@ impl Certificate {
 
 /// The key and the certificates from the owner, in one file, so that a power cut cannot leave two that do not fit.
 pub const GIVEN: &str = "own-certificate.pem";
+/// The key and the certificate that we made.
+const OURS: &str = "device-certificate.pem";
+/// What older versions made. We only read them.
+const OLD: &str = "tls.crt";
+const OLD_KEY: &str = "tls.key";
 
 #[cfg(test)]
 mod tests {
@@ -269,6 +316,95 @@ mod tests {
         let a = about(&params.self_signed(&key).unwrap().pem()).unwrap();
         assert_eq!((a.name.as_str(), a.names.len()), ("kvm <b>x", 0));
         assert_eq!(about("x"), None);
+    }
+
+    /// Which kind of key it has, from the names of the two curves.
+    fn is_p384(text: &str) -> bool {
+        let der = CertificateDer::from_pem_slice(text.as_bytes()).unwrap();
+        let c = x509_cert::Certificate::from_der(&der).unwrap();
+        let key = c.tbs_certificate().subject_public_key_info();
+        let curve: x509_cert::der::asn1::ObjectIdentifier = key
+            .algorithm
+            .parameters
+            .as_ref()
+            .unwrap()
+            .decode_as()
+            .unwrap();
+        // ecdsa-with-SHA384 and ecdsa-with-SHA256.
+        let signed = c.signature_algorithm().oid.to_string();
+        match curve.to_string().as_str() {
+            "1.3.132.0.34" => {
+                assert_eq!(signed, "1.2.840.10045.4.3.3");
+                true
+            }
+            "1.2.840.10045.3.1.7" => {
+                assert_eq!(signed, "1.2.840.10045.4.3.2");
+                false
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// As older versions made it.
+    fn p256(name: &str) -> (String, String) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = rcgen::CertificateParams::new(vec![name.into()]).unwrap();
+        (params.self_signed(&key).unwrap().pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn an_older_certificate_of_ours_is_replaced_once_and_kept_for_the_way_back() {
+        let dir = std::env::temp_dir().join(format!("gluur-cert-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = || Certificate::load(&dir, vec!["gluur.local".into()]).unwrap();
+        let (cert, key) = p256("gluur.local");
+        assert!(!is_p384(&cert));
+        std::fs::write(dir.join(OLD), &cert).unwrap();
+        std::fs::write(dir.join(OLD_KEY), &key).unwrap();
+        let before = settings(&(key.clone() + &cert)).unwrap().1;
+
+        // There is no room for the new one: the old one stays.
+        let blocked = dir.join(OURS).with_extension("new");
+        std::fs::create_dir(&blocked).unwrap();
+        let c = load();
+        assert_eq!((c.info(), c.renewed()), ((before.clone(), false), false));
+        assert!(!dir.join(OURS).exists());
+        std::fs::remove_dir(&blocked).unwrap();
+
+        let c = load();
+        let new = c.info();
+        assert!(new.0 != before && !new.1 && c.renewed());
+        assert!(is_p384(&std::fs::read_to_string(dir.join(OURS)).unwrap()));
+        // Only once, and an older version finds what it left there.
+        assert_eq!((load().info(), load().renewed()), (new.clone(), true));
+        assert_eq!(std::fs::read_to_string(dir.join(OLD)).unwrap(), cert);
+        assert_eq!(std::fs::read_to_string(dir.join(OLD_KEY)).unwrap(), key);
+
+        // One from the owner stays as it is, also with P-256.
+        let (cert, key) = p256("kvm.example.org");
+        assert!(c.replace(&(key + &cert)).unwrap());
+        let theirs = c.info();
+        assert!(theirs.1 && !c.renewed());
+        assert_eq!((load().info(), load().renewed()), (theirs, false));
+        c.reset().unwrap();
+        assert_eq!((c.info(), c.renewed()), (new.clone(), true));
+
+        // Damaged: there is another one, and still not the old one.
+        std::fs::write(dir.join(OURS), "x").unwrap();
+        let other = load().info().0;
+        assert!(other != new.0 && other != before);
+        assert_eq!(load().info().0, other);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_device_has_nothing_to_replace() {
+        let dir = std::env::temp_dir().join(format!("gluur-cert-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = Certificate::load(&dir, vec!["gluur.local".into()]).unwrap();
+        assert!(!c.renewed() && is_p384(&std::fs::read_to_string(dir.join(OURS)).unwrap()));
+        assert!(!dir.join(OLD).exists() && !dir.join(OLD_KEY).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

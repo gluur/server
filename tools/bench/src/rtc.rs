@@ -108,6 +108,10 @@ fn case(name: &str, provider: CryptoProvider, size: usize) -> Result<()> {
     if !sender.rtc.is_connected() || !viewer.rtc.is_connected() {
         return Err("the two peers did not connect".into());
     }
+    println!(
+        "rtc {name}: to connect, {:.1} ms of the sender",
+        sender.spent.as_secs_f64() * 1e3
+    );
     let mid = sender.mid.ok_or("no video in the session")?;
     let pt = sender
         .rtc

@@ -746,6 +746,7 @@
       <button id="certificate-new" class="main" type="button" aria-expanded="false" aria-controls="certificate">New certificate</button>
     </div>
     <p id="certificate-state"></p>
+    <p id="certificate-renewed" hidden>An update gave this device a new certificate with a stronger key. Browsers that trusted the old one ask again, once. Programs that have a copy of it in a file need the new one.</p>
     <form id="certificate" class="box" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
       <label for="certificate-files">Certificate and key</label>

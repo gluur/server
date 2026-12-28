@@ -2676,6 +2676,34 @@ fn certificate(name: &str) -> (String, String) {
     (made.cert.pem(), made.signing_key.serialize_pem())
 }
 
+/// After an update from a version that made P-256 certificates. The picture comes with a P-384 certificate too.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_new_certificate_after_an_update_is_explained() {
+    let dir = Dir::new();
+    let (cert, key) = certificate("gluur.local");
+    std::fs::create_dir_all(dir.0.join("web")).unwrap();
+    std::fs::write(dir.0.join("web/tls.crt"), cert).unwrap();
+    std::fs::write(dir.0.join("web/tls.key"), key).unwrap();
+    let server = Server::in_folder(dir, &[]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    // Over WebRTC, whose certificate is of the same kind.
+    t.until("document.querySelector('video').currentTime > 0.5")
+        .await;
+    t.settings("device").await;
+    t.sees("Programs that have a copy of it in a file need the new one.")
+        .await;
+    t.js("document.querySelector('#certificate-renewed').scrollIntoView({ block: 'center' })")
+        .await;
+    t.picture("certificate-renewed").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-certificate-renewed").await;
+    t.no_errors(&[]);
+}
+
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn a_mistake_on_the_card_is_explained() {

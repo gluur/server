@@ -4,12 +4,13 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
-    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
-    ServerConfig, ServerConnection, SignatureScheme,
+    CipherSuite, ClientConfig, ClientConnection, DigitallySignedStruct, HandshakeKind,
+    RootCertStore, ServerConfig, ServerConnection, SignatureScheme,
 };
 
 use crate::{Result, mb_per_s, repeat};
@@ -23,10 +24,19 @@ pub fn ring() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
+/// Like the server: its own certificates have a P-384 key.
 pub fn configs(provider: CryptoProvider) -> Result<(Arc<ServerConfig>, Arc<ClientConfig>)> {
-    let key = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
-    let cert = key.cert.der().clone();
-    let der = PrivateKeyDer::try_from(key.signing_key.serialize_der())?;
+    configs_with(provider, &rcgen::PKCS_ECDSA_P384_SHA384)
+}
+
+fn configs_with(
+    provider: CryptoProvider,
+    kind: &'static rcgen::SignatureAlgorithm,
+) -> Result<(Arc<ServerConfig>, Arc<ClientConfig>)> {
+    let key = rcgen::KeyPair::generate_for(kind)?;
+    let params = rcgen::CertificateParams::new(vec!["localhost".into()])?;
+    let cert = params.self_signed(&key)?.der().clone();
+    let der = PrivateKeyDer::try_from(key.serialize_der())?;
     let provider = Arc::new(provider);
     let versions = &[&rustls::version::TLS13];
     let server = ServerConfig::builder_with_provider(provider.clone())
@@ -133,15 +143,6 @@ fn suite(name: &str, provider: &CryptoProvider, id: CipherSuite) -> Result<()> {
         _ => "AES-128-GCM",
     };
 
-    let mut best = Duration::MAX;
-    for _ in 0..5 {
-        best = best.min(handshake(&configs)?.2);
-    }
-    println!(
-        "tls {name} {label}: handshake, server side {:.1} ms",
-        best.as_secs_f64() * 1e3
-    );
-
     let (mut server, mut client, _) = handshake(&configs)?;
     let plain = vec![0x5a; CHUNK];
     let mut wire = Vec::with_capacity(2 * CHUNK);
@@ -185,7 +186,62 @@ fn suite(name: &str, provider: &CryptoProvider, id: CipherSuite) -> Result<()> {
     Ok(())
 }
 
+/// What a new connection costs the server, with each kind of key, and what it costs when the client was here before.
+fn connections() -> Result<()> {
+    let kinds = [
+        ("P-256", &rcgen::PKCS_ECDSA_P256_SHA256),
+        ("P-384", &rcgen::PKCS_ECDSA_P384_SHA384),
+    ];
+    for (name, kind) in kinds {
+        let (n, t) = repeat(TIME, || {
+            let key = rcgen::KeyPair::generate_for(kind)?;
+            rcgen::CertificateParams::new(vec!["localhost".into()])?.self_signed(&key)?;
+            Ok(())
+        })?;
+        println!("tls new certificate, {name}: {:.2} ms", ms(t, n));
+        let all = ring();
+        for group in &all.kx_groups {
+            let mut provider = all.clone();
+            provider.kx_groups = vec![*group];
+            let (server, client) = configs_with(provider, kind)?;
+            for again in [false, true] {
+                let mut client = (*client).clone();
+                if !again {
+                    client.resumption = Resumption::disabled();
+                }
+                let configs = (server.clone(), Arc::new(client));
+                let expected = match again {
+                    false => HandshakeKind::Full,
+                    true => HandshakeKind::Resumed,
+                };
+                // The first one of a client is never a repeated one.
+                handshake(&configs)?;
+                let (mut spent, mut n) = (Duration::ZERO, 0);
+                while spent < TIME / 2 {
+                    let (s, _, t) = handshake(&configs)?;
+                    if s.handshake_kind() != Some(expected) {
+                        return Err(format!("{:?}", s.handshake_kind()).into());
+                    }
+                    (spent, n) = (spent + t, n + 1);
+                }
+                println!(
+                    "tls connection, certificate {name}, {:?}, {}: server side {:.2} ms",
+                    group.name(),
+                    if again { "again" } else { "new" },
+                    ms(spent, n)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ms(t: Duration, n: u32) -> f64 {
+    t.as_secs_f64() * 1e3 / f64::from(n)
+}
+
 pub fn run() -> Result<()> {
+    connections()?;
     for (name, provider) in [
         ("ring", ring()),
         ("rustcrypto", rustls_rustcrypto::provider()),

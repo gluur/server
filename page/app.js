@@ -716,6 +716,7 @@ async function showCertificate() {
   get("certificate-state", HTMLElement).textContent = r.data.own
     ? "Browsers show no warning when they trust it and it is for the name in the address bar."
     : "This device made its own certificate, so browsers show a warning. If you have one for the name of this device, choose it here.";
+  get("certificate-renewed", HTMLElement).hidden = !r.data.renewed;
   get("certificate-title", HTMLElement).textContent = r.data.own ? "Your own certificate" : "Made by this device";
   showCertificateAbout(r.data.about);
   // A new line begins only after a colon, and copying gives exactly the fingerprint.
@@ -768,7 +769,7 @@ async function restarting(title, text, system) {
   // The other version has another page too.
   if (await restarted(system)) return location.reload();
   get("restart-title", HTMLElement).textContent = "The device does not answer yet";
-  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take a few minutes and one more restart.";
+  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take a few minutes and one more restart. Another version can also have another certificate: then load this page again, and your browser asks about it.";
   get("restart-bar", HTMLElement).hidden = true;
   get("restart-button", HTMLElement).hidden = false;
 }

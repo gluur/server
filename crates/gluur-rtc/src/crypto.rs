@@ -393,7 +393,7 @@ struct Dtls;
 
 impl DtlsProvider for Dtls {
     fn generate_certificate(&self) -> Option<DtlsCert> {
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).ok()?;
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).ok()?;
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).ok()?;
         params.distinguished_name = rcgen::DistinguishedName::new();
         params
@@ -485,6 +485,65 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// The two sides of a DTLS connection, until both are done. Returns what the client saw as the certificate of the server.
+    fn shake_hands(version: DtlsVersion, certs: [&DtlsCert; 2]) -> Vec<u8> {
+        let mut now = Instant::now();
+        let mut sides = certs.map(|c| Dtls.new_dtls(c, now, version, None).unwrap());
+        sides[0].set_active(true);
+        let (mut waiting, mut done) = ([Vec::new(), Vec::new()], [false; 2]);
+        let (mut seen, mut keys) = (Vec::new(), Vec::new());
+        for _ in 0..50 {
+            for i in 0..2 {
+                // It needs to know the time first.
+                sides[i].handle_timeout(now).unwrap();
+                for packet in std::mem::take(&mut waiting[i]) {
+                    let packet: Vec<u8> = packet;
+                    sides[i].handle_packet(&packet).unwrap();
+                }
+                let mut buf = vec![0; 4000];
+                loop {
+                    match sides[i].poll_output(&mut buf) {
+                        DtlsOutput::Packet(p) => waiting[1 - i].push(p.to_vec()),
+                        DtlsOutput::Connected => done[i] = true,
+                        DtlsOutput::PeerCert(c) if i == 0 => seen = c.to_vec(),
+                        DtlsOutput::KeyingMaterial(k, p) => {
+                            assert_eq!(p, SrtpProfile::AES128_CM_SHA1_80);
+                            keys.push(k.to_vec());
+                        }
+                        DtlsOutput::Timeout(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+            if done == [true; 2] && keys.len() == 2 {
+                assert_eq!(keys[0], keys[1]);
+                return seen;
+            }
+            now += std::time::Duration::from_millis(20);
+        }
+        panic!("{version:?}: {done:?}");
+    }
+
+    /// In both versions, also with a side that has a P-256 key, such as Chromium and Firefox make.
+    #[test]
+    fn our_certificate_has_a_p384_key_and_works() {
+        let ours = Dtls.generate_certificate().unwrap();
+        // The names of the curve secp384r1 and of ecdsa-with-SHA384.
+        for name in [&hex("06052B81040022")[..], &hex("06082A8648CE3D040303")] {
+            assert!(ours.certificate.windows(name.len()).any(|w| w == name));
+        }
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let browser = DtlsCert {
+            certificate: params.self_signed(&key).unwrap().der().to_vec(),
+            private_key: key.serialize_der(),
+        };
+        for version in [DtlsVersion::Dtls12, DtlsVersion::Dtls13] {
+            assert_eq!(shake_hands(version, [&browser, &ours]), ours.certificate);
+            assert_eq!(shake_hands(version, [&ours, &browser]), browser.certificate);
+        }
     }
 
     /// RFC 3711, appendix B.2.

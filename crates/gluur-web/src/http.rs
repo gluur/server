@@ -861,7 +861,7 @@ async fn certificate(State(app): State<Arc<App>>, _: SignedIn) -> Response {
     let about = app.certificate.about().map(|a| {
         json!({ "name": a.name, "names": a.names, "more": a.more, "from": a.from, "until": a.until })
     });
-    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "about": about })).into_response()
+    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "renewed": app.certificate.renewed(), "about": about })).into_response()
 }
 
 #[derive(Deserialize)]
