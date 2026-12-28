@@ -40,6 +40,8 @@ pub async fn serve(listener: TcpListener, https: u16) -> io::Result<()> {
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .keep_alive(false)
+                // Some clients close their side before they read the answer. `TIME` ends what is left.
+                .half_close(true)
                 .max_buf_size(16 * 1024)
                 .serve_connection(TokioIo::new(socket), service);
             let _ = timeout(TIME, connection).await;

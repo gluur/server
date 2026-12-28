@@ -124,3 +124,30 @@ async fn many_slow_connections_do_not_hold_up_the_page() {
     let a = ask(&at, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
     assert!(a.starts_with("http/1.1 307 "), "{a}");
 }
+
+/// Some programs say everything, close their side and then wait for the answer.
+#[tokio::test]
+async fn a_client_that_has_nothing_more_to_say_gets_its_answer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = Server::with(&["--http-port", "0"]);
+    let at = plain(&server);
+    let ask = b"GET /x HTTP/1.0\r\nHost: kvm\r\n\r\n";
+    let (mut plain, mut safe) = (0, 0);
+    for _ in 0..50 {
+        let mut s = tokio::net::TcpStream::connect(&at).await.unwrap();
+        // The end comes in the same packet as the request, so the server sees both at once.
+        rustix::net::sockopt::set_tcp_cork(&s, true).unwrap();
+        s.write_all(ask).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut text = String::new();
+        let _ = s.read_to_string(&mut text).await;
+        plain += u32::from(text.starts_with("HTTP/1.0 307 ") && text.contains("https://kvm"));
+        let mut s = server.client().connect().await;
+        s.write_all(ask).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut text = String::new();
+        let _ = s.read_to_string(&mut text).await;
+        safe += u32::from(text.starts_with("HTTP/1.0 404 "));
+    }
+    assert_eq!((plain, safe), (50, 50));
+}
