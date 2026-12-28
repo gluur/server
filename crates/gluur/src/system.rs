@@ -1,6 +1,6 @@
-//! The files for the system around the server, `ssh` and `root-password`, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password` and `time`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for six changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for seven changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use gluur_core::clock;
 use gluur_core::handoff::ToRole;
 use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
@@ -22,11 +23,14 @@ use crate::{Around, sandbox};
 pub const SSH: &str = "ssh";
 pub const ROOT: &str = "root-password";
 pub const KEYS: &str = "authorized_keys";
+pub const TIME: &str = "time";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
 /// So long the program may take.
 const LONGEST: Duration = Duration::from_secs(30);
+/// How often we look what the system says about the clock.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// The keys in this file. As for the system, one wrong line makes the whole file count as nothing.
 fn keys(path: &Path) -> Result<Vec<Key>, ssh::Wrong> {
@@ -58,6 +62,13 @@ pub fn root(folder: &Path) -> Option<Mark> {
     RootHash::read(text.strip_suffix('\n')?).map(|h| h.mark())
 }
 
+/// Who sets the clock. Without the file, or when it is damaged, it is as if nobody chose anything.
+pub fn time(folder: &Path) -> clock::Settings {
+    let text = read(&folder.join(TIME), clock::FILE_MAX as u64);
+    text.and_then(|t| clock::Settings::read(&t))
+        .unwrap_or_default()
+}
+
 /// `built_in`: a file with keys that the image has.
 fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
     let own = keys(&folder.join(KEYS));
@@ -69,6 +80,8 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
         built_in: built_in.is_some_and(|p| keys(p).is_ok_and(|k| !k.is_empty())),
         root: root(folder),
         works,
+        clock: time(folder),
+        time: None,
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -106,6 +119,10 @@ pub struct System {
     folder: PathBuf,
     program: PathBuf,
     keys: Option<PathBuf>,
+    /// What the system says about the clock, where, and when we looked.
+    time: Option<clock::Status>,
+    time_file: PathBuf,
+    looked: Instant,
     /// The view of the file system from before we made our own, for the program and what it starts.
     mounts: Option<File>,
     running: Option<(Child, Instant)>,
@@ -127,6 +144,9 @@ impl System {
             folder: around.folder,
             program: around.program,
             keys: around.keys,
+            time: None,
+            time_file: around.time,
+            looked: Instant::now(),
             mounts: mounts.transpose()?,
             running: None,
             again: false,
@@ -143,13 +163,27 @@ impl System {
                 gluur_core::log!("start: {ROOT} is damaged and cannot be replaced: {e}");
             }
         }
+        system.look();
         // An earlier server may have ended between the file and the program.
         system.apply();
         Ok(system)
     }
 
     fn state(&self) -> State {
-        state(&self.folder, self.keys.as_deref(), self.done, self.works)
+        State {
+            time: self.time.clone(),
+            ..state(&self.folder, self.keys.as_deref(), self.done, self.works)
+        }
+    }
+
+    /// Returns whether the system says something else about the clock.
+    fn look(&mut self) -> bool {
+        self.looked = Instant::now();
+        let text = read(&self.time_file, clock::FILE_MAX as u64);
+        let now = text.and_then(|t| clock::Status::read(&t));
+        let new = now != self.time;
+        self.time = now;
+        new
     }
 
     /// For a new web role.
@@ -191,6 +225,10 @@ impl System {
             Change::Remove(key) => (
                 "a key for SSH is removed",
                 keys(&|old| Ok(ssh::remove(old, key))),
+            ),
+            Change::Clock(settings) => (
+                "the settings for the clock are new",
+                file(TIME, &settings.text(), 0o600),
             ),
         };
         match written {
@@ -263,7 +301,9 @@ impl System {
                 }
             }
         }
-        std::mem::take(&mut self.asked).then(|| ToRole::System(self.state()))
+        // Only here: while the program runs, this would look like the answer to a change.
+        let new = self.looked.elapsed() >= LOOK && self.look();
+        (std::mem::take(&mut self.asked) || new).then(|| ToRole::System(self.state()))
     }
 }
 

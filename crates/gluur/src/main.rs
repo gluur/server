@@ -85,11 +85,13 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
-  --system-settings <folder> `ssh` (`on` or `off`) and `root-password` (a hash, or `!`) are there, for the system. With it administrators can turn
+  --system-settings <folder> `ssh` (`on` or `off`), `root-password` (a hash, or `!`) and `time` are there, for the system. With it administrators can turn
                              SSH on and off in the browser, and root gets the password of the first administrator
   --system-changed <program> runs after each change there and at the start, without arguments, as root. It applies the files, gives 0 if
                              that worked, and ends within 30 seconds. Only for a system that asks for both options
   --system-keys <file>       keys for root that are built into the system. SSH is on if they are there and nobody has chosen
+  --time-file <file>         the system writes there how it goes with the clock; normally /run/gluur-time. Without the file the clock
+                             cannot be set up in the browser. See notes/time.md
   --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -124,7 +126,7 @@ without the special rights of root, and sees only the folder of the versions. Fo
 not run, as open files. The one that looks for updates, when that is on, is 8107 and runs only for that moment.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
-system has to do itself is in the folder of --system-out afterwards: ssh, root-password, hostname and authorized_keys. With `--root-password off`
+system has to do itself is in the folder of --system-out afterwards: ssh, root-password, time, hostname and authorized_keys. With `--root-password off`
 the administrator's password is not for root, and that file is not written. When gluur.toml has a mistake and
 there is no user, nobody can do the setup until it is right or gone. `--unreadable` says that the partition is there but cannot be mounted;
 that closes the setup too. `hash-password` reads a password
@@ -135,15 +137,17 @@ and prints what can stand in gluur.toml instead of it.
 released. No other program may use the screen then.
 ";
 
-/// What the system around the server has for SSH.
+/// What the system around the server has for SSH and the clock.
 #[derive(Debug, Clone)]
 pub struct Around {
-    /// The files `ssh` and `root-password`.
+    /// The files `ssh`, `root-password` and `time`.
     pub folder: PathBuf,
     /// Applies them.
     pub program: PathBuf,
     /// Keys for `root` that are built into the image.
     pub keys: Option<PathBuf>,
+    /// There it says how it goes with the clock.
+    pub time: PathBuf,
 }
 
 /// What the command line asks for.
@@ -275,6 +279,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut info = Info::default();
     let mut size = None;
     let (mut system_settings, mut system_changed, mut system_keys) = (None, None, None);
+    let mut time_file = PathBuf::from("/run/gluur-time");
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -368,6 +373,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--system-settings" => system_settings = Some(PathBuf::from(value)),
             "--system-changed" => system_changed = Some(PathBuf::from(value)),
             "--system-keys" => system_keys = Some(PathBuf::from(value)),
+            "--time-file" => time_file = PathBuf::from(value),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -429,6 +435,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                 folder,
                 program,
                 keys: system_keys,
+                time: time_file,
             })
         }
         _ => {

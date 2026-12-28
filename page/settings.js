@@ -3,7 +3,7 @@
 
 import { get } from "./dom.js";
 
-const NAMES = /** @type {const} */ (["video", "account", "users", "agents", "network", "device", "updates"]);
+const NAMES = /** @type {const} */ (["video", "account", "users", "agents", "network", "time", "device", "updates"]);
 /** @typedef {typeof NAMES[number]} Name */
 
 const dialog = get("settings", HTMLDialogElement);

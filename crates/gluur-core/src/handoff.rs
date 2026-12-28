@@ -7,6 +7,7 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 
+use crate::clock;
 use crate::screen::Place;
 use crate::sizes::{Next, Size};
 use crate::ssh;
@@ -17,8 +18,8 @@ use rustix::net::{
 };
 
 const MAX: usize = 128;
-/// With all keys for SSH.
-const LONG: usize = ssh::FILE_MAX + MAX;
+/// With all keys for SSH, and both files for the clock.
+const LONG: usize = ssh::FILE_MAX + 2 * clock::FILE_MAX + MAX;
 
 /// To a role.
 #[derive(Debug)]
@@ -47,7 +48,7 @@ pub enum ToRole {
     Look(OwnedFd),
     /// For the update role: 0 when it was done, or the number of the reason why not.
     Answer(u8),
-    /// For the web role: SSH and the password of `root` now.
+    /// For the web role: SSH, the password of `root` and the clock now.
     System(system::State),
 }
 
@@ -225,6 +226,10 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(13);
             data.extend(key.line().as_bytes());
         }
+        FromWeb::System(Change::Clock(settings)) => {
+            data.push(14);
+            data.extend(settings.text().as_bytes());
+        }
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -324,6 +329,11 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
                 _ => Err(bad()),
             }
         }
+        [14, settings @ ..] => {
+            let settings = std::str::from_utf8(settings).ok();
+            let settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
+            Ok(Some(FromWeb::System(Change::Clock(settings))))
+        }
         _ => Err(bad()),
     }
 }
@@ -419,6 +429,7 @@ mod tests {
         let key =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me";
         let keys = ssh::read_new(key).unwrap();
+        let servers = ["a", "b", "c", "d"].map(str::to_owned);
         for n in 0..64u8 {
             let state = system::State {
                 done: 250 + n % 6,
@@ -428,6 +439,9 @@ mod tests {
                 root: mark.filter(|_| n & 8 != 0),
                 built_in: n & 16 != 0,
                 keys: if n & 32 != 0 { keys.clone() } else { vec![] },
+                clock: clock::Settings::new(n & 1 != 0, &servers[..usize::from(n) % 5]).unwrap(),
+                time: clock::Status::read("state synced\nchecked 5\nserver a\n")
+                    .filter(|_| n & 2 != 0),
             };
             send_to_role(&starter, ToRole::System(state.clone())).unwrap();
             let got = receive_in_role(&role).unwrap();
@@ -466,6 +480,7 @@ mod tests {
             FromWeb::System(Change::Root(RootHash::read(&hash).unwrap())),
             FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
             FromWeb::System(Change::Remove(key.clone())),
+            FromWeb::System(Change::Clock(clock::Settings::default())),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));

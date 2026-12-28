@@ -353,7 +353,8 @@ pub async fn other(server: &Server) -> Client {
 }
 
 pub fn signal(server: &Server, role: &str, signal: Signal) -> u32 {
-    let pid = server.role(role).unwrap();
+    // On a busy computer it may only just begin.
+    let pid = eventually("the role runs", || server.role(role));
     kill_process(Pid::from_raw(pid as i32).unwrap(), signal).unwrap();
     pid
 }

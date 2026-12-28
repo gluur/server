@@ -3,6 +3,7 @@
 
 import { call, duration, problem } from "./api.js";
 import { showPanel } from "./screen.js";
+import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
@@ -563,6 +564,7 @@ function loadSettings() {
   closeToken();
   showTokens(may("settings"));
   showPanel(may("settings"));
+  showTime(may("settings"));
   if (may("users")) listUsers();
   else showSsh(false);
   closeUser();

@@ -290,6 +290,30 @@ fn a_system_with_its_own_root_password_is_left_alone() {
     assert!(!f.read("state/web/auth.toml").unwrap().contains("[root]"));
 }
 
+#[test]
+fn the_clock_changes_only_in_what_is_there() {
+    let f = Folders::new();
+    for (given, stored, told) in [
+        (
+            "servers = [\"a.example\", \"192.0.2.1\"]",
+            "ntp on\nserver a.example\nserver 192.0.2.1\n",
+            "with a.example, 192.0.2.1.",
+        ),
+        (
+            "automatic = false",
+            "ntp off\nserver a.example\nserver 192.0.2.1\n",
+            "Nothing sets the clock automatically.",
+        ),
+        ("servers = []", "ntp off\n", "Nothing sets the clock"),
+        ("automatic = true", "ntp on\n", "with pool.ntp.org."),
+    ] {
+        f.give("gluur.toml", format!("[time]\n{given}\n"));
+        assert_eq!(f.run(), Outcome::Done, "{}", f.result());
+        assert_eq!(f.read("state/system/time").as_deref(), Some(stored));
+        assert!(f.result().contains(told), "{}", f.result());
+    }
+}
+
 /// Both files belong together, whenever the power goes.
 #[test]
 fn a_power_cut_leaves_root_with_the_same_password_or_none() {
@@ -451,6 +475,12 @@ fn a_mistake_changes_nothing_and_is_explained_without_secrets() {
         ("[screen]\noff_after = 2", 5),
         ("[screen]\noff_after = 0", 5),
         ("[screen]\noff_after = \"hunter2 hunter2\"", 5),
+        ("[time]", 4),
+        ("[time]\nautomatic = \"hunter2 hunter2\"", 5),
+        ("[time]\nservers = \"a\"", 5),
+        ("[time]\nservers = [\"a\", \"keyno:1:x\"]", 5),
+        ("[time]\nservers = [\"hunter2 hunter2\"]", 5),
+        ("[time]\nservers = [\"a\", \"b\", \"c\", \"d\", \"e\"]", 5),
         ("[wifi]\npassword = \"hunter2 hunter2\"", 4),
         ("[wifi]\nname = \"a\"\npassword = \"short\"", 6),
         ("[wifi]\nname = \"a\"\ncountry = \"nl\"", 6),

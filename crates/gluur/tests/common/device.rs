@@ -54,6 +54,9 @@ impl Device {
             // Most of the time it is not there.
             "--system-keys".into(),
             text("built-in-keys"),
+            // The same.
+            "--time-file".into(),
+            text("gluur-time"),
         ];
         let words: Vec<_> = options.iter().map(String::as_str).collect();
         let server = Server::in_folder(dir, &words);

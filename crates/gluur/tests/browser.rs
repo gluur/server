@@ -1830,6 +1830,71 @@ async fn a_board_without_power_control_does_not_speak_of_it() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_chooses_who_sets_the_clock() {
+    let good = "state synced\nchecked 1798400000\nserver 192.0.2.7\n";
+    let d = Device::prepared(|dir| std::fs::write(dir.join("gluur-time"), good).unwrap());
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("time").await;
+    t.sees("In step with the time servers. Last checked on")
+        .await;
+    t.until("document.querySelector('#time-servers').value === 'pool.ntp.org' && document.querySelector('#time-automatic').checked && !document.querySelector('#time-apart').textContent").await;
+    t.picture("time-light").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-time-light").await;
+    t.size(1280, 800, false).await;
+    let empty = "document.querySelector('#time-servers').value = ''";
+    t.js(empty).await;
+    t.write("#time-servers", "not good").await;
+    t.click("#time-save").await;
+    // Two names in one line are two servers.
+    t.sees("Saved.").await;
+    assert_eq!(
+        d.read("system/time").as_deref(),
+        Some("ntp on\nserver not\nserver good\n")
+    );
+    t.js(empty).await;
+    t.write("#time-servers", "-x").await;
+    t.click("#time-save").await;
+    t.sees("Use at most 4 names or addresses").await;
+    t.js(empty).await;
+    t.write("#time-servers", "ntp.example.org 192.0.2.1").await;
+    t.click("#time-save").await;
+    t.sees("Saved.").await;
+    t.picture("time-servers").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-time-servers").await;
+    t.size(1280, 800, false).await;
+    t.click("#time-default").await;
+    t.click("#time-automatic").await;
+    t.click("#time-save").await;
+    t.sees("Saved.").await;
+    assert_eq!(d.read("system/time").as_deref(), Some("ntp off\n"));
+
+    // The clock of this computer is an hour behind, and the system says that nothing sets the one of the device.
+    std::fs::write(d.path("gluur-time"), "state off\n").unwrap();
+    t.js("const now = Date.now; Date.now = () => now() - 3700000")
+        .await;
+    t.sees("The clock of the device is 1 hour ahead of the one of this computer.")
+        .await;
+    t.sees("Nothing sets the clock.").await;
+    t.picture("time-wrong").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-time-wrong").await;
+    t.size(1280, 800, false).await;
+    // It cannot be changed where the system says nothing.
+    std::fs::remove_file(d.path("gluur-time")).unwrap();
+    t.sees("The system of the device sets the clock. It cannot be changed here.")
+        .await;
+    t.no_errors(&["422 (Unprocessable Entity)"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_turns_ssh_on_and_off() {
     let d = Device::prepared(|dir| {
         let (cert, key) = certificate("localhost");
@@ -2617,9 +2682,11 @@ async fn the_settings_have_a_menu_for_mouse_keys_and_small_screens() {
         .await;
     assert_eq!(
         t.js("[...document.querySelectorAll('#menu li, #menu button')].filter((e) => e.checkVisibility()).map((e) => e.innerText.trim())").await,
-        json!(["Video", "Your account", "Users", "AI agents", "Network", "Device", "Updates", "Log out"])
+        json!(["Video", "Your account", "Users", "AI agents", "Network", "Time", "Device", "Updates", "Log out"])
     );
-    for page in ["account", "users", "agents", "network", "device", "updates"] {
+    for page in [
+        "account", "users", "agents", "network", "time", "device", "updates",
+    ] {
         t.settings(page).await;
         t.until(&is(&format!("page-{page}"))).await;
         t.until(&format!("location.hash === '#settings/{page}'"))

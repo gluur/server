@@ -185,6 +185,7 @@
         <li><a href="#settings/users">Users</a></li>
         <li><a href="#settings/agents">AI agents</a></li>
         <li><a href="#settings/network">Network</a></li>
+        <li><a href="#settings/time">Time</a></li>
         <li><a href="#settings/device">Device</a></li>
         <li><a href="#settings/updates">Updates<span id="menu-news" class="dot" data-needs="updates" hidden><span class="said">: there is a new version</span></span></a></li>
       </ul>
@@ -588,6 +589,29 @@
   </section>
   </div>
 
+  <div id="page-time" class="page" hidden>
+  <section id="time" hidden>
+    <h2 tabindex="-1">Time</h2>
+    <p>The clock of the device: <strong id="time-now"></strong></p>
+    <p class="hint">Shown in the time zone of this browser.</p>
+    <p id="time-apart" class="problem" role="alert"></p>
+    <p id="time-state" role="status"></p>
+    <form id="time-form" hidden>
+      <div class="choice">
+        <label><input id="time-automatic" type="checkbox"><span>Set the clock automatically<small>The device asks time servers. A wrong clock makes certificates and login codes fail.</small></span></label>
+      </div>
+      <label for="time-servers">Time servers</label>
+      <textarea id="time-servers" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="time-hint"></textarea>
+      <p id="time-hint" class="hint">One name or address on each line, 4 at most.</p>
+      <p class="problem" role="alert"></p>
+      <div class="buttons">
+        <button id="time-save" class="main">Save</button>
+        <button id="time-default" type="button">Use the default servers</button>
+      </div>
+      <p id="time-saved" role="status"></p>
+    </form>
+  </section>
+  </div>
   <div id="page-device" class="page" hidden>
   <h2 tabindex="-1">Device</h2>
   <section id="panel" hidden>
