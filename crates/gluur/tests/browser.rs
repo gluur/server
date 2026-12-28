@@ -2151,7 +2151,8 @@ async fn a_person_turns_ssh_on_and_off() {
     t.sees("Nothing was added. Already there: \u{201c}Work <b>laptop</b>\u{201d}.")
         .await;
     t.click("#ssh-list button").await;
-    t.sees("This also ends all open SSH connections.").await;
+    t.sees("A connection that is open now stays until it ends.")
+        .await;
     t.picture("ssh-key-remove").await;
     t.write("#ssh-gone-password", PASSWORD).await;
     t.click("#ssh-key-gone button.danger").await;

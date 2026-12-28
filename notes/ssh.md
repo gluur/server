@@ -84,8 +84,9 @@ disk does not take anything, the old one stays until it can: the server tries ag
 - Adding and removing need what turning SSH on needs: an administrator in a browser, and the own password or passkey again.
 - A change of the keys never turns SSH on. If the file `ssh` is missing, the starting process first writes down what counts now, because the default depends on the keys.
 - When the last key goes and root has no password, SSH goes off first. The page says that before.
-- A new key works at once. **A removed key ends all open SSH connections**, as a new password does, and the page says so. The program of the system does both, from system 0.1.0-rc.5 on. On an older
-  system a connection that is open when a key is removed stays until it ends.
+- A new key works at once.
+- **A removed key does not end an open connection**, and the page says so. That is meant so: whoever cleans up the keys keeps the connection that is open. The program of the system must end connections only
+  for a new password of root, or none. To end them all, change the password or turn SSH off.
 - If the file is damaged, none of its keys count, for the system neither. The page says so, and the next added key replaces the file. A good line in it does not come back to life by that.
 
 The page shows the fingerprint as `ssh-keygen -l` does.
