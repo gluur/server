@@ -3,8 +3,24 @@
 Date: 2026-12-27. **No real board ran this yet.** `board-sim` and `board-sg2002` implement `TwoSystems`. The one for the SG2002 (NanoKVM Cube and PCIe) ran in a virtual machine only,
 with the driver for a real SD card. Other boards, and cards with another layout, offer updates of the server alone, as before.
 
-The card has two complete systems, A and B. An update overwrites the one that does not run. The device starts it once, on trial. It stays when somebody logs in and the page
-connects within 10 minutes. If not, the device restarts into the one before. For updates of the server alone, see `milestone-6.md`.
+The card has two complete systems, A and B. An update overwrites the one that does not run. The device starts it once. When its server has started cleanly,
+it stays, and nobody has to log in. If not, the device restarts into the one before. For updates of the server alone, see `milestone-6.md`.
+
+## When it stays
+
+**A clean start:** the server has read its settings and users, its HTTPS port is open, and it begins to serve the page. The web role says so at that moment (`Updates::started`), and the launcher stores
+that this version or system stays. The same counts for a system and for a server alone. Normally that is some seconds after the start of the server.
+
+- Nothing else counts: no login, no network, no picture, no computer. A device without a network cable keeps its update too.
+- It goes back when the server ends during its start, when it is not ready within 3 minutes (`--trial-time`), or when the kernel or the system does not start. The guard outside of the
+  server restarts the device after about 15 minutes, as the last resort.
+- A new version that finds no administrator, or cannot read the file with them, has not started cleanly. An update always comes from an administrator who is logged in, so that file was
+  there. **So do the first setup before an update by hand that starts the new system as a trial,** for example over SSH. Without an administrator the device goes back after 3 minutes, and
+  during that time there is no page and no setup. A new card or a new package has nothing on trial, and there the first setup comes as usual.
+- What this rule does not see: a fault that comes later, or a new kernel without a driver for the network. Then a person has to go back.
+- The version that is new decides, and tells the launcher. The launcher in the system image can be older, and understands the same word. So this counts for a server alone too.
+
+Until 2026-12-28 somebody had to log in within 10 minutes. **Going back to a system from before that still has the old rule**, because the server in that system decides.
 
 ## The file
 
@@ -73,14 +89,15 @@ The time of a trial is the one since the start of the device, so neither the clo
 | Power cut while an update is written | the system that runs was not touched |
 | Power cut before or while the mark is written | the old system starts |
 | The new kernel or system does not start | the old one starts |
-| The new server ends, or nobody uses it in time | the device restarts into the old one |
-| Power cut during the trial | the old one starts |
+| The new server ends during its start, or is not ready in time | the device restarts into the old one |
+| Power cut before the new server is ready | the old one starts |
+| Power cut after that | the new one starts |
 | Both copies of the mark are damaged | A starts. The page says so, the mark is put right, and the owner can go to B again. If A is the new one, it is on trial |
-| It cannot be stored that somebody used the new system | it is tried again every minute. If the device restarts before, the old one starts, and the page says why |
+| It cannot be stored that the new system works | it is tried again every minute. If the device restarts before, the old one starts, and the page says why |
 | The new system has another version than its update said | the device restarts into the old one |
 | The kernel of the kept system cannot be loaded | the other one runs and stays when somebody uses it, see above |
 | The boot loader cannot store that the trial is over | the kept one starts, and the new one at a later start |
-| The new system is wrong, but the card does not store that | it runs on, and that is tried again every minute. It does not stay, also when somebody logs in |
+| The new system is wrong, but the card does not store that | it runs on, and that is tried again every minute. It does not stay, also when it works |
 | Going back | the system before is on trial too. If it does not work any more, this one comes back |
 
 A test cuts the power at each step that stores something, with one or both copies of the mark damaged, and checks each time that a whole system runs and that the next update works.
@@ -90,7 +107,7 @@ A test cuts the power at each step that stores something, with one or both copie
 Each system has its own folder of versions, `a` and `b`. A new system begins with the server inside of it. The one before keeps exactly the server that it had. So a server that was
 installed for one system never runs on another one.
 
-- While a system is on trial, no other system can be installed. A server can: it has its own trial, and the visit of one person confirms both.
+- While a system is on trial, no other system can be installed. A server can: it has its own trial, and one clean start confirms both.
 - An installed server that is not newer than the one in the system does not count any more.
 - The file with the ended keys is the same for both systems.
 

@@ -50,6 +50,8 @@ Usage: gluur run --board <name> --state <folder> [options]
             `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS; normally 127.0.0.1:8443. [::]:8443 is every address of the device, IPv6 and IPv4
+  --http-port  plain HTTP on this port only leads to the page over HTTPS. `off`: no such port. Normally it is 80 if the page is on 443, and
+            otherwise there is none. When another program has the port, the server runs without it
   --webrtc-port  the UDP port of the picture, 1024 or higher. A firewall must let it through too. Normally it is the number of --listen, or
             8443 if that is below 1024: browsers ignore lower ones
   --fps     pictures per second, at most, and
@@ -95,7 +97,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
-  --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
+  --trial-time <seconds>     how long a new version may take until its page is there; normally 180
   --card <device>            nanokvm-*: the card with the two systems; normally /dev/mmcblk0
   --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep card make` makes one
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
@@ -150,6 +152,8 @@ pub struct Options {
     pub board: String,
     pub state: PathBuf,
     pub listen: SocketAddr,
+    /// The port for plain HTTP, which only leads to the page.
+    pub http_port: Option<u16>,
     /// The UDP port for WebRTC, if it is given.
     pub rtc_port: Option<u16>,
     /// For the start, until somebody chooses.
@@ -252,7 +256,7 @@ fn built_in_keys() -> Result<Vec<PublicKey>, String> {
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
-    let mut rtc_port = None;
+    let (mut rtc_port, mut http_port) = (None, None);
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (None, None, None);
     let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
@@ -281,6 +285,12 @@ fn options(args: &[String]) -> Result<Options, String> {
                 listen = value
                     .parse()
                     .map_err(|_| format!("{value} is not an address with a port"))?
+            }
+            "--http-port" => {
+                http_port = Some(match value.as_str() {
+                    "off" => None,
+                    _ => Some(number(name, value, 0, 65535)? as u16),
+                })
             }
             "--webrtc-port" => {
                 let port = value.parse().ok();
@@ -445,6 +455,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         board,
         state: state.ok_or("--state is missing")?,
         listen,
+        http_port: http_port.unwrap_or((listen.port() == 443).then_some(80)),
         rtc_port,
         rate,
         size,
@@ -667,12 +678,23 @@ mod tests {
         let parse = |s: &str| options(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
         let o = parse("--board sim --state /tmp/x --listen [::1]:1").unwrap();
         assert_eq!(o.listen, "[::1]:1".parse().unwrap());
+        for (more, port) in [
+            ("", None),
+            ("--listen [::]:443", Some(80)),
+            ("--listen [::]:443 --http-port off", None),
+            ("--http-port 8080", Some(8080)),
+        ] {
+            let o = parse(&format!("--board sim --state /tmp/x {more}")).unwrap();
+            assert_eq!(o.http_port, port, "{more}");
+        }
         for bad in [
             "",
             "--board sim",
             "--board x --state y",
             "--board sim --state",
             "--board sim --state x --listen 1",
+            "--board sim --state x --http-port x",
+            "--board sim --state x --http-port 65536",
             "--board sim --state x --webrtc-port 443",
             "--board sim --state x --webrtc-port 1023",
             "--board sim --state x --webrtc-port 0",

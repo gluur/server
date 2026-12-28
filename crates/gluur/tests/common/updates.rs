@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, OnceLock};
 
 use board_sim::systems;
@@ -12,7 +12,7 @@ use gluur_update::package::{PublicKey, finish, to_sign};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
-use crate::common::{self, Dir, PROGRAM, Server, eventually};
+use crate::common::{self, Dir, Output, PROGRAM, Server, eventually};
 
 /// Made anew for each run.
 static KEYS: LazyLock<[EcdsaKeyPair; 3]> = LazyLock::new(|| {
@@ -179,12 +179,81 @@ impl Device {
             .start_again(&systems::program_file(&card), &options);
     }
 
+    /// The same for a device with one system.
+    pub fn start_again(&mut self) {
+        self.server.kill();
+        let options: Vec<_> = self.options.iter().map(String::as_str).collect();
+        self.server.start_again(PROGRAM.as_ref(), &options);
+    }
+
     /// Only the server is killed, and starts again.
     pub fn server_cut(&mut self) {
         let program = systems::program_file(&self.card.as_ref().unwrap().0);
         self.server.kill();
         let options: Vec<_> = self.options.iter().map(String::as_str).collect();
         self.server.start_again(&program, &options);
+    }
+
+    fn spawn(&self, program: &Path) -> (Child, Output) {
+        let mut child = Command::new(program)
+            .args(["run", "--state"])
+            .arg(&self.server.dir.0)
+            .args(&self.options)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = Output::default();
+        output.follow(child.stderr.take().unwrap());
+        (child, output)
+    }
+
+    /// Starts it, waits only until it prints this, and cuts the power again.
+    pub fn begins(&self, line: &str) {
+        let (mut child, output) = self.spawn(PROGRAM.as_ref());
+        output.wait(line);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// The new system starts, but its server cannot get ready, because its port is taken. The device goes back.
+    pub fn restarts_in_vain(&mut self, during: impl FnOnce(&Path)) {
+        let address = self.server.address;
+        let taken = move || std::net::TcpListener::bind(address).unwrap();
+        self.gives_up(taken, during, drop);
+    }
+
+    /// The same because of something else, which is right again afterwards.
+    pub fn restarts_without(&mut self, damage: impl FnOnce(), repair: impl FnOnce()) {
+        self.gives_up(damage, |_| {}, |()| repair());
+    }
+
+    fn gives_up<T>(
+        &mut self,
+        damage: impl FnOnce() -> T,
+        during: impl FnOnce(&Path),
+        repair: impl FnOnce(T),
+    ) {
+        let card = self.card.as_ref().unwrap().0.clone();
+        let boot = || {
+            assert!(systems::restart_file(&card).exists());
+            systems::boot(&card).unwrap();
+        };
+        let old = &mut self.server.child;
+        eventually("the server ends", || old.try_wait().unwrap());
+        let damaged = damage();
+        boot();
+        let program = systems::program_file(&card);
+        let (mut child, output) = self.spawn(&program);
+        output.wait("start: the web role ended");
+        during(&program);
+        eventually("the new system gives up", || child.try_wait().unwrap());
+        repair(damaged);
+        assert!(!output.text().contains("works and stays"));
+        boot();
+        let options: Vec<_> = self.options.iter().map(String::as_str).collect();
+        self.server
+            .start_again(&systems::program_file(&card), &options);
     }
 
     /// Waits until this line was printed so often.

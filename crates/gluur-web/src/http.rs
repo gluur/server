@@ -914,8 +914,7 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "possible": i.possible,
         "damaged": i.damaged,
         "board": u.board,
-        // Until somebody opens the page, and it connects.
-        "trial": u.is_on_trial(),
+        "new": u.is_new(),
         "system": name(i.system),
         "system_before": name(i.system_before),
         "system_failed": name(i.system_failed.map(|f| f.version)),

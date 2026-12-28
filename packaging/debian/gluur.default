@@ -3,6 +3,8 @@
 #
 # --listen [::]:8443        every address of this device, with HTTPS
 # --listen 127.0.0.1:8443   only this device
+# --listen [::]:443         the same without a port in the address. Then port 80 leads there too, if no other web server has it
+# --http-port off           with 443: leave port 80 alone
 # --webrtc-port 8443        the UDP port of the picture, 1024 or higher; normally the number of --listen
 # --video-input /dev/video0 choose the HDMI input or the capture stick
 # --video-input pattern     pictures for a test, without any input

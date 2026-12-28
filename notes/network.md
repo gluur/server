@@ -53,10 +53,16 @@ IPv6 with fixed addresses, VLANs, networks with a user name (802.1X), several kn
 | Port | For |
 |---|---|
 | the one of `--listen`, TCP | the page, with HTTPS, and the picture when WebRTC does not work |
+| `--http-port`, TCP | only the way to the page: every request gets a 307 to the same host and path over HTTPS. Normally 80 if the page is on 443, otherwise there is none. `off` turns it off |
 | `--webrtc-port`, UDP | the picture over WebRTC. Normally the number of `--listen`, or 8443 if that is below 1024 |
 
 So with `--listen [::]:443`, a firewall between the browser and the device must let TCP 443 and UDP 8443 through to the device, and the answers back. Without UDP the picture
 still comes, over TCP.
+
+**Plain HTTP** (`gluur-web/src/redirect.rs`) has no page, no login, no cookie and no WebSocket. The answer is 307, so the browser remembers nothing: with 301 or 308 a wrong port would stay
+in it for good. There is no HSTS, because with the certificate that the device makes itself a browser would then let nobody in. The host comes from the request, if it can be a name or an
+address; everything else gets a 400. It has 16 connections of its own, one request for each, and 10 seconds. If the port cannot be opened, because another web server has it, the
+log says so once and the server runs without it. That is no fault for an update either. An older server does not know the option and does not start with it.
 
 The UDP port must be 1024 or higher, and the server does not start with a lower one. Measured on a Mac on 2026-12-27: Chrome takes a candidate with a private address and port 443 without
 an error, but ignores it and sends nothing. With 3478 or 8443 it connects. A page on port 443 therefore had no WebRTC, and our tests did not see it because they all used high ports.

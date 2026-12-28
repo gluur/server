@@ -561,6 +561,16 @@ async fn a_page_on_port_443_gets_webrtc_on_another_port() {
     assert!(!server.output.text().contains("without WebRTC"));
     t.no_errors(&[]);
 
+    // Who types the address without anything gets there too.
+    t.call(
+        "Page.navigate",
+        json!({ "url": "http://10.9.9.9/#settings/video" }),
+    )
+    .await;
+    t.until("location.protocol === 'https:' && location.port === ''")
+        .await;
+    t.sees("1280 \u{d7} 720").await;
+
     // This browser does ignore port 443 there, so the test above can see the fault. It sends to another one.
     for (port, comes) in [(443, false), (3478, true)] {
         let socket = std::net::UdpSocket::bind(("10.9.9.9", port)).unwrap();
@@ -2140,17 +2150,18 @@ async fn a_person_updates_the_whole_system() {
         t.picture(&format!("system-{version}-light")).await;
         t.click("#update button").await;
         t.sees("The device restarts with the new system").await;
-        d.restarts();
-        t.until("document.querySelector('#login')?.checkVisibility() === true")
-            .await;
         if version == "1.1.0" {
+            d.restarts_in_vain(|_| {});
+        } else {
             d.restarts();
         }
+        t.until("document.querySelector('#login')?.checkVisibility() === true")
+            .await;
         t.write("#login-password", PASSWORD).await;
         t.click("#login button").await;
         if version == "1.1.0" {
             // It opens by itself, once.
-            t.sees("Nobody logged in to system 1.1.0 in time, so this one came back.")
+            t.sees("System 1.1.0 was not ready in time, so this one came back.")
                 .await;
             t.picture("system-failed-light").await;
             t.call("Page.reload", json!({})).await;
@@ -2162,7 +2173,10 @@ async fn a_person_updates_the_whole_system() {
     d.says("start: this system works and stays", 1);
     t.settings("updates").await;
     t.sees("System 1.2.0").await;
-    t.until("!document.querySelector('#update-failed').checkVisibility() && !document.querySelector('#update-trial').checkVisibility()").await;
+    t.until("!document.querySelector('#update-failed').checkVisibility()")
+        .await;
+    t.sees("The last change worked: what is new here runs and stays.")
+        .await;
     // It asks first, and "Cancel" changes nothing.
     t.click("#system-back-open").await;
     t.sees("Go back to system 1.0.0?").await;
@@ -2393,9 +2407,22 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
 #[tokio::test]
 #[ignore = "needs a browser"]
 async fn missing_storage_is_explained() {
-    let server = Server::with(&["--versions", "/dev/null/v", "--images", "/dev/null/i"]);
+    let missing = ["--versions", "/dev/null/v", "--images", "/dev/null/i"];
+    let mut server = Server::with(&missing);
     let mut t = Tab::open(&server, &[]).await;
-    t.setup().await;
+    // Nobody can say whether it is new, so it offers nothing.
+    t.sees("The settings of this device cannot be read").await;
+    t.until("!document.querySelector('#setup').checkVisibility()")
+        .await;
+    t.picture("settings-lost").await;
+    server.restart(&[]);
+    server.owner().await;
+    server.restart(&missing);
+    let mut t = Tab::open(&server, &[]).await;
+    t.until("document.querySelector('#login')?.checkVisibility() === true")
+        .await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
     t.click("#drive-open").await;
     t.sees("The storage for images is missing or damaged").await;
     t.picture("drive-missing").await;

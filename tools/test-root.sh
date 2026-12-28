@@ -213,16 +213,15 @@ if [ "$(stat -c '%u:%g %a' versions/9.0.1/gluur)" = "0:0 755" ]; then echo "ok  
 ./gluur-peep $A update broken.update
 says 3 'web: listening'; ./gluur-peep $A visit 9.0.1
 ./gluur-peep $A update next.update; says 4 'web: listening'
-# As in a power cut, twice before anybody could look.
-for i in 5 6; do kill -9 $P; none; begin; says $i 'web: listening'; done
-says 2 'version 9.0.3, on trial'; says 1 'version 9.0.3 did not work'; ./gluur-peep $A visit 9.0.1
+# Nobody has to come, and a power cut changes nothing any more.
+says 1 'version 9.0.3 works and stays'; kill -9 $P; none; begin; says 5 'web: listening'; ./gluur-peep $A visit 9.0.3
 if ./gluur-peep $A update late.update | grep '"error":"signature"' >/dev/null; then echo "ok    the ended key no longer counts"; else echo "FAIL  the ended key still counts"; fi
 kill $P; none; cat up.txt; ls -ln versions versions/*; cat versions/retired
 echo "== the partition for data is missing, or can only be read"
 mkdir ro; mount -t tmpfs -o size=60m none ro; cp -r versions ro/; mount -o remount,ro ro
 for V in /dev/null/versions /tmp/test/ro/versions /tmp/test/ro/new; do
     : >up.txt; begin --images "$V/images"; says 1 'web: listening'; says 1 'no images, because'
-    if [ $V = /tmp/test/ro/versions ]; then v=9.0.1; else v=$(./gluur --version | cut -d" " -f2); fi
+    if [ $V = /tmp/test/ro/versions ]; then v=9.0.3; else v=$(./gluur --version | cut -d" " -f2); fi
     ./gluur-peep $A visit $v; kill $P; none; grep '^start:' up.txt
 done
 echo "== the partition for the versions is too small for an update"
@@ -241,10 +240,10 @@ restarts() { n=0; until [ -e card/restart ] || [ $n = 60 ]; do sleep 1; n=$((n +
 runs() { if ./gluur-peep $A api GET /api/update | grep "\"system\":\"$1\"" >/dev/null; then echo "ok    system $1 runs"; else echo "FAIL  not system $1"; fi; }
 device; runs 1.0.0
 ./gluur-peep $A update system-1.1.0.update; restarts
-device; ./gluur-peep $A visit "$now"; says 1 'this system works and stays'; runs 1.1.0
-# The power goes before anybody has used the next one. The way back is the one that was kept.
-./gluur-peep $A update system-1.2.0.update; restarts
-device; kill -9 $P; wait $P; sleep 3; device; runs 1.1.0
+# Nobody has to come.
+device; says 1 'this system works and stays'; runs 1.1.0
+# The power goes before the server of the next one is ready. The way back is the one that was kept.
+./gluur-peep $A update system-1.2.0.update; restarts; ./gluur-peep card start card; device; runs 1.1.0
 ./gluur-peep $A api GET /api/update | grep -o '"system_failed":"1.2.0"' || echo "FAIL  it does not say why"
 # What the whole machine has sent and opened. A day has 2 to 3 seconds here, and nobody else does anything meanwhile.
 sent() { awk '/^Udp:/ && $5 ~ /^[0-9]/ { u = $5 } /^Tcp:/ && $6 ~ /^[0-9]/ { t = $6 } END { print u, t }' /proc/net/snmp; }

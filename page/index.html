@@ -37,10 +37,11 @@
   </form>
 
   <div id="card" hidden>
-    <h1>The settings on the card do not work</h1>
+    <h1 id="card-title">The settings on the card do not work</h1>
     <p id="card-mistake">The settings file on the card, gluur.toml, has a mistake or could not be used. Correct it or remove it, and start the device again. The file result.txt on the card says what is wrong.</p>
     <p id="card-name">The settings file on the card has the wrong name. It must be gluur.toml. Windows may hide the end of a name, such as .txt. Correct the name or remove the file, and start the device again. The file result.txt on the card says which file it is.</p>
     <p id="card-unreadable">The part of the card with the settings cannot be read. Repair it on a computer, and start the device again.</p>
+    <p id="card-lost">The storage is missing or damaged, or the file with the users is. Start the device again. If that does not help, put the file back from a copy, or write the image on a new card and set up the device again.</p>
     <p>Until then nobody can set up this device here.</p>
     <button id="card-retry" class="main" type="button">Try again</button>
   </div>
@@ -758,7 +759,7 @@
     </div>
     <p id="update-test-keys" class="problem" hidden>This is a build for tests. It accepts updates that are signed with test keys, and none of a release. Do not use it for real work.</p>
     <p id="update-failed" hidden></p>
-    <p id="update-trial" hidden>This is still a trial. It stays as soon as the page has a connection to the picture and the keyboard.</p>
+    <p id="update-done" hidden>The last change worked: what is new here runs and stays.</p>
     <p id="update-never" class="hint" hidden>Updates are not set up on this device.</p>
     <form id="update" class="box" hidden>
       <h3>Install an update from a file</h3>
@@ -789,7 +790,7 @@
       </li>
     </ul>
     <form id="system-back" class="trial" hidden>
-      <p>Go back to system <bdi id="system-back-version"></bdi>? The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. Log in within 10 minutes afterwards, or the system that runs now comes back.</p>
+      <p>Go back to system <bdi id="system-back-version"></bdi>? The device restarts: picture, keyboard and mouse are gone for about a minute. The computer keeps running. Settings, users and images stay. If that system does not start, the one that runs now comes back by itself.</p>
       <input type="text" name="username" autocomplete="username" hidden>
       <label for="system-back-password">Your Gluur password</label>
       <input id="system-back-password" type="password" autocomplete="current-password" maxlength="200" required>

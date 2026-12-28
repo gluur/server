@@ -95,7 +95,7 @@ export function problem(reply, wrong) {
     case "old": return "This version is not newer than the one that runs.";
     case "no-systems": return "This update replaces the whole system. This device can only get a new version of the server.";
     case "too-large": return "This system does not fit on the card of this device. Nothing was changed.";
-    case "trial": return "The system that runs is still a trial. Install the update when it stays.";
+    case "trial": return "The device has not stored yet that this system stays. Try again in a minute.";
     case "written": return "The card did not store the update correctly, so it was not started. Try again. If this happens again, the card is probably worn out: replace it.";
     case "damaged": return "This file is damaged. Download it again.";
     case "cut": return "The upload stopped too early. Try again.";

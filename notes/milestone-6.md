@@ -35,10 +35,10 @@ and as root in virtual machines (x86-64 and riscv64). All keys in the tests are 
 
   | What happens to a new version | Then |
   |---|---|
-  | somebody logs in and the page connects, within 10 minutes | it stays |
-  | nobody does | the old one comes back |
+  | it starts cleanly, see `system-updates.md` | it stays |
+  | it is not ready within 3 minutes | the old one comes back |
   | it ends by itself or does not start | the old one comes back at once |
-  | the power goes twice before anybody looked | the old one comes back |
+  | the power goes twice before it is ready | the old one comes back |
   | its files are damaged | the old one, or the one in the image |
 
 - Before another version starts, all processes of the old one must have ended, because two must not use the video hardware. After 20 s they are killed.
@@ -58,9 +58,9 @@ files in the state folder so that the one before can still read them.
 |---|---|
 | Each byte of an update changed, and cut at each place; strange lists with a good signature; another key, board, older version | unit tests |
 | Wrong answers of a passkey: another site, port, purpose, key, person not checked, twice, too late, a copy of a key | unit tests |
-| Upload, trial, keeping, going back and forward, too late, three programs that do not work, no process left | `tests/update.rs`, not as root |
+| Upload, trial, keeping without a person, not ready in time, a power cut before and after, going back and forward, three programs that do not work, no process left | `tests/update.rs`, not as root |
 | Certificate, making a passkey, logging in with it, without a finger, removing it; an update and back | `tests/browser.rs`, with a simulated phone |
-| Update, broken update, `kill -9` twice as in a power cut, owner of the files, no process left; the role cannot do what it must not | `tools/test-root.sh`, as root |
+| Update, broken update, `kill -9` as in a power cut, owner of the files, no process left; the role cannot do what it must not | `tools/test-root.sh`, as root |
 
 **Not tested:** real phones, security keys and Windows; a certificate that a browser really trusts (the tests ignore certificate errors); RSA answers; a real power cut on a real disk;
 the time of an update and the memory of the launcher on the card; an update while the video hardware runs.

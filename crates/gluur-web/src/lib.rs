@@ -21,6 +21,7 @@ mod network;
 mod panel;
 mod passkey;
 mod quality;
+mod redirect;
 mod rights;
 mod send;
 mod still;
@@ -52,6 +53,8 @@ pub use rights::{Need, Rights};
 pub struct Config {
     /// Where to listen, for HTTPS.
     pub listen: SocketAddr,
+    /// The port for plain HTTP, which only leads to the page.
+    pub http_port: Option<u16>,
     /// The UDP port for WebRTC. See [`rtc_port`].
     pub rtc_port: Option<u16>,
     /// A folder that only this role can read, by the name it has once the role has given up its rights.
@@ -118,6 +121,8 @@ pub struct Web {
     config: Config,
     runtime: tokio::runtime::Runtime,
     listener: std::net::TcpListener,
+    /// It is no fault if this one is not there.
+    plain: Option<std::net::TcpListener>,
     udp: std::net::UdpSocket,
 }
 
@@ -139,11 +144,23 @@ impl Web {
             }
             r => r,
         }?;
+        let at = listener.local_addr()?.ip();
+        let plain = config.http_port.and_then(|port| {
+            open(Type::STREAM, (at, port).into())
+                .and_then(|s| s.listen(64).map(|()| s.into()))
+                .map_err(|e| {
+                    log(&format!(
+                        "nothing leads from HTTP to HTTPS, port {port}: {e}"
+                    ))
+                })
+                .ok()
+        });
         let _ = rustix::net::sockopt::set_socket_send_buffer_size(&udp, 1 << 20);
         Ok(Web {
             config,
             runtime,
             listener,
+            plain,
             udp,
         })
     }
@@ -151,7 +168,7 @@ impl Web {
     /// Runs until the starting process closes its link.
     pub fn run(self) -> io::Result<()> {
         self.runtime
-            .block_on(web(self.config, self.listener, self.udp))
+            .block_on(web(self.config, self.listener, self.plain, self.udp))
     }
 }
 
@@ -163,24 +180,26 @@ fn rtc_port(given: Option<u16>, page: u16) -> u16 {
     given.unwrap_or(if page < RTC_PORT_MIN { 8443 } else { page })
 }
 
-/// For HTTPS, and for WebRTC. `[::]` takes IPv4 too, whatever the system normally does.
+/// `[::]` takes IPv4 too, whatever the system normally does.
+fn open(kind: Type, at: SocketAddr) -> io::Result<Socket> {
+    let s = Socket::new(Domain::for_address(at), kind, None)?;
+    if at.is_ipv6() {
+        s.set_only_v6(false)?;
+    }
+    if kind == Type::STREAM {
+        // The port is usable at once after a restart.
+        s.set_reuse_address(true)?;
+    }
+    s.set_nonblocking(true)?;
+    s.bind(&at.into())?;
+    Ok(s)
+}
+
+/// For HTTPS, and for WebRTC.
 fn sockets(
     at: SocketAddr,
     rtc: Option<u16>,
 ) -> io::Result<(std::net::TcpListener, std::net::UdpSocket)> {
-    let open = |kind, at: SocketAddr| {
-        let s = Socket::new(Domain::for_address(at), kind, None)?;
-        if at.is_ipv6() {
-            s.set_only_v6(false)?;
-        }
-        if kind == Type::STREAM {
-            // The port is usable at once after a restart.
-            s.set_reuse_address(true)?;
-        }
-        s.set_nonblocking(true)?;
-        s.bind(&at.into())?;
-        io::Result::Ok(s)
-    };
     let tcp = open(Type::STREAM, at)?;
     tcp.listen(1024)?;
     let tcp = std::net::TcpListener::from(tcp);
@@ -210,6 +229,7 @@ fn names() -> Vec<String> {
 async fn web(
     config: Config,
     listener: std::net::TcpListener,
+    plain: Option<std::net::TcpListener>,
     udp: std::net::UdpSocket,
 ) -> io::Result<()> {
     let certificate = Arc::new(Certificate::load(&config.state, names())?);
@@ -218,7 +238,14 @@ async fn web(
         true => Rights::ALL,
         false => Rights::ALL.without(Rights::POWER),
     };
-    let auth = Auth::load(&config.state, Cost::default(), config.system, offered)?;
+    let auth = Auth::load(
+        &config.state,
+        Cost::default(),
+        config.system,
+        offered,
+        config.info.damaged,
+    )?;
+    let new = config.info.trial || config.info.system_trial;
     let listener = TcpListener::from_std(listener)?;
     let address = listener.local_addr()?;
     let udp = UdpSocket::from_std(udp)?;
@@ -230,8 +257,22 @@ async fn web(
         udp.local_addr()?.port()
     ));
     log(&format!("listening on https://{address}"));
+    if let Some(plain) = plain {
+        let plain = TcpListener::from_std(plain)?;
+        log(&format!("http://{} leads there", plain.local_addr()?));
+        tokio::spawn(redirect::serve(plain, address.port()));
+    }
     log(&format!("certificate SHA-256 {}", certificate.info().0));
-    if let Some(why) = auth.closed() {
+    // An update from the page always comes from an administrator who was logged in. One by hand, which can start a trial too, needs the first
+    // setup before it: see notes/system-updates.md.
+    if new && auth.needs_setup() {
+        return Err(io::Error::other(
+            "the users of this device are not there, so this is no clean start",
+        ));
+    }
+    if auth.closed() == Some(import::Closed::Lost) {
+        log("the settings of this device cannot be read, so nobody can log in or do the setup");
+    } else if let Some(why) = auth.closed() {
         let why = why.word();
         log(&format!(
             "there is no user, and nobody can do the setup: the settings on the card did not work ({why})"
@@ -279,6 +320,8 @@ async fn web(
     let looking = app.clone();
     tokio::spawn(async move { looking.look.run(look_links).await });
     let router = http::router(app.clone());
+    // This is what a clean start means: the settings and users are read, the port is open, and the next line serves the page.
+    app.updates.started();
     tokio::select! {
         r = http::serve(listener, certificate, router) => r,
         r = links(control, to_hub, &app) => r,
