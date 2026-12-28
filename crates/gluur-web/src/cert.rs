@@ -6,25 +6,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gluur_core::names;
-use rustls::ServerConfig;
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::kx_group::{SECP384R1, X25519};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::ClientHello;
+use rustls::{NamedGroup, ServerConfig};
 use sha2::{Digest, Sha256};
 use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
 
-use crate::files;
+use crate::{files, hybrid};
 
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-/// `ring` has no post-quantum key exchange, which is why `rustls` marks it as deprecated. See notes/milestone-0.md.
+/// `rustls` marks `ring` as deprecated because it has no post-quantum key exchange. We bring our own.
 #[allow(deprecated)]
-fn provider() -> CryptoProvider {
+fn provider(groups: &[&'static dyn SupportedKxGroup]) -> CryptoProvider {
     let mut p = rustls::crypto::ring::default_provider();
+    p.kx_groups = groups.to_vec();
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         // Without instructions for AES, ChaCha20 is faster, and its speed does not depend on the data.
         p.cipher_suites
@@ -48,8 +51,31 @@ fn create(names: Vec<String>) -> io::Result<(String, String)> {
     Ok((cert.pem(), key.serialize_pem()))
 }
 
+/// The settings for TLS with one certificate.
+///
+/// There are two, because `rustls` puts P-384 before X25519, whatever order we give. Browsers offer both and send a key for X25519 only, so they
+/// would need another round trip, and P-384 costs the device much more. See notes/tls.md.
+#[derive(Clone)]
+pub struct Tls {
+    usual: Arc<ServerConfig>,
+    /// For clients that have neither of the usual ones.
+    p384: Arc<ServerConfig>,
+}
+
+impl Tls {
+    pub fn for_client(&self, hello: &ClientHello<'_>) -> Arc<ServerConfig> {
+        let known = hello.named_groups().unwrap_or_default();
+        let usual = [NamedGroup::X25519MLKEM768, NamedGroup::X25519];
+        if usual.iter().any(|g| known.contains(g)) {
+            self.usual.clone()
+        } else {
+            self.p384.clone()
+        }
+    }
+}
+
 /// The settings for TLS with this certificate, and its SHA-256 fingerprint. `text` has the key and the chain in PEM form, in any order.
-pub fn settings(text: &str) -> io::Result<(Arc<ServerConfig>, String)> {
+pub fn settings(text: &str) -> io::Result<(Tls, String)> {
     let chain = CertificateDer::pem_slice_iter(text.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(other)?;
@@ -63,8 +89,27 @@ pub fn settings(text: &str) -> io::Result<(Arc<ServerConfig>, String)> {
         .collect::<Vec<_>>()
         .join(":");
 
+    let usual = config(
+        &[hybrid::X25519_MLKEM768, X25519],
+        chain.clone(),
+        key.clone_key(),
+    )?;
+    let mut p384 = config(&[SECP384R1], chain, key)?;
+    p384.session_storage = usual.session_storage.clone();
+    let tls = Tls {
+        usual: Arc::new(usual),
+        p384: Arc::new(p384),
+    };
+    Ok((tls, fingerprint))
+}
+
+fn config(
+    groups: &[&'static dyn SupportedKxGroup],
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> io::Result<ServerConfig> {
     // Every browser that can show our page has TLS 1.3, so nothing older is offered.
-    let mut config = ServerConfig::builder_with_provider(Arc::new(provider()))
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider(groups)))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(other)?
         .with_no_client_auth()
@@ -75,7 +120,7 @@ pub fn settings(text: &str) -> io::Result<(Arc<ServerConfig>, String)> {
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         config.ignore_client_order = true;
     }
-    Ok((Arc::new(config), fingerprint))
+    Ok(config)
 }
 
 /// What a certificate says about itself. It is only for people: nothing here decides whether it works.
@@ -184,7 +229,7 @@ pub struct Certificate {
 }
 
 struct Now {
-    config: Arc<ServerConfig>,
+    tls: Tls,
     fingerprint: String,
     from_owner: bool,
     /// We made it in place of one with a P-256 key.
@@ -194,9 +239,9 @@ struct Now {
 
 impl Now {
     fn new(text: &str, from_owner: bool) -> io::Result<Self> {
-        let (config, fingerprint) = settings(text)?;
+        let (tls, fingerprint) = settings(text)?;
         Ok(Now {
-            config,
+            tls,
             fingerprint,
             from_owner,
             renewed: false,
@@ -231,8 +276,8 @@ impl Certificate {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn config(&self) -> Arc<ServerConfig> {
-        self.now().config.clone()
+    pub fn tls(&self) -> Tls {
+        self.now().tls.clone()
     }
 
     /// The fingerprint, and whether it is from the owner.

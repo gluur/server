@@ -37,6 +37,8 @@ asked. There the page Updates says that the daily look is off. A program that se
 
 ## The certificate
 
+How it is made, and what happens to an older one: [HTTPS: certificate and key exchange](tls.md).
+
 The page shows the common name, the names and addresses that browsers compare with the address bar, the days when it is valid, and the SHA-256 fingerprint. The names matter: browsers
 ignore the common name, and many newer certificates have none. The page warns in the last 21 days, and says when a certificate is not valid yet or no longer. For that it uses the clock of
 the browser, because the browser decides.

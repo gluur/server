@@ -34,6 +34,8 @@ struct Tab {
     errors: Vec<String>,
     /// Requests to other sites that wait for an answer, when the test wants to see them.
     asked: Vec<Value>,
+    /// How the keys were exchanged for what the page loaded, after `Network.enable`.
+    groups: Vec<String>,
 }
 
 impl Drop for Tab {
@@ -95,6 +97,7 @@ impl Tab {
             id: 0,
             errors: Vec::new(),
             asked: Vec::new(),
+            groups: Vec::new(),
         };
         let target = t
             .call("Target.createTarget", json!({ "url": "about:blank" }))
@@ -144,6 +147,10 @@ impl Tab {
             }
             if m["method"] == "Fetch.requestPaused" {
                 self.asked.push(m["params"].clone());
+            }
+            let secure = &m["params"]["response"]["securityDetails"];
+            if let Some(group) = secure["keyExchangeGroup"].as_str() {
+                self.groups.push(group.to_owned());
             }
             let entry = &m["params"]["entry"];
             if m["method"] == "Runtime.exceptionThrown"
@@ -2689,6 +2696,15 @@ async fn a_new_certificate_after_an_update_is_explained() {
     let mut t = Tab::open(&server, &[]).await;
     t.dark(false).await;
     t.setup().await;
+    // Chromium knows the key exchange against quantum computers.
+    t.call("Network.enable", json!({})).await;
+    t.js("location.reload()").await;
+    t.sees("1280 \u{d7} 720").await;
+    assert!(
+        !t.groups.is_empty() && t.groups.iter().all(|g| g == "X25519MLKEM768"),
+        "{:?}",
+        t.groups
+    );
     // Over WebRTC, whose certificate is of the same kind.
     t.until("document.querySelector('video').currentTime > 0.5")
         .await;

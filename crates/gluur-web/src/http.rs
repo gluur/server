@@ -37,7 +37,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 
 use crate::agent::Agent;
 use crate::auth::{Change, Denied, FIRST, PasskeyInfo, SessionInfo, SignedIn, UserInfo};
@@ -1677,7 +1677,7 @@ pub async fn serve(
                 continue;
             }
         };
-        let (tls, router) = (TlsAcceptor::from(certificate.config()), router.clone());
+        let (tls, router) = (certificate.tls(), router.clone());
         let turns = turns.clone();
         tokio::spawn(async move {
             let _place = place;
@@ -1712,7 +1712,7 @@ async fn in_turn<T>(turns: &Semaphore, work: impl Future<Output = T>) -> T {
 async fn connection(
     socket: TcpStream,
     remote: SocketAddr,
-    tls: TlsAcceptor,
+    tls: cert::Tls,
     router: Router,
     turns: &Semaphore,
 ) {
@@ -1722,7 +1722,12 @@ async fn connection(
     let _ = socket.set_nodelay(true);
     // Data for a slow page waits with us, where old pictures can still be thrown away, and not in the kernel.
     let _ = socket2::SockRef::from(&socket).set_tcp_notsent_lowat(UNSENT);
-    let Ok(Ok(stream)) = timeout(HANDSHAKE, in_turn(turns, tls.accept(socket))).await else {
+    let handshake = async {
+        let start = LazyConfigAcceptor::new(Default::default(), socket).await?;
+        let config = tls.for_client(&start.client_hello());
+        start.into_stream(config).await
+    };
+    let Ok(Ok(stream)) = timeout(HANDSHAKE, in_turn(turns, handshake)).await else {
         return;
     };
     let ends = Ends { remote, local };

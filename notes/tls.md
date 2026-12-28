@@ -26,7 +26,67 @@ What people notice:
 
 The log has the fingerprint of both when it happens, and the page says under **Settings**, **Device**, **Certificate** that there is a new one.
 
+## The key exchange
+
+| Client | Key exchange |
+|---|---|
+| Knows X25519MLKEM768 (Chromium, OpenSSL 3.5) | X25519MLKEM768 |
+| Knows X25519, not the first | X25519 |
+| Knows neither of them | P-384 |
+| Has only P-256 | no connection |
+
+Somebody can store traffic today and decrypt it when there is a quantum computer. ML-KEM is made against that, but it is young. So it is used only together with X25519 (RFC 10024): both must be broken.
+ML-KEM alone is not offered. This protects only what is sent. The certificate and its signature are still of the older kind, which is enough as long as nobody has such a computer at the moment of the connection.
+
+### Our own choice for each client
+
+`rustls` 0.23 does not use the order that a server gives. It has its own, with P-384 before X25519. Browsers offer both and send a key for X25519 at once. So a browser without X25519MLKEM768, or with a server
+that does not have it, needed one more round trip and the slow P-384, also when it came back. Up to 0.1.0-rc.3 this was so for every browser that offers P-384. Now the server reads first what the client
+knows, and has one configuration for the first two rows and one for P-384 (`Tls` in `cert.rs`). Both share the stored sessions.
+
+### Which library
+
+Compared in December 2026, in a small program with nothing but TLS, for `riscv64gc-unknown-linux-musl` in QEMU, with a P-384 certificate. Only the relations count: the device is slower.
+
+| | `ring` alone | `ring` and `ml-kem` 0.3.8 | `aws-lc-rs` |
+|---|---|---|---|
+| Size of the program | 1135 kB | 1178 kB | 1845 kB |
+| Most memory, with QEMU itself | 14.2 MB | 16.3 MB | 16.9 MB |
+| New connection, X25519 | 3.5 ms | 3.5 ms | 1.8 ms |
+| New connection, X25519MLKEM768 | - | 3.7 ms | 2.0 ms |
+| Known client, X25519MLKEM768 | - | 0.6 ms | 1.3 ms |
+| More C code | - | none | a whole library |
+| riscv64 with musl | works | works | works with Debian's musl headers, but is not in its list of platforms |
+| Licence | Apache-2.0 and ISC | Apache-2.0 or MIT | Apache-2.0 or ISC, and others inside |
+
+**Chosen: `ml-kem`.** It is small, has no C, and leaves everything else as it was. `aws-lc-rs` signs faster with P-384, which matters once for each browser, and is slower in all other connections.
+
+What speaks against `ml-kem`: its own README says that it "has never been independently audited". A mistake in it cannot make a connection weaker than X25519 alone, as long as it does not harm the memory
+of the program, and it has no `unsafe` parts of ours around it. It gets 1184 bytes from strangers before the login.
+
+### Tested
+
+- The vectors of NIST for ML-KEM-768: 25 exchanges, and 10 keys of which 5 must be refused. They are in `crates/gluur-web/src/ml-kem-768.txt`. The 265 of the Wycheproof project passed too, on the PC and as riscv64, outside this repository.
+- Shares that are too short, too long, in the wrong order, with numbers that are too high, or with an X25519 key of zeros are refused.
+- OpenSSL 3.5 and Chromium 156 use X25519MLKEM768. OpenSSL with only older groups connects as in the table above.
+
+## What a connection costs
+
+The work of the server for one connection, `gluur-bench tls`, for riscv64 in QEMU. `new` signs, `known` continues a stored session of the same client. Not measured on a device yet.
+
+| Certificate | Key exchange | New | Known |
+|---|---|---|---|
+| P-256 | X25519 | 0.7 ms | 0.4 ms |
+| P-384 | X25519 | 3.5 ms | 0.4 ms |
+| P-256 | P-384 | 6.2 ms | 5.9 ms |
+| P-384 | P-384 | 8.8 ms | 5.9 ms |
+
+The P-384 key costs about 3 ms more for a new client and nothing for a known one. The server stores 256 sessions, until it restarts. Making the certificate takes 9 ms, once.
+
 ## WebRTC
+
+
+There is no post-quantum key exchange here yet. By what others wrote until December 2026, Firefox offers it with DTLS 1.3, Chrome has it since version 149 and Safari not. Our DTLS library has it in its repository, but in no release.
 
 The certificate of DTLS is made for each viewer, and its fingerprint goes through the page. It has a P-384 key too.
 

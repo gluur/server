@@ -10,6 +10,7 @@ mod codes;
 mod files;
 mod http;
 mod hub;
+mod hybrid;
 pub mod import;
 mod jpeg;
 mod keys;

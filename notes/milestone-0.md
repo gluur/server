@@ -26,9 +26,8 @@ The budget is 10 MB.
 | `rustls-rustcrypto` 0.1.0-pre.0 | Builds and works, no C. Its own README says not to use it in production. In the bench for comparison only. |
 | `aws-lc-rs` | Compiles, but does not link here: its C code picks up glibc headers. It would need musl headers. Not pursued. |
 
-`rustls` 0.23 marks its `ring` provider as deprecated because it has no post-quantum key exchange. That is not a weakness today,
-but recorded traffic could be decrypted by a future quantum computer. Look at it again before the first public release:
-either build `aws-lc-rs` with musl headers or add X25519MLKEM768 as an extra key exchange.
+`rustls` 0.23 marks its `ring` provider as deprecated because it has no post-quantum key exchange. Since December 2026 we add X25519MLKEM768
+ourselves, see [HTTPS: certificate and key exchange](tls.md).
 
 ## WebRTC: `str0m` 0.26
 

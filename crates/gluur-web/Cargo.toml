@@ -18,6 +18,7 @@ gluur-rtc.workspace = true
 gluur-update.workspace = true
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+ml-kem.workspace = true
 qrcodegen = "1.8"
 rcgen.workspace = true
 ring.workspace = true
@@ -38,6 +39,8 @@ x509-cert = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 jpeg-decoder = { version = "0.3", default-features = false }
+# With given random numbers, for the test vectors only.
+ml-kem = { workspace = true, features = ["hazmat"] }
 rusty_h264-common = { version = "1", default-features = false, features = ["std"] }
 screen-h264.workspace = true
 

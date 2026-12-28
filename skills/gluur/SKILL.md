@@ -124,7 +124,7 @@ take the token. The good way is an own certificate for a name such as `kvm.examp
 |---|---|
 | 404 | "AI agents" is off in the settings |
 | 401 | The token is wrong, has ended or was removed, or its user is turned off. An administrator who gives a user a new password also removes the tokens of that user |
-| Error about the certificate | See above |
+| Error about the certificate | See above. After an update from 0.1.0-rc.3 or older, a device with its own certificate has a new one: do the steps above again |
 | A tool is missing | The user of the token has no permission for it |
 | "Too many people and programs" | Eight pages are open. Somebody must close one |
 | "No picture came" | The computer sends a picture size that the device cannot show, or it is just starting. Try again, then ask the user to look at the page |
