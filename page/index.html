@@ -336,10 +336,26 @@
     </form>
   </section>
   <section>
-    <h3>Your logins</h3>
+    <div class="heading">
+      <h3>Your logins</h3>
+    </div>
     <p id="me"></p>
-    <ul id="sessions" class="sessions"></ul>
+    <ul id="sessions" class="box rows"></ul>
     <p id="sessions-problem" class="problem" role="alert"></p>
+    <template id="computer-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M1 20h22"/></svg><span>Computer</span></div>
+        <div class="about"><div><bdi></bdi> <span class="mark" hidden>This browser</span></div><small></small></div>
+        <button type="button">Log out</button>
+      </li>
+    </template>
+    <template id="phone-row">
+      <li>
+        <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span>Mobile</span></div>
+        <div class="about"><div><bdi></bdi> <span class="mark" hidden>This browser</span></div><small></small></div>
+        <button type="button">Log out</button>
+      </li>
+    </template>
   </section>
   </div>
 

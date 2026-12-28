@@ -616,27 +616,24 @@ async function listSessions() {
   text.textContent = r.ok ? "" : problem(r, "");
   if (!r.ok) return;
   const items = r.data.map((/** @type {any} */ s) => {
-    const li = document.createElement("li");
-    const about = document.createElement("div");
-    const more = document.createElement("span");
+    const name = browserName(s.browser);
+    const kind = / on (iPhone|iPad|Android)$/.test(name) ? "phone-row" : "computer-row";
+    const row = /** @type {DocumentFragment} */ (get(kind, HTMLTemplateElement).content.cloneNode(true));
     const ago = (/** @type {number} */ t) => (t < 60 ? "just now" : `${duration(t)} ago`);
-    const seen = s.current ? "this browser" : `last used ${ago(s.seen)}`;
-    more.textContent = `${s.address}, ${seen}, logged in ${ago(s.created)}`;
-    about.append(browserName(s.browser), more);
-    li.append(about);
-    if (!s.current) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = "Log out";
-      b.setAttribute("aria-label", `Log out ${browserName(s.browser)} at ${s.address}`);
-      b.addEventListener("click", async () => {
-        b.disabled = true;
-        await call("DELETE", `/api/sessions/${s.id}`);
-        listSessions();
-      });
-      li.append(b);
-    }
-    return li;
+    /** @type {HTMLElement} */ (row.querySelector("bdi")).textContent = name;
+    /** @type {HTMLElement} */ (row.querySelector(".mark")).hidden = !s.current;
+    const seen = s.current ? "" : `last used ${ago(s.seen)}, `;
+    /** @type {HTMLElement} */ (row.querySelector("small")).textContent = `${s.address}, ${seen}logged in ${ago(s.created)}`;
+    const b = /** @type {HTMLButtonElement} */ (row.querySelector("button"));
+    // For this one there is the button in the menu.
+    b.hidden = s.current;
+    b.setAttribute("aria-label", `Log out ${name} at ${s.address}`);
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      await call("DELETE", `/api/sessions/${s.id}`);
+      listSessions();
+    });
+    return row;
   });
   get("sessions", HTMLElement).replaceChildren(...items);
 }

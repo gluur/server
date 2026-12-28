@@ -253,6 +253,7 @@ ul.box { list-style: none; padding: 0; }
 #wifi > .choice { margin-top: 1rem; }
 #network-links .kind { min-width: 3.5rem; }
 #codes-on .kind, #versions .kind { min-width: 4rem; }
+#sessions .kind { min-width: 4.75rem; }
 #time-apart:empty { display: none; }
 #time-state { margin-top: .75rem; }
 #time-form { margin-top: 1rem; }
@@ -302,4 +303,4 @@ ul.box { list-style: none; padding: 0; }
 #login-code-part { margin-top: 1rem; }
 #codes-key { overflow-wrap: anywhere; }
 #token-part { margin-top: 1.5rem; }
-#passkeys-problem:empty, #users-problem:empty, #tokens-problem:empty { display: none; }
+#sessions-problem:empty, #passkeys-problem:empty, #users-problem:empty, #tokens-problem:empty { display: none; }

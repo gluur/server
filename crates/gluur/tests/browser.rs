@@ -426,7 +426,7 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
 
     // Settings.
     t.settings("account").await;
-    t.sees("this browser").await;
+    t.sees("This browser").await;
     t.picture("settings-light").await;
     // The system around this server does not want it.
     t.until("document.querySelector('#ssh').hidden").await;
@@ -459,6 +459,57 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
     t.no_errors(&["403 (Forbidden)"]);
+}
+
+/// The list of logins: a mark for this browser, and a phone that is logged out from here.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_sees_the_own_logins_and_ends_one() {
+    const ROWS: &str = "[...document.querySelectorAll('#sessions li')]";
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    let mut phone = Tab::open(&server, &[]).await;
+    phone
+        .call(
+            "Emulation.setUserAgentOverride",
+            json!({ "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1" }),
+        )
+        .await;
+    phone.write("#login-password", PASSWORD).await;
+    phone.click("#login button").await;
+    phone.sees("1280 \u{d7} 720").await;
+
+    t.settings("account").await;
+    t.until(&format!("{ROWS}.length === 2")).await;
+    let kinds = format!(
+        "{ROWS}.map((e) => [e.querySelector('.kind').innerText.trim(), e.querySelector('.mark').checkVisibility(), e.querySelector('button').checkVisibility()]).sort()"
+    );
+    assert_eq!(
+        t.js(&kinds).await,
+        json!([["Computer", true, false], ["Mobile", false, true]])
+    );
+    t.sees("Safari on iPhone").await;
+    t.js("document.querySelector('#sessions').scrollIntoView({ block: 'center' })")
+        .await;
+    t.picture("logins-light").await;
+    t.dark(true).await;
+    t.picture("logins-dark").await;
+    t.dark(false).await;
+    t.size(360, 740, true).await;
+    t.js("document.querySelector('#sessions').scrollIntoView({ block: 'center' })")
+        .await;
+    t.fits(360).await;
+    t.picture("phone-logins").await;
+    t.size(1280, 800, false).await;
+
+    t.click("[aria-label^='Log out Safari on iPhone']").await;
+    t.until(&format!("{ROWS}.length === 1")).await;
+    phone
+        .until("document.querySelector('#login').checkVisibility()")
+        .await;
+    t.no_errors(&[]);
 }
 
 /// Much longer than each limit for silence: 35 s for the live connection, and those of WebRTC. The page would connect again by itself, so what the
