@@ -162,6 +162,7 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "nanokvm-lite" => Some(&Sg2002 { bare: true }),
         "raspberry-pi" => Some(&RaspberryPi),
         "jetkvm" => Some(&JetKvm),
+        "comet-poe" => Some(&Comet),
         "pikvm-v3" => Some(&PIKVM_V3),
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
         "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
@@ -463,6 +464,7 @@ impl Board for RaspberryPi {
         board_v4l2::open(board_v4l2::Settings {
             device: options.video_input.clone(),
             software: options.software_encoder,
+            encoder: None,
             rate: options.rate,
         })
     }
@@ -623,6 +625,61 @@ impl Board for JetKvm {
         let line = options.serial_line.as_deref();
         let line = line.unwrap_or(std::path::Path::new(board_jetkvm::LINE));
         Ok(Box::new(board_jetkvm::atx::Buttons::open(line)?))
+    }
+}
+
+// ---- The GL.iNet Comet PoE, with an open kernel ----
+
+struct Comet;
+
+impl Board for Comet {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        let encoder = if options.software_encoder {
+            None
+        } else {
+            board_rockchip::open()
+                .inspect(|_| gluur_core::log!("video: encoder of the RV1126B"))
+                .inspect_err(|e| gluur_core::log!("video: {e}"))
+                .ok()
+        };
+        board_v4l2::open(board_v4l2::Settings {
+            device: options.video_input.clone(),
+            software: options.software_encoder,
+            encoder,
+            rate: options.rate,
+        })
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        const FIRST: usize = board_v4l2::REQUESTS.len();
+        const COUNT: usize = FIRST + board_rockchip::REQUESTS.len();
+        const ALL: [u32; COUNT] = {
+            let mut all = [0; COUNT];
+            let mut i = 0;
+            while i < COUNT {
+                all[i] = if i < FIRST {
+                    board_v4l2::REQUESTS[i]
+                } else {
+                    board_rockchip::REQUESTS[i - FIRST]
+                };
+                i += 1;
+            }
+            all
+        };
+        &ALL
+    }
+
+    fn shares_buttons(&self) -> bool {
+        true
+    }
+
+    fn shared_buttons(&self, line: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        Some(Box::new(board_glinet::Buttons::from_fd(line)))
+    }
+
+    /// The extension has a number on USB, so nobody needs to say that it is there.
+    fn buttons(&self, _options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        Ok(Box::new(board_glinet::Buttons::open()?))
     }
 }
 

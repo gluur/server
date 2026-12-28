@@ -41,6 +41,8 @@ pub struct Settings {
     pub device: Option<PathBuf>,
     /// Encode with the processor, even if a chip could do it.
     pub software: bool,
+    /// The encoder of this board, if it is none that Linux lists as a video device.
+    pub encoder: Option<Box<dyn Encoder>>,
     pub rate: Rate,
 }
 
@@ -176,7 +178,7 @@ fn stick(device: &Device, takes: &[Code]) -> io::Result<Kind> {
 
 /// Opens the input and the encoder.
 pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
-    let encoder = (!settings.software).then(find_encoder).flatten();
+    let encoder = (settings.encoder).or_else(|| (!settings.software).then(find_encoder).flatten());
     let encoder = encoder.unwrap_or_else(|| {
         gluur_core::log!("video: the processor encodes");
         Box::new(Software::new())

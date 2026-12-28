@@ -46,8 +46,8 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-video <seconds> --board <name> --state <folder> [options]
        gluur test-screen <seconds> --board <name> --state <folder> [options]
 
-  --board   the hardware: nanokvm-pcie, nanokvm-cube, nanokvm-lite, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm, or
-            `sim`, a simulated device that runs on any Linux PC
+  --board   the hardware: nanokvm-pcie, nanokvm-cube, nanokvm-lite, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm,
+            comet-poe, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS; normally 127.0.0.1:8443. [::]:8443 is every address of the device, IPv6 and IPv4
   --http-port  plain HTTP on this port only leads to the page over HTTPS. `off`: no such port. Normally it is 80 if the page is on 443, and

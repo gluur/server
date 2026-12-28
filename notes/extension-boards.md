@@ -60,3 +60,41 @@ Everything that `crates/board-jetkvm` knows about these boards, and where it is 
 ## Not known
 
 Nobody has tried any of this on a real board.
+
+# Fact sheet: the power extension of the GL.iNet Comet (GL-ATXPC)
+
+Everything that `crates/board-glinet` knows about it, and where it is from. Read on 2026-12-28.
+
+| | Source | What was read |
+|---|---|---|
+| P | github.com/dsetareh/glkvm-atx-pikvm | the README only. It says that an AI wrote it, with facts from the program of the maker |
+| G | docs.gl-inet.com/kvm/en/user_guide/gl-atx-board | the guide of the maker |
+
+**Who read what.** Nobody of us read the code of P or of the maker. No other source confirms the commands.
+
+| Fact | Source |
+|---|---|
+| Its own USB cable, number `1209:c550`, a serial line `/dev/ttyACM*` | P |
+| It answers each command with `RCV: ` and the command | P |
+
+| We send | It does | Source |
+|---|---|---|
+| `GET_POWER_STATE` | then a line with `0` off, `1` on, `2` sleep, from the power light | P |
+| `POWER_SW` | short press, about 0.5 s | P |
+| `POWER_SW_FORCE <ms>` | long press with this time | P |
+| `POWER_RESET` | reset press | P |
+| `UPDATE` | starts its loader. **We never send it** | P |
+
+There is no light of the disk.
+
+## Our own choices
+
+- Before anything is sent, the USB number is checked. Two extensions at once are an error, because they can belong to different computers.
+- No empty line goes first. It could complete a command that another program left half written, and one command starts the loader.
+- A dark light means "off" only after it was on once, because the extension cannot say whether the light is connected.
+- The board ends each press, so the starting process does not watch it. A process that was taken over could press again and again, as with every
+  board, and could also send `UPDATE`.
+
+## Not known
+
+Nobody has tried any of this on a real extension. Whether the time of a long press has a limit, and what an unknown command does, is open.

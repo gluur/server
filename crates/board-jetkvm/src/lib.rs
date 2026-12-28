@@ -7,7 +7,7 @@
 
 pub mod atx;
 pub mod dc;
-mod port;
+pub mod port;
 #[cfg(test)]
 mod simulated;
 
