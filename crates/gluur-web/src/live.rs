@@ -387,6 +387,7 @@ pub async fn run(
     let (pictures_in, mut pictures) = mpsc::channel::<Direct>(PICTURES_WAITING);
     let (replies_in, mut replies) = mpsc::channel::<Message>(4);
     let (accepted_in, accepted) = oneshot::channel();
+    let (place, mut no_place) = oneshot::channel();
     let join = ToHub::Join {
         page,
         session: who.id.clone(),
@@ -400,6 +401,8 @@ pub async fn run(
         remote,
         pictures: pictures_in,
         accepted: accepted_in,
+        administrator: who.rights.has(Rights::ALL),
+        place,
     };
     if app.hub.send(join).await.is_err() {
         return;
@@ -563,6 +566,7 @@ pub async fn run(
             _ = async { while alive.changed().await.is_ok() {} } => {
                 if app.auth.touch(&who.id) { CLOSE_RIGHTS } else { CLOSE_SESSION }
             }
+            _ = &mut no_place => CLOSE_FULL,
             c = both => c,
         };
         let _ = app.hub.send(ToHub::Leave { page }).await;

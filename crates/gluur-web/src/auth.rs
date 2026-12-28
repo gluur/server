@@ -396,23 +396,23 @@ struct Tries {
     of: Option<String>,
 }
 
+/// One home usually has a whole /64 of IPv6 addresses.
+pub fn one_home(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            Ipv6Addr::from(o).into()
+        }
+        v4 => v4,
+    }
+}
+
 impl Throttle {
     const FREE: u32 = 3;
     const LONGEST: Duration = Duration::from_secs(300);
     const FORGET: Duration = Duration::from_secs(3600);
     const ADDRESSES: usize = 1024;
-
-    /// One home usually has a whole /64 of IPv6 addresses.
-    fn key(ip: IpAddr) -> IpAddr {
-        match ip.to_canonical() {
-            IpAddr::V6(v6) => {
-                let mut o = v6.octets();
-                o[8..].fill(0);
-                Ipv6Addr::from(o).into()
-            }
-            v4 => v4,
-        }
-    }
 
     fn delay(wrong: u32) -> Duration {
         match wrong.checked_sub(Self::FREE) {
@@ -422,7 +422,7 @@ impl Throttle {
     }
 
     fn check(&self, ip: IpAddr, now: Instant) -> Result<(), Denied> {
-        let Some(t) = self.tries.get(&Self::key(ip)) else {
+        let Some(t) = self.tries.get(&one_home(ip)) else {
             return Ok(());
         };
         let end = t.last + Self::delay(t.wrong);
@@ -445,7 +445,7 @@ impl Throttle {
         {
             self.tries.remove(&oldest);
         }
-        let t = self.tries.entry(Self::key(ip)).or_insert_with(|| Tries {
+        let t = self.tries.entry(one_home(ip)).or_insert_with(|| Tries {
             wrong: 0,
             last: now,
             of: of.map(str::to_owned),
@@ -460,7 +460,7 @@ impl Throttle {
     /// Forgets the wrong tries for this user only. Otherwise a user could log in after every third guess at the password of another one,
     /// and guess for ever.
     fn right(&mut self, ip: IpAddr, of: &str) {
-        let key = Self::key(ip);
+        let key = one_home(ip);
         if self
             .tries
             .get(&key)
@@ -1306,7 +1306,8 @@ impl Auth {
         Ok(inner.open(ip, browser, &user, Some(answer.id.clone())))
     }
 
-    /// Changes the own password, ends all sessions of this user and returns the cookie value of a new one.
+    /// Changes the own password, ends all sessions of this user and returns the cookie value of a new one. `others`: whoever knew the old
+    /// password may have added a passkey or a token, so they go too.
     pub async fn change_password(
         &self,
         ip: IpAddr,
@@ -1314,6 +1315,7 @@ impl Auth {
         who: &SignedIn,
         old: String,
         new: String,
+        others: bool,
     ) -> Result<String, Denied> {
         fit(&new)?;
         self.check(ip, who, old).await?;
@@ -1321,9 +1323,18 @@ impl Auth {
         let mut inner = self.inner();
         who.still()?;
         let mut file = inner.file()?.clone();
-        file.user_mut(&who.user)?.password = stored;
+        let user = file.user_mut(&who.user)?;
+        user.password = stored;
+        if others {
+            user.passkeys.clear();
+            user.tokens.clear();
+        }
         file.new_password(&who.user, root.as_ref());
         self.store_root(&mut inner, file, root)?;
+        if others {
+            // What these programs do ends too.
+            inner.used.retain(|u| u.user != who.user);
+        }
         inner.sessions.retain(|s| s.user != who.user);
         Ok(inner.open(ip, browser, &who.user, None))
     }
@@ -1938,10 +1949,11 @@ mod tests {
             &one,
             "not the old one".into(),
             "a new password".into(),
+            true,
         );
         assert_eq!(wrong.await, Err(Denied::Wrong));
         let third = a
-            .change_password(IP, "", &one, PASSWORD.into(), "a new password".into())
+            .change_password(IP, "", &one, PASSWORD.into(), "a new password".into(), true)
             .await
             .unwrap();
         assert!(a.session(&first).is_none());
@@ -1983,7 +1995,8 @@ mod tests {
         let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         let first = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let me = a.session(&first).unwrap();
-        let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
+        let (old, next) = ("a new password", "the next password");
+        let new = a.change_password(IP, "", &me, PASSWORD.into(), old.into(), false);
         let owner = new.await.unwrap();
         let me = a.session(&owner).unwrap();
         let answer = key.answer(&a.passkey_question(), &site);
@@ -2009,6 +2022,20 @@ mod tests {
         assert!(a.session(&cookie).is_none());
         assert!(a.session(&owner).is_some());
         assert_eq!(a.passkey_login(IP, "", &answer, &site), Err(Denied::Wrong));
+
+        // A new password can also remove what somebody else may have added, here and after a restart.
+        let question = a.new_passkey(IP, &me, old.into()).await.unwrap();
+        a.add_passkey(&key.make(&question, &site), &me, &site)
+            .unwrap();
+        let new = a.change_password(IP, "", &me, old.into(), next.into(), true);
+        let owner = new.await.unwrap();
+        assert!(a.passkeys(&a.session(&owner).unwrap()).is_empty());
+        let again = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
+        for a in [a, again] {
+            let answer = key.answer(&a.passkey_question(), &site);
+            let r = a.passkey_login(IP, "", &answer, &site);
+            assert_eq!(r, Err(Denied::Wrong));
+        }
     }
 
     /// `[password]` and maybe `[[passkeys]]` were all there was.

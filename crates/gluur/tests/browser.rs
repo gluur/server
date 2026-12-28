@@ -448,6 +448,22 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     // The system around this server does not want it.
     t.until("document.querySelector('#ssh').hidden").await;
     t.unfold("#password").await;
+    // Passkeys and tokens go too, unless somebody says no, and then the page says what that means.
+    let stay = "document.querySelector('#password-stay').checkVisibility()";
+    assert_eq!(
+        t.js("document.querySelector('#password-others').checked")
+            .await,
+        true
+    );
+    assert_eq!(t.js(stay).await, false);
+    t.picture("password-light").await;
+    t.click("#password-others").await;
+    t.sees("Your passkeys and the tokens of your programs stay.")
+        .await;
+    t.picture("password-stay-light").await;
+    t.on_a_phone("password-stay-phone").await;
+    t.click("#password-others").await;
+    assert_eq!(t.js(stay).await, false);
     t.write("#password-old", "not my password").await;
     t.write("#password-new", "another password").await;
     t.write("#password-again", "another password").await;
@@ -476,6 +492,47 @@ async fn a_person_sets_up_watches_types_and_logs_in_again() {
     t.click("#login button").await;
     t.sees("1280 \u{d7} 720").await;
     t.no_errors(&["403 (Forbidden)"]);
+}
+
+/// Who has the permission for the settings sees the certificate, and only an administrator changes it. And a page can lose its place.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn what_only_an_administrator_can_do() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    let anna = common::user(&mut c, "Anna", &["watch", "settings"]).await;
+    let ben = common::user(&mut c, "Ben", &["watch"]).await;
+    let mut t = Tab::open(&server, &[]).await;
+    t.write("#login-name", "Anna").await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.settings("device").await;
+    t.sees("Made by this device").await;
+    let sees = "['#certificate-new', '#certificate-remove'].map((s) => document.querySelector(s).checkVisibility())";
+    assert_eq!(t.js(sees).await, json!([false, false]));
+    t.sees("An administrator can choose another one.").await;
+    t.dark(false).await;
+    t.picture("certificate-anna").await;
+    t.click("#settings-close").await;
+    // Her page is the oldest of all.
+    let mut pages = Vec::new();
+    for (who, count) in [(&anna, 3), (&ben, 4)] {
+        for _ in 0..count {
+            pages.push(who.live(Some(&who.origin())).await.unwrap());
+            common::hears(pages.last_mut().unwrap(), "a place", |_| true).await;
+        }
+    }
+    let mut mine = c.live(Some(&c.origin())).await.unwrap();
+    common::hears(&mut mine, "a place", |_| true).await;
+    t.sees("Too many pages are open, or an administrator needed this place.")
+        .await;
+    t.picture("no-place").await;
+    // It does not come back by itself, and works again when there is room.
+    drop(pages);
+    a_moment().await;
+    t.click("#notice-button").await;
+    t.sees("1280 \u{d7} 720").await;
 }
 
 /// The list of logins: a mark for this browser, and a phone that is logged out from here.
@@ -2094,8 +2151,7 @@ async fn a_person_turns_ssh_on_and_off() {
     t.sees("Nothing was added. Already there: \u{201c}Work <b>laptop</b>\u{201d}.")
         .await;
     t.click("#ssh-list button").await;
-    t.sees("A connection that is open now stays until it ends.")
-        .await;
+    t.sees("This also ends all open SSH connections.").await;
     t.picture("ssh-key-remove").await;
     t.write("#ssh-gone-password", PASSWORD).await;
     t.click("#ssh-key-gone button.danger").await;

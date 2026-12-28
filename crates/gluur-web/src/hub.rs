@@ -28,6 +28,8 @@ use crate::send;
 
 /// Pages that can be open at the same time.
 pub const PAGES_MAX: usize = 8;
+/// Of these for one user who is no administrator, with the programs of that user.
+const PAGES_USER: usize = 4;
 /// Pictures that may wait for a page without WebRTC: about a second, or half of that. See also `live::LATE`.
 pub const PICTURES_WAITING: usize = 30;
 /// A page repeats held keys every second. When that stops, for example because its network is gone, let go of them:
@@ -167,6 +169,10 @@ pub enum ToHub {
         pictures: mpsc::Sender<Direct>,
         /// `None`: there are too many. Otherwise the number of the input role that is there now.
         accepted: oneshot::Sender<Option<u32>>,
+        /// Has every permission. Another page goes for this one if it has to.
+        administrator: bool,
+        /// It is dropped when the page loses its place.
+        place: oneshot::Sender<()>,
     },
     Leave {
         page: PageId,
@@ -248,6 +254,9 @@ pub enum ToHub {
 
 struct Page {
     session: String,
+    administrator: bool,
+    /// Dropping it tells the page that it has no place any more.
+    _place: oneshot::Sender<()>,
     user: String,
     who: Who,
     remote: IpAddr,
@@ -592,11 +601,15 @@ impl Hub {
                 pictures,
                 accepted,
                 who,
+                administrator,
+                place,
             } => {
-                let ok = self.pages.len() < PAGES_MAX;
+                let ok = self.has_room(&who, administrator);
                 if ok {
                     let p = Page {
                         session,
+                        administrator,
+                        _place: place,
                         user,
                         who,
                         remote,
@@ -617,20 +630,7 @@ impl Hub {
                     self.give_control(Some(page));
                 }
             }
-            ToHub::Leave { page } => {
-                if let Some(p) = self.pages.remove(&page) {
-                    if let Some(v) = &p.viewer {
-                        ended(v);
-                    }
-                    if self.controller() == Some(page) {
-                        let back = self.lent.take().filter(|p| self.pages.contains_key(p));
-                        if let Some(p) = back.and_then(|p| self.pages.get(&p)) {
-                            p.log("controls the computer again");
-                        }
-                        self.give_control(back);
-                    }
-                }
-            }
+            ToHub::Leave { page } => self.leave(page),
             ToHub::Offer {
                 page,
                 sdp,
@@ -820,6 +820,47 @@ impl Hub {
                 self.no_input();
             }
         }
+    }
+
+    fn leave(&mut self, page: PageId) {
+        let Some(p) = self.pages.remove(&page) else {
+            return;
+        };
+        if let Some(v) = &p.viewer {
+            ended(v);
+        }
+        if self.controller() == Some(page) {
+            let back = self.lent.take().filter(|p| self.pages.contains_key(p));
+            if let Some(p) = back.and_then(|p| self.pages.get(&p)) {
+                p.log("controls the computer again");
+            }
+            self.give_control(back);
+        }
+    }
+
+    /// Whether one more page of this user can be open. For an administrator with a browser another one goes if it has to.
+    fn has_room(&mut self, who: &Who, administrator: bool) -> bool {
+        let of = |user: &str| self.pages.values().filter(|p| p.who.user == user).count();
+        if !administrator && of(&who.user) >= PAGES_USER {
+            return false;
+        }
+        if self.pages.len() < PAGES_MAX {
+            return true;
+        }
+        if !administrator || who.program.is_some() {
+            return false;
+        }
+        let control = self.controller();
+        let first = self.pages.iter().min_by_key(|(id, p)| {
+            // The numbers only go up, so the lowest is the oldest.
+            let many = std::cmp::Reverse(of(&p.who.user));
+            (p.administrator, control == Some(**id), many, **id)
+        });
+        if let Some((id, p)) = first.map(|(id, p)| (*id, p)) {
+            p.log("loses the place to an administrator, because too many pages are open");
+            self.leave(id);
+        }
+        true
     }
 
     fn controller(&self) -> Option<PageId> {

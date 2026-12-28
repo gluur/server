@@ -42,6 +42,7 @@ use tokio_rustls::LazyConfigAcceptor;
 use crate::agent::Agent;
 use crate::auth::{Change, Denied, FIRST, PasskeyInfo, SessionInfo, SignedIn, UserInfo};
 use crate::cert::{self, Certificate};
+use crate::crowd::{Crowd, Place};
 use crate::media::{NewImage, Problem, Received};
 use crate::network;
 use crate::passkey::{Answer, New, Site};
@@ -52,10 +53,12 @@ use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 use gluur_update::releases::Wanted;
 
-/// Open connections, over all browsers.
-const CONNECTIONS: usize = 64;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(10);
+/// For a whole request body, except for uploads. Those may take long, but not without a word, see [`QUIET`].
+const WHOLE: Duration = Duration::from_secs(10);
+/// For the answers that are on their way when a connection has to end.
+const GRACE: Duration = Duration::from_secs(10);
 /// The largest request body, except for parts of images.
 const BODY: usize = 4 * 1024;
 /// The largest part of an image in one request. Between two of them the login is checked again.
@@ -226,12 +229,30 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Given<T> {
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
         let who = request.extensions().get::<SignedIn>().cloned();
-        let body = Json::<T>::from_request(request, state).await;
+        let body = in_time(Json::<T>::from_request(request, state)).await?;
         let Json(body) = body.map_err(IntoResponse::into_response)?;
         if let Some(Err(d)) = who.map(|w| w.still()) {
             return Err(Refusal::from(d).into_response());
         }
         Ok(Given(body))
+    }
+}
+
+/// The body must not keep the connection busy for ever.
+async fn in_time<T>(body: impl Future<Output = T>) -> Result<T, Response> {
+    let slow = |_| Refusal(StatusCode::REQUEST_TIMEOUT, "slow", None).into_response();
+    timeout(WHOLE, body).await.map_err(slow)
+}
+
+/// The body of a request, as it is.
+struct Plain(Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for Plain {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let body = in_time(Bytes::from_request(request, state)).await?;
+        body.map(Plain).map_err(IntoResponse::into_response)
     }
 }
 
@@ -295,7 +316,16 @@ fn from_our_page(headers: &HeaderMap) -> bool {
 }
 
 /// Checks and headers for every request.
-async fn guard(request: Request, next: Next) -> Response {
+async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let _busy = request.extensions().get::<Arc<Place>>().map(|place| {
+        let person = cookie(request.headers()).and_then(|c| app.auth.session(c));
+        let program = || {
+            let token = mcp::bearer(request.headers()).filter(|_| app.mcp.is_on());
+            token.and_then(|t| app.auth.program(t))
+        };
+        let who = person.or_else(program);
+        place.request(who.as_ref().map(|w| w.user.as_str()))
+    });
     let changes =
         request.method() != Method::GET || request.headers().contains_key(header::UPGRADE);
     // Programs are no browsers and send no origin. A browser always does, so another page cannot reach it.
@@ -444,9 +474,9 @@ api! {
     post "/api/users/{id}" USERS => change_user;
     delete "/api/users/{id}" USERS => delete_user;
     get "/api/certificate" SETTINGS => certificate;
-    // This one has a larger body.
-    post "/api/certificate" SETTINGS => new_certificate.layer(DefaultBodyLimit::max(2 * cert::SIZE));
-    post "/api/certificate/reset" SETTINGS => reset_certificate;
+    // With a certificate whose key somebody else has, that person could read the logins of all others. This one has a larger body.
+    post "/api/certificate" ADMINISTRATOR => new_certificate.layer(DefaultBodyLimit::max(2 * cert::SIZE));
+    post "/api/certificate/reset" ADMINISTRATOR => reset_certificate;
     get "/api/network" SETTINGS => show_network;
     post "/api/network" SETTINGS => new_network;
     post "/api/network/scan" SETTINGS => scan_network;
@@ -500,7 +530,7 @@ pub fn router(app: Arc<App>) -> Router {
             )
         })
         .layer(DefaultBodyLimit::max(BODY))
-        .layer(middleware::from_fn(guard))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
@@ -608,6 +638,13 @@ async fn logout(State(app): State<Arc<App>>, who: SignedIn) -> Response {
 struct NewPassword {
     old: String,
     new: String,
+    /// Also remove the passkeys and the tokens. That is what happens when nothing is said about it.
+    #[serde(default = "yes")]
+    others: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 async fn password(
@@ -619,9 +656,13 @@ async fn password(
 ) -> Result<Response, Refusal> {
     let c = app
         .auth
-        .change_password(ends.remote.ip(), &browser, &who, b.old, b.new)
+        .change_password(ends.remote.ip(), &browser, &who, b.old, b.new, b.others)
         .await?;
-    who.log("has a new password; all other sessions of this user ended");
+    who.log(if b.others {
+        "has a new password; all other sessions, passkeys and tokens of this user ended"
+    } else {
+        "has a new password; all other sessions of this user ended, passkeys and tokens stay"
+    });
     Ok(with_cookie(&c, true))
 }
 
@@ -821,7 +862,7 @@ async fn use_mcp(
     who: SignedIn,
     ends: Ends,
     headers: HeaderMap,
-    body: Bytes,
+    Plain(body): Plain,
 ) -> Response {
     let remote = ends.remote.ip().to_canonical();
     mcp::answer(Agent { app, who, remote }, &headers, &body).await
@@ -1690,14 +1731,9 @@ pub async fn serve(
     certificate: Arc<Certificate>,
     router: Router,
 ) -> io::Result<()> {
-    let places = Arc::new(Semaphore::new(CONNECTIONS));
+    let crowd = Arc::<Crowd>::default();
     let turns = Arc::new(Semaphore::new(1));
     loop {
-        let place = places
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(io::Error::other)?;
         let (socket, remote) = match listener.accept().await {
             Ok(c) => c,
             Err(_) => {
@@ -1708,9 +1744,12 @@ pub async fn serve(
         };
         let (tls, router) = (certificate.tls(), router.clone());
         let turns = turns.clone();
+        let (place, go) = crowd.enter(remote.ip());
         tokio::spawn(async move {
-            let _place = place;
-            connection(socket, remote, tls, router, &turns).await;
+            tokio::select! {
+                () = connection(socket, remote, tls, router, &turns, place) => {}
+                _ = go => {}
+            }
         });
     }
 }
@@ -1744,6 +1783,7 @@ async fn connection(
     tls: cert::Tls,
     router: Router,
     turns: &Semaphore,
+    place: Arc<Place>,
 ) {
     let Ok(local) = socket.local_addr() else {
         return;
@@ -1760,16 +1800,23 @@ async fn connection(
         return;
     };
     let ends = Ends { remote, local };
-    let service = router.layer(axum::Extension(ends));
-    let _ = hyper::server::conn::http1::Builder::new()
+    let service = router
+        .layer(axum::Extension(ends))
+        .layer(axum::Extension(place.clone()));
+    let http = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADERS)
         // Some clients close their side before they read the answer.
         .half_close(true)
         .max_buf_size(16 * 1024)
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
-        .with_upgrades()
-        .await;
+        .with_upgrades();
+    let mut http = pin!(http);
+    tokio::select! {
+        _ = http.as_mut() => return,
+        () = place.too_long() => http.as_mut().graceful_shutdown(),
+    }
+    let _ = timeout(GRACE, http).await;
 }
 
 #[cfg(test)]

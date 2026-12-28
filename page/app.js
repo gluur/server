@@ -259,7 +259,7 @@ function drawState(state) {
     "no-picture": `The computer sends a signal, but no picture arrives.`,
     "wrong-size": "",
     lost: "Connection lost. Trying again\u2026",
-    full: "Too many pages are open. Close one and try again.",
+    full: "Too many pages are open, or an administrator needed this place. Close a page and try again.",
     login: "",
     rights: "",
     unsupported: "This network blocks live video, and this browser cannot show it another way. Try Chrome, Edge or Safari.",
@@ -644,13 +644,20 @@ async function listSessions() {
 
 onSubmit(get("password", HTMLFormElement), async () => {
   if (value("password-new") !== value("password-again")) return "The new passwords are not the same.";
-  const r = await call("POST", "/api/password", { old: value("password-old"), new: value("password-new") });
+  const r = await call("POST", "/api/password", { old: value("password-old"), new: value("password-new"), others: get("password-others", HTMLInputElement).checked });
   if (r.error === "login") show(login);
   if (!r.ok) return problem(r, "The current password is not right.");
   // The old session ended, also for the open connection.
   settings.close();
   openLive();
   return "";
+});
+
+get("password-others", HTMLInputElement).addEventListener("change", (e) => {
+  get("password-stay", HTMLElement).hidden = /** @type {HTMLInputElement} */ (e.target).checked;
+});
+get("password", HTMLFormElement).addEventListener("reset", () => {
+  get("password-stay", HTMLElement).hidden = true;
 });
 
 /** @type {string[]} The ids of the passkeys. */
@@ -719,14 +726,16 @@ async function showCertificate() {
   if (!r.ok) return;
   get("certificate-state", HTMLElement).textContent = r.data.own
     ? "Browsers show no warning when they trust it and it is for the name in the address bar."
-    : "This device made its own certificate, so browsers show a warning. If you have one for the name of this device, choose it here.";
+    : `This device made its own certificate, so browsers show a warning. ${isAdministrator() ? "If you have one for the name of this device, choose it here." : "An administrator can choose another one."}`;
   get("certificate-renewed", HTMLElement).hidden = !r.data.renewed;
   get("certificate-title", HTMLElement).textContent = r.data.own ? "Your own certificate" : "Made by this device";
   showCertificateAbout(r.data.about);
   // A new line begins only after a colon, and copying gives exactly the fingerprint.
   const pairs = String(r.data.fingerprint).split(/(?<=:)/);
   get("certificate-print", HTMLElement).replaceChildren(...pairs.flatMap((pair) => [pair, document.createElement("wbr")]));
-  get("certificate-remove", HTMLElement).hidden = !r.data.own;
+  // Everybody with the permission for the settings sees it.
+  get("certificate-new", HTMLElement).hidden = !isAdministrator();
+  get("certificate-remove", HTMLElement).hidden = !r.data.own || !isAdministrator();
 }
 
 /** One of the two forms, or none. @param {"certificate" | "certificate-reset" | ""} which */

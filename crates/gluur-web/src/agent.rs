@@ -184,10 +184,18 @@ impl Agent {
     async fn join(
         &self,
         types: bool,
-    ) -> Result<(Joined, mpsc::Receiver<crate::hub::Direct>), Problem> {
+    ) -> Result<
+        (
+            Joined,
+            mpsc::Receiver<crate::hub::Direct>,
+            oneshot::Receiver<()>,
+        ),
+        Problem,
+    > {
         let page = live::next_page();
         let (pictures, receiver) = mpsc::channel(PICTURES_WAITING);
         let (accepted, answer) = oneshot::channel();
+        let (place, no_place) = oneshot::channel();
         let join = ToHub::Join {
             page,
             session: self.who.id.clone(),
@@ -204,6 +212,8 @@ impl Agent {
             remote: self.remote,
             pictures,
             accepted,
+            administrator: self.who.rights.has(Rights::ALL),
+            place,
         };
         self.app
             .hub
@@ -216,7 +226,7 @@ impl Agent {
             page,
         };
         match answer.await {
-            Ok(Some(_)) => Ok((joined, receiver)),
+            Ok(Some(_)) => Ok((joined, receiver, no_place)),
             _ => Err("Too many people and programs use this device at the moment.".into()),
         }
     }
@@ -237,7 +247,7 @@ impl Agent {
             }
             return Ok(page);
         }
-        let (joined, _) = self.join(self.who.rights.has(Rights::INPUT)).await?;
+        let (joined, _, mut no_place) = self.join(self.who.rights.has(Rights::INPUT)).await?;
         let page = joined.page;
         let (used, mut uses) = watch::channel(());
         let mut alive = self.who.alive.clone();
@@ -247,6 +257,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     _ = async { while alive.changed().await.is_ok() {} } => return,
+                    _ = &mut no_place => return,
                     r = uses.changed() => if r.is_err() { return },
                     () = sleep(IDLE) => return,
                 }
@@ -612,7 +623,7 @@ impl Agent {
 
     /// The next complete picture of the video.
     async fn picture(&self) -> Result<Vec<u8>, Problem> {
-        let (joined, mut pictures) = self.join(false).await?;
+        let (joined, mut pictures, _no_place) = self.join(false).await?;
         self.send(ToHub::Direct {
             page: joined.page,
             why: None,

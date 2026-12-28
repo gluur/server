@@ -11,13 +11,15 @@ There can be several users, each with selectable permissions.
 | `power` | the power and the reset button |
 | `drive` | insert and eject images |
 | `images` | upload and delete images |
-| `settings` | network, certificate, the screen on the device, programs, and the choice of the video |
+| `settings` | network, clock, the screen on the device, programs, and the choice of the video |
 | `updates` | install a version and go back |
 | `users` | add, change and delete users |
 
 `input`, `power` and `drive` always bring `watch` with them. The page offers three sets: Viewer (`watch`), Operator (`watch`, `input`, `power`, `drive`) and Administrator (all), or
 single permissions. The device knows no sets: an administrator is somebody who has everything. Everybody cares for the own password, passkeys and logins, and sees only those.
 
+- Only an administrator changes the certificate. With one whose key somebody else has, that person could sit between the device and an administrator and read the login. Who has `settings` sees it.
+- `settings` is still a permission for people whom you trust: it can lead the device into another network.
 - The first user comes from the setup and is an administrator.
 - The video choice needs `settings` and also control of the computer, because it is the same for all viewers. So an operator cannot change it.
 - A page gets control by itself only if its user has `input`. Others with `power`, `drive` or `settings` can take it. Whoever may only watch never has it.
@@ -38,7 +40,14 @@ administrator is one afterwards. The others lose `power`, also for later.
 - They can turn off the login codes of another user, who for example lost the phone, see `codes.md`. A new password alone does not do that.
 - The first administrator has another meaning only for the system: `root` has the same password, see `ssh.md`. SSH is for administrators, who have every permission.
 - The last enabled administrator cannot be deleted, disabled or made less.
+- Whoever changes the own password can remove the own passkeys and tokens with it. The page offers that and has it turned on, and `POST /api/password` does it unless `others` is `false`. Login codes and SSH keys stay.
 - A new password from somebody else also removes the passkeys and the tokens for programs of that user, because whoever knew the old one may have added one.
+
+## Places for pages
+
+8 pages can be open, with those of programs. A user who is no administrator has at most 4 of them. When all are taken, a new page of an administrator still gets in, and another one goes: first
+one of a user who is no administrator, first one without control, first of whoever has the most, first the oldest. That page says so and does not come back by itself. A program does not
+take the place of others, also not one of an administrator.
 
 ## Where it is checked
 

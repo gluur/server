@@ -222,6 +222,10 @@
       <p id="password-hint" class="hint">At least 10 characters.</p>
       <label for="password-again">New password again</label>
       <input id="password-again" type="password" autocomplete="new-password" maxlength="200" required>
+      <div class="choice">
+        <label><input id="password-others" type="checkbox" checked aria-describedby="password-stay"><span>Also remove my passkeys and tokens<small>Somebody who knew the old password could have added one. You can make new ones afterwards.</small></span></label>
+      </div>
+      <p id="password-stay" class="hint" role="status" hidden>Your passkeys and the tokens of your programs stay. They work without the new password, also those that somebody else added.</p>
       <p class="problem" role="alert"></p>
       <button class="main">Change password</button>
     </form>
@@ -728,7 +732,7 @@
       </template>
       <form id="ssh-key-gone" class="trial" hidden>
         <input type="text" name="username" autocomplete="username" hidden>
-        <p>Delete the key <bdi id="ssh-gone-name"></bdi>? Nobody can log in with it any more. A connection that is open now stays until it ends.</p>
+        <p>Delete the key <bdi id="ssh-gone-name"></bdi>? Nobody can log in with it any more. This also ends all open SSH connections.</p>
         <p id="ssh-last"><strong>This is the last key, and root has no password. So nobody could log in, and SSH goes off.</strong></p>
         <label for="ssh-gone-password">Your Gluur password</label>
         <input id="ssh-gone-password" type="password" autocomplete="current-password" maxlength="200" required>

@@ -938,3 +938,34 @@ async fn a_person_gets_control_back_when_the_program_is_done() {
     assert_eq!(r.0, StatusCode::OK, "{}", r.1);
     has_control(&mut hers).await;
 }
+
+/// Whoever knew the old password may have made a token.
+#[tokio::test]
+async fn a_new_password_removes_the_tokens_of_this_user_unless_they_shall_stay() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    turn(&mut c, true).await;
+    let mut anna = common::user(&mut c, "Anna", &["watch"]).await;
+    let hers = program(&mut anna, "Hers").await;
+    let mine = program(&mut c, "Mine").await;
+    let (first, second) = ("the second password", "the third password");
+    let change = |old: &str, new: &str, others: Option<bool>| {
+        let mut body = json!({ "old": old, "new": new });
+        if let Some(o) = others {
+            body["others"] = o.into();
+        }
+        Some(body)
+    };
+    let body = change(PASSWORD, first, Some(false));
+    let r = c.call("POST", "/api/password", body).await;
+    assert_eq!(r.0, StatusCode::OK);
+    assert_eq!(mine.status().await, StatusCode::OK);
+    // Without a word about it they go.
+    let body = change(first, second, None);
+    let r = c.call("POST", "/api/password", body).await;
+    assert_eq!(r.0, StatusCode::OK);
+    assert_eq!(mine.status().await, StatusCode::UNAUTHORIZED);
+    let list = c.call("GET", "/api/tokens", None).await.1;
+    assert_eq!(list["tokens"], json!([]));
+    assert_eq!(hers.status().await, StatusCode::OK);
+}

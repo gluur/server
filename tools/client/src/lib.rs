@@ -2,7 +2,7 @@
 
 mod watch;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use http_body_util::{BodyExt, Full};
@@ -13,7 +13,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde_json::Value;
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -29,20 +29,31 @@ pub struct Client {
     pub cookie: Option<String>,
 }
 
-pub type Page = WebSocketStream<TlsStream<TcpStream>>;
+pub type Tls = TlsStream<TcpStream>;
+pub type Page = WebSocketStream<Tls>;
 
 impl Client {
     pub fn origin(&self) -> String {
         format!("https://{}", self.address)
     }
 
-    pub async fn connect(&self) -> TlsStream<TcpStream> {
+    pub async fn connect(&self) -> Tls {
         self.try_connect().await.unwrap()
     }
 
     /// The server may refuse when there are too many.
-    pub async fn try_connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
-        let tcp = TcpStream::connect(self.address).await?;
+    pub async fn try_connect(&self) -> std::io::Result<Tls> {
+        self.over(TcpStream::connect(self.address).await?).await
+    }
+
+    /// From this address of this computer.
+    pub async fn connect_from(&self, from: IpAddr) -> std::io::Result<Tls> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind((from, 0).into())?;
+        self.over(socket.connect(self.address).await?).await
+    }
+
+    async fn over(&self, tcp: TcpStream) -> std::io::Result<Tls> {
         let name = ServerName::try_from("gluur.local").unwrap();
         let tls = tokio_rustls::TlsConnector::from(trusting());
         tls.connect(name, tcp).await

@@ -43,6 +43,7 @@ jpeg-decoder = { version = "0.3", default-features = false }
 ml-kem = { workspace = true, features = ["hazmat"] }
 rusty_h264-common = { version = "1", default-features = false, features = ["std"] }
 screen-h264.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

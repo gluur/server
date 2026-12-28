@@ -7,6 +7,7 @@ mod agent;
 mod auth;
 mod cert;
 mod codes;
+mod crowd;
 mod files;
 mod http;
 mod hub;

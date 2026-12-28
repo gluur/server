@@ -58,6 +58,7 @@ export function problem(reply, wrong) {
     case "wrong-code": return "This code is not right. Each code works only once, so wait for the next one.";
     case "clock": return "The clock of the device is wrong, so codes from the app do not work now. Use a passkey or a recovery code.";
     case "wait": return `Too many wrong tries. Try again in ${duration(reply.seconds)}.`;
+    case "slow": return "The network is too slow. Try again.";
     case "busy": return "The device is busy. Try again in a moment.";
     case "unfit": return "Use at least 10 characters.";
     case "state": return "This was already done. Reload the page.";

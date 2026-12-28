@@ -70,6 +70,27 @@ of the program, and it has no `unsafe` parts of ours around it. It gets 1184 byt
 - Shares that are too short, too long, in the wrong order, with numbers that are too high, or with an X25519 key of zeros are refused.
 - OpenSSL 3.5 and Chromium 156 use X25519MLKEM768. OpenSSL with only older groups connects as in the table above.
 
+## Many connections at once
+
+`crates/gluur-web/src/crowd.rs`. Without a login somebody could open connections, say nothing, and so keep everybody else out. A review found that on 2026-12-28, and a test showed it: with
+64 such connections nobody else got in. Now nobody waits for a place. When there is none, another connection goes.
+
+| Limit | Value |
+|---|---|
+| Connections without a login | 40, and 8 for one address (IPv6: one /64) |
+| Kept for connections with a login or a token | 24, and 8 for one user. More count as without a login when there is no room |
+| How long a connection can stay without a login | 2 minutes, then what is being answered has 10 seconds |
+| The whole body of a request, except uploads | 10 seconds, then `408` |
+| An upload from which nothing comes | 20 seconds, as before |
+
+- From an address with too many goes one that only waits for its next request, otherwise the oldest.
+- When all 40 are taken, one goes from the address that has the most. Addresses from which somebody was logged in during the last 24 hours go last.
+- Each request says again whether there is a login. An open page (WebSocket) does not count here, see "Places for pages" in `users.md`.
+- There is only HTTP/1.1, so one connection has one request at a time.
+
+What stays: somebody with more than 40 addresses in the same network, who never stops, can keep out a person whose address the device does not know yet. Behind a proxy all people have the same
+address and share the 8 places until they are logged in.
+
 ## What a connection costs
 
 The work of the server for one connection, `gluur-bench tls`, for riscv64 in QEMU. `new` signs, `known` continues a stored session of the same client. Not measured on a device yet.

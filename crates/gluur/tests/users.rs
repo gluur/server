@@ -47,8 +47,8 @@ const TABLE: &[Row] = &[
     ("post", "/api/users/{id}", Ok(&["users"])),
     ("delete", "/api/users/{id}", Ok(&["users"])),
     ("get", "/api/certificate", Ok(&["settings"])),
-    ("post", "/api/certificate", Ok(&["settings"])),
-    ("post", "/api/certificate/reset", Ok(&["settings"])),
+    ("post", "/api/certificate", Ok(&["everything"])),
+    ("post", "/api/certificate/reset", Ok(&["everything"])),
     ("get", "/api/network", Ok(&["settings"])),
     ("post", "/api/network", Ok(&["settings"])),
     ("post", "/api/network/scan", Ok(&["settings"])),
@@ -329,4 +329,31 @@ async fn users_have_their_own_logins() {
     let mut c = server.client();
     assert_eq!(c.login(PASSWORD).await.0, StatusCode::FORBIDDEN);
     assert_eq!(c.login_as("ADMIN", PASSWORD).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn nobody_takes_all_places_and_an_administrator_always_gets_one() {
+    let server = Server::start();
+    let mut owner = server.owner().await;
+    let anna = user(&mut owner, "Anna", &["watch"]).await;
+    let ben = user(&mut owner, "Ben", &["watch"]).await;
+    let mut pages = Vec::new();
+    for c in [&anna, &ben] {
+        for _ in 0..4 {
+            pages.push(c.live(Some(&c.origin())).await.unwrap());
+            // It has a place when it hears something.
+            common::hears(pages.last_mut().unwrap(), "a place", |_| true).await;
+        }
+        // Not one more, also when there is room.
+        let mut more = c.live(Some(&c.origin())).await.unwrap();
+        assert_eq!(common::closed(&mut more).await, 4002);
+    }
+    // All 8 are taken.
+    let mut page = owner.live(Some(&owner.origin())).await.unwrap();
+    common::hears(&mut page, "a place", |_| true).await;
+    assert_eq!(common::closed(&mut pages[0]).await, 4002);
+    // Only one had to go, and there is still no room for others.
+    common::hears(&mut pages[1], "still there", |_| true).await;
+    let mut more = anna.live(Some(&anna.origin())).await.unwrap();
+    assert_eq!(common::closed(&mut more).await, 4002);
 }

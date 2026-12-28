@@ -19,7 +19,7 @@ impl Rights {
     pub const DRIVE: Rights = Rights(1 << 3);
     /// Upload and delete images.
     pub const IMAGES: Rights = Rights(1 << 4);
-    /// Network, certificate and the choice of the video.
+    /// Network, clock, the screen on the device and the choice of the video. Not the certificate, see `http.rs`.
     pub const SETTINGS: Rights = Rights(1 << 5);
     pub const UPDATES: Rights = Rights(1 << 6);
     /// Add, change and delete users.

@@ -14,7 +14,7 @@ const RIGHTS = [
   ["power", "Power and reset"],
   ["drive", "Insert and eject images"],
   ["images", "Upload and delete images"],
-  ["settings", "Change video, network and certificate"],
+  ["settings", "Change video, network and clock"],
   ["updates", "Install updates"],
   ["users", "Manage users"],
 ];
