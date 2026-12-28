@@ -76,3 +76,31 @@ pub async fn visit(address: SocketAddr, version: &str) -> u32 {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     r.failed
 }
+
+/// Lets the device get this version from GitHub, as the button on the page does, and prints how it ended.
+pub async fn fetch(address: SocketAddr, kind: &str, version: &str) -> u32 {
+    let (mut c, _) = enter(address).await;
+    let what = serde_json::json!({ "kind": kind, "version": version });
+    let (status, mut answer) = c.call("POST", "/api/update/fetch", Some(what)).await;
+    if !status.is_success() {
+        println!("error {}", answer["error"].as_str().unwrap_or_default());
+        return 1;
+    }
+    loop {
+        let is = &answer["fetch"];
+        let step = is["step"].as_str().unwrap_or_default();
+        match step {
+            "failed" => {
+                println!("failed {}", is["why"].as_str().unwrap_or_default());
+                return 1;
+            }
+            "restart" => {
+                println!("restart");
+                return 0;
+            }
+            _ => {}
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        answer = c.call("GET", "/api/update/fetch", None).await.1;
+    }
+}

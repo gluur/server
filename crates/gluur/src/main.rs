@@ -6,6 +6,7 @@ macro_rules! say {
 }
 
 mod boards;
+mod fetch;
 mod import;
 mod launcher;
 mod probe;

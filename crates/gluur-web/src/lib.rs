@@ -315,7 +315,7 @@ async fn web(
         screen,
         desk,
         used,
-        updates: update::Updates::new(config.board, config.info, control.clone()),
+        updates: update::Updates::new(&config.state, config.board, config.info, control.clone()),
         system: system::System::new(config.system.then(|| control.clone())),
         look,
         test_keys: config.test_keys,
@@ -363,6 +363,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 app.updates.connected(stream(fd)?);
                 continue;
             }
+            Some(ToRole::Fetch(fd)) => {
+                app.updates.comes(stream(fd)?);
+                continue;
+            }
             Some(ToRole::System(state)) => {
                 app.system.told(state);
                 continue;
@@ -380,7 +384,13 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 continue;
             }
             // Not for this role.
-            Some(ToRole::Buttons(_) | ToRole::Place(_) | ToRole::Part(_) | ToRole::Answer(_)) => {
+            Some(
+                ToRole::Buttons(_)
+                | ToRole::Place(_)
+                | ToRole::Part(_)
+                | ToRole::Answer(_)
+                | ToRole::Task(_),
+            ) => {
                 continue;
             }
         };

@@ -13,7 +13,8 @@ use gluur_core::board::Slot;
 use crate::Version;
 use crate::systems::{Failed, Why};
 
-const MAX: usize = 1024;
+/// The longest one is the address of a file, see `gluur_look::Place`.
+const MAX: usize = 8192;
 
 /// What a version hears when it starts, and what it shows to the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +206,7 @@ pub fn receive_now(from: impl AsFd) -> io::Result<Option<String>> {
 }
 
 fn receive_with(from: impl AsFd, flags: RecvFlags) -> io::Result<Option<String>> {
-    let mut data = [0; MAX];
+    let mut data = vec![0; MAX];
     let (n, _) = rustix::net::recv(from, &mut data, flags)?;
     Ok((n > 0).then(|| String::from_utf8_lossy(&data[..n]).into_owned()))
 }

@@ -26,21 +26,25 @@ pub fn resolvers(text: &str) -> Vec<SocketAddr> {
     all.take(MOST).collect()
 }
 
-/// IPv4 first, because more networks have a way out for it. Empty: nobody knows it, or nobody answers.
-pub fn find(name: &str, resolvers: &[SocketAddr]) -> Vec<IpAddr> {
-    let mut all: Vec<IpAddr> = Vec::new();
+/// IPv4 first, because more networks have a way out for it. Empty: nobody knows it. `None`: nobody answers.
+pub fn find(name: &str, resolvers: &[SocketAddr]) -> Option<Vec<IpAddr>> {
+    let mut all: Option<Vec<IpAddr>> = None;
     for kind in [A, AAAA] {
         for r in resolvers {
             if let Ok(found) = ask(name, kind, *r) {
-                all.extend(found.into_iter().take(MOST));
-                break;
+                let all = all.get_or_insert_default();
+                if let Some(found) = found {
+                    all.extend(found.into_iter().take(MOST));
+                    break;
+                }
             }
         }
     }
     all
 }
 
-fn ask(name: &str, kind: u16, resolver: SocketAddr) -> io::Result<Vec<IpAddr>> {
+/// `None`: this resolver does not know it.
+fn ask(name: &str, kind: u16, resolver: SocketAddr) -> io::Result<Option<Vec<IpAddr>>> {
     // The kernel chooses a port that nobody can guess.
     let any: IpAddr = match resolver {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
@@ -63,7 +67,7 @@ fn ask(name: &str, kind: u16, resolver: SocketAddr) -> io::Result<Vec<IpAddr>> {
         let n = socket.recv(&mut data)?;
         // Others may send something too.
         if let Some(found) = answer(&data[..n], &question, kind) {
-            return found.ok_or_else(|| io::Error::other("the resolver does not know the name"));
+            return Ok(found);
         }
     }
 }

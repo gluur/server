@@ -14,7 +14,7 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Users:** a password and permissions for each user, with optional passkeys and two-factor authentication.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
 - **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button, or on a touch screen with colours. It turns off after a time that you choose.
-- **Updates:** the page tells you about a new version. The device looks for one every day only when you allow it.
+- **Updates:** the page tells you about a new version, and one button installs it. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
 
@@ -121,6 +121,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Updates of the server and the way back | No | Yes, with test keys |
 | Updates of the whole system and the way back | No | Yes, with test keys |
 | Looking for updates | No | Yes, with a simulated site |
+| Installing an update with one button | No | Yes, with a simulated GitHub, and once with the public file of 0.1.0-rc.3 |
 | Screen on the device and its button | No | Yes, with a simulated display on a simulated bus. The touch screens with colours only in the simulator |
 | Passkeys | No | Yes, with a simulated security key |
 
@@ -139,7 +140,7 @@ These limits are known:
 | `crates/gluur-usb` | The USB keyboard, mouse, and drive |
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
-| `crates/gluur-look` | The check for updates that the device does once a day, if you turn it on |
+| `crates/gluur-look` | The check for updates once a day, if you turn it on, and getting a new version from GitHub |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |

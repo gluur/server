@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::SendFlags;
 
 use crate::sandbox::{self, Layers, Place, Role};
-use crate::{Options, boards, screen};
+use crate::{Options, boards, fetch, screen};
 
 pub fn run(role: &str, options: &Options) -> io::Result<()> {
     if let Some(path) = &options.steps {
@@ -136,6 +136,8 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             let instead = options.look.as_ref().map(|l| &l.0);
             // This is all that it ever reads from a file.
             let look = gluur_look::Look::new("/etc/resolv.conf".as_ref(), instead);
+            // A picture that somebody watches is more important than a file.
+            let _ = rustix::process::nice(10);
             sandbox::enter(&Place::new(Role::Look, options), layers)?;
             look_for_updates(control, look, options)
         }
@@ -228,19 +230,27 @@ fn look_for_updates(
     options: &Options,
 ) -> io::Result<()> {
     use gluur_update::releases::{Running, newest};
-    let Some(ToRole::Look(web)) = handoff::receive_in_role(&control)? else {
+    let mut first = handoff::receive_in_role(&control)?;
+    let mut task = None;
+    if let Some(ToRole::Task(text)) = first {
+        let bad = || io::Error::other("a strange task");
+        task = Some(fetch::Task::read(&text).ok_or_else(bad)?);
+        first = handoff::receive_in_role(&control)?;
+    }
+    let Some(ToRole::Look(web)) = first else {
         return Ok(());
     };
     // The network can take its time, but nobody waits for this role when the server ends, or when somebody turns this off.
-    let asks = web.try_clone()?;
+    let (asks, start) = (web.try_clone()?, control.try_clone()?);
+    let time = task.as_ref().map_or(LOOK_TIME, fetch::Task::time);
     std::thread::spawn(move || {
         let mut fds = [&control, &asks].map(|l| PollFd::new(l, PollFlags::IN));
         let most = Timespec {
-            tv_sec: LOOK_TIME.as_secs() as i64,
+            tv_sec: time.as_secs() as i64,
             tv_nsec: 0,
         };
         if poll(&mut fds, Some(&most)) == Ok(0) {
-            gluur_core::log!("look: no list of updates this time: it took too long");
+            gluur_core::log!("look: this time it took too long");
         }
         std::process::exit(0)
     });
@@ -248,15 +258,32 @@ fn look_for_updates(
         server: options.info.version,
         system: options.info.system,
     };
-    let find = || {
-        let look = look?;
-        let site = look.connect()?;
-        if options.filter {
-            sandbox::no_more_connections()?;
+    let look = match look {
+        Ok(l) => l,
+        Err(e) => {
+            gluur_core::log!("look: no name server: {e}");
+            if task.is_some() {
+                let _ = io::Write::write_all(&mut ToWeb(&web), b"no network\n");
+            }
+            return Ok(());
         }
-        let list = look.read(site)?;
-        let found = newest(&list, &options.board, &now);
-        found.ok_or_else(|| io::Error::other("this is no list of updates"))
+    };
+    // The only connection of this process.
+    let connect = |host: &str| {
+        let site = look.connect(host)?;
+        if options.filter {
+            sandbox::no_more_connections()
+                .map_err(|e| gluur_look::Problem::new(gluur_look::Trouble::Network, e))?;
+        }
+        Ok::<_, gluur_look::Problem>(site)
+    };
+    if let Some(task) = task {
+        fetch_update(&start, &web, &look, options, &now, &task, connect);
+        return Ok(());
+    }
+    let find = || -> Result<_, fetch::Why> {
+        let list = look.list(connect(gluur_look::LIST)?)?;
+        newest(&list, &options.board, &now).ok_or_else(fetch::Why::no_list)
     };
     match find() {
         Ok(found) => {
@@ -268,6 +295,85 @@ fn look_for_updates(
         Err(e) => gluur_core::log!("look: no list of updates this time: {e}"),
     }
     Ok(())
+}
+
+/// Writes to the web role, which may be gone.
+struct ToWeb<'a>(&'a OwnedFd);
+
+impl io::Write for ToWeb<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        Ok(rustix::net::send(self.0, data, SendFlags::NOSIGNAL)?)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One step on the way to the update that a person chose. See [`fetch`].
+fn fetch_update(
+    start: &OwnedFd,
+    web: &OwnedFd,
+    look: &gluur_look::Look,
+    options: &Options,
+    now: &gluur_update::releases::Running,
+    task: &fetch::Task,
+    connect: impl Fn(&str) -> Result<std::net::TcpStream, gluur_look::Problem>,
+) {
+    use fetch::{Found, Task, Why};
+    use gluur_update::releases::find;
+    use std::io::Write;
+    let mut begun = false;
+    let mut work = || -> Result<Option<Found>, Why> {
+        let site = connect(task.host())?;
+        match task {
+            Task::List(wanted) => {
+                let list = look.list(site)?;
+                let found = find(&list, &options.board, now, wanted).ok_or_else(Why::no_list)?;
+                let (_, file) = found.ok_or(Why::Unlisted)?;
+                let file = file.ok_or(Why::NoFile)?;
+                // If this fails, nobody waits any more, and then this process ends.
+                let _ = writeln!(ToWeb(web), "ok {} {}", file.size, file.sha256);
+                Ok(Some(Found::File(file)))
+            }
+            Task::Ask(wanted, file) => {
+                let place = look.place(site, &fetch::path(wanted, file))?;
+                Ok(Some(Found::Place(place)))
+            }
+            Task::Get(size, place) => {
+                let mut to = Begun(ToWeb(web), &mut begun);
+                look.file(site, place, *size, b"data\n", &mut to)?;
+                Ok(None)
+            }
+        }
+    };
+    match work() {
+        Ok(Some(found)) => {
+            let _ = gluur_update::link::send(start, &found.to_string());
+        }
+        Ok(None) => {}
+        Err(why) => {
+            gluur_core::log!("look: no update: {why}");
+            // In the middle of a file the web role sees that it ends too early.
+            if !begun {
+                let _ = writeln!(ToWeb(web), "no {}", why.word());
+            }
+        }
+    }
+}
+
+/// Knows whether something was written.
+struct Begun<'a>(ToWeb<'a>, &'a mut bool);
+
+impl io::Write for Begun<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        *self.1 = true;
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Asks the starting process for what this role cannot do.
@@ -329,7 +435,14 @@ fn update(
 ) -> io::Result<()> {
     use gluur_update::link::{self, Report};
     use gluur_update::package::{Device, Installed, install};
-    let Some(ToRole::Update(from)) = handoff::receive_in_role(control)? else {
+    let mut first = handoff::receive_in_role(control)?;
+    let mut wanted = None;
+    if let Some(ToRole::Task(text)) = first {
+        let only = text.parse().ok();
+        wanted = Some(only.ok_or_else(|| io::Error::other("a strange task"))?);
+        first = handoff::receive_in_role(control)?;
+    }
+    let Some(ToRole::Update(from)) = first else {
         return Ok(());
     };
     let mut from = Patient(from.into());
@@ -341,6 +454,7 @@ fn update(
         system: info.system,
         versions: &place.inside,
         retired,
+        wanted,
     };
     let done = install(&mut from, &device, &mut Asking(control));
     let answer = match done {
@@ -522,6 +636,8 @@ fn wait<M: Message>(
                 | ToRole::Place(_)
                 | ToRole::Part(_)
                 | ToRole::Look(_)
+                | ToRole::Fetch(_)
+                | ToRole::Task(_)
                 | ToRole::System(_)
                 | ToRole::Answer(_),
             ) => {}

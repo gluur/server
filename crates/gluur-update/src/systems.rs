@@ -641,6 +641,7 @@ mod tests {
                 system: system_now,
                 versions: &s.versions(),
                 retired: &[],
+                wanted: None,
             };
             let open = |sizes| s.open_other(sizes);
             let done = install(&mut Upload(&u), &device, &mut With(open, &self.notes.0))?;

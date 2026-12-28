@@ -15,7 +15,7 @@ import { closeNetwork, fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwor
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from "./passkeys.js";
 import { openSettings, route, setSettings } from "./settings.js";
-import { explain, goBack, hasFailed, install, later, lookNow, openUpdate, refreshNews, restarted, setLook, setReader, showVersion } from "./update.js";
+import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -72,6 +72,7 @@ async function start() {
     return show(setup);
   }
   get("passkey-login", HTMLElement).hidden = !r.data.passkeys || Boolean(obstacle());
+  get("login-after", HTMLElement).hidden = !remember();
   if (!r.data.signedIn) return show(login);
   enter(r.data.user);
   openLive();
@@ -587,7 +588,10 @@ async function confirmNetwork() {
 
 /** An update that did not stay is shown once, because nobody would look for that. */
 async function aboutUpdates() {
-  if ((await hasFailed()) && !settings.open && !livePage.hidden) {
+  const failed = await hasFailed();
+  // Somebody who has pressed the button sees what came of it.
+  const arrived = hasArrived();
+  if ((failed || arrived) && !settings.open && !livePage.hidden) {
     openSettings("updates");
   }
 }
@@ -775,14 +779,19 @@ async function restarting(title, text, system) {
 }
 get("restart-button", HTMLButtonElement).addEventListener("click", () => location.reload());
 
+/** @param {boolean} system */
+function startsNew(system) {
+  if (system) restarting("The device restarts with the new system\u2026", "That takes about a minute, and the computer keeps running. If the new system does not start, the old one comes back by itself.", true);
+  else restarting("Starting the new version\u2026", "That takes some seconds. If the new version does not start, the old one comes back by itself.", false);
+}
+
 onSubmit(get("update", HTMLFormElement), async () => {
   const file = get("update-file", HTMLInputElement).files?.[0];
   if (!file) return "Choose a file.";
   const wrong = await explain();
   if (wrong) return wrong;
   const { problem, system } = await install(file, value("update-password"));
-  if (!problem && system) restarting("The device restarts with the new system\u2026", "That takes about a minute, and the computer keeps running. If the new system does not start, the old one comes back by itself.", true);
-  else if (!problem) restarting("Starting the new version\u2026", "That takes some seconds. If the new version does not start, the old one comes back by itself.", false);
+  if (!problem) startsNew(system);
   return problem;
 });
 get("update-file", HTMLInputElement).addEventListener("change", async () => {
@@ -807,10 +816,9 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
   await lookNow();
   button.disabled = false;
 });
-get("news-install", HTMLButtonElement).addEventListener("click", () => {
-  openUpdate("update");
-  get("update-file", HTMLInputElement).click();
-});
+get("news-install", HTMLButtonElement).addEventListener("click", () => installNew());
+get("news-server", HTMLButtonElement).addEventListener("click", () => installNew(true));
+setRestart(startsNew);
 get("news-later", HTMLButtonElement).addEventListener("click", () => {
   later();
   backToScreen();

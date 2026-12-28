@@ -124,12 +124,12 @@ the device checks. When something did not stay, the settings open once by themse
 
 ## Looking for updates
 
-There are two ways, and neither installs anything.
+There are two ways, and neither installs anything. What the button for a new version does comes after this, in [One button](#one-button).
 
 - **The button.** The browser reads `https://gluur.github.io/updates.json`. The page says that GitHub sees the address of the browser. The content security policy allows this one
   address and no other.
 - **Once a day, by the device.** The setup asks for it, and otherwise it is off. Somebody with the right `updates` turns it on or off for the whole device. Then the device reads the same list, also when no page is
-  open. While it is off, the server opens no connection to the internet at all. (Other programs of the system, such as one that sets the clock, are not part of this.)
+  open. While it is off, the server connects to the internet only when somebody installs a new version with the button. (Other programs of the system, such as one that sets the clock, are not part of this.)
 
 ### The role `look`
 
@@ -179,7 +179,67 @@ The form of the list:
 - Only somebody with a version like `1.3.0-dev.1` sees others of that kind.
 - Whoever controls the site can hide a new version or show one that does not exist. They cannot install anything, because the signature is checked by the device.
 
-The list does not exist yet. Until then the page says that it cannot be read.
+A release can also have `"file": { "name": "gluur-nanokvm-1.3.0.update", "size": 28004676, "sha256": "..." }`. Without it the button says that the list does not say where the file is.
+
+## One button
+
+When there is a newer version, the page has one button, for example "Install 1.3.0". After that the device does everything itself: it gets the file from GitHub, checks it, stores it and
+restarts. The person chooses no file and types no password. `POST /api/update/fetch` starts it, and `GET /api/update/fetch` says how far it is.
+
+**Why no password:** this way only takes a version that is newer than the one that runs, that is in the public list, and that has our signature. The permission `updates` and the usual
+check against requests from other sites are enough for that. A file, and going back, still need the password.
+
+**What somebody could do with a login that was stolen:** install the newest version of Gluur, and with it cause one restart. Not an older version, and nothing that is not ours.
+
+### Three processes
+
+Each one has the user 8107 and the same filters as the daily look. It opens one connection, loses the right to open another one, and only then reads what the site says. So no answer
+can lead the process that reads it to another place.
+
+| Step | Where | What it gives to the starting process |
+|---|---|---|
+| 1 | `https://gluur.github.io/updates.json` | name, size and SHA-256 of the file. The version must be in the list, for this board, and newer |
+| 2 | `https://github.com/gluur/gluur/releases/download/vVERSION/NAME` | the address in the answer |
+| 3 | that address | nothing |
+
+- The web role only says which version. The path in step 2 is made from that version and the name in the list. Both have only letters, digits and `.`, `_`, `-`; the version also has no `+`.
+- The address from step 2 must begin with `https://`, one name directly below `.githubusercontent.com`, and `/`. No port, no user, no other site. It is followed once.
+- Addresses of the own network do not count, in all three steps.
+- The starting process checks what each step found before it starts the next one.
+- The requests have no version of the device, no number, and no name of a program. GitHub sees which file is taken, and so the version that the device gets.
+- At most 8 tries in 15 minutes, so that a web role that was taken over cannot make the device ask again and again.
+- There is no post-quantum key exchange here. Nothing in these connections is secret: everybody can get the same files. What is installed depends on the signature.
+
+### The file
+
+It goes from step 3 through the web role to the role `update`, piece by piece. No process keeps more than 64 KB of it, and when the card is slow, GitHub has to wait. Step 3 runs behind the
+other processes (`nice` 10), so the picture goes first.
+
+1. The length that GitHub says must be the size in the list.
+2. The web role holds the last piece back until the SHA-256 of the whole file is that of the list. Without the last piece nothing is installed.
+3. The role `update` checks the signature, the board, the version and each part, as with a file from the browser. It also refuses a version other than the one that the person chose. So
+   nobody can put an older file with a good signature under a new name.
+
+### When something goes wrong
+
+The page says what it was, and the button becomes "Try again". The words of the API:
+
+| Word | What happened |
+|---|---|
+| `network`, `name` | no way to the internet; the name is not known or leads into the own network |
+| `clock` | the certificate does not count at the time that the device has |
+| `site` | another certificate, or an answer that we do not accept, such as an address at another site |
+| `gone`, `unlisted`, `no-file` | GitHub does not have the file; the list does not have this version; the list has no file for it |
+| `size`, `sum`, `other-version` | the file is not the one of the list |
+| `cut` | the connection ended too early, or nothing came for 30 seconds |
+| `stopped` | the session of the person ended, for example because of a log out |
+| `restart` | the server or the device was started again in between |
+| `stays` | the update is stored, but nothing restarted within 4 minutes |
+| `busy`, `wait` | another update is going on; too many tries |
+| others | as with a file: `signature`, `board`, `old`, `damaged`, `no-room`, `too-large`, `trial`, `storage`, `written` |
+
+- It goes on when the page is closed. Everybody with the permission sees how far it is, and a second click on the same version changes nothing.
+- From the moment that the first part is written, the system before is gone. If it stops then, nobody can go back to that one, and the system that runs is not touched.
 
 ## On the SG2002
 
@@ -223,4 +283,8 @@ force if needed. The folder must be empty after each start, as `/run` is. With `
 `tools/test-systems.sh` tests the part for the SG2002 with the program and the chip of the card, on an SD card that QEMU simulates. The driver, the partitions and the mounts are those of
 Linux. The boot loader is `tools/card.py`, written from the description of the mark alone.
 
-**Not tested:** the real site and the real list; any real card, boot loader, guard or restart; the time that an update needs on a card; a card that lies about what it has stored.
+**One button, tested:** with a simulated GitHub, each kind of failure in the table of "One button" that a site can cause, a browser that loads the page again in the middle, two people, a log out, and an end of
+the power. In a VM with two systems, four of these failures and then an update up to the trial. In another VM, on 2026-12-28, the public file of 0.1.0-rc.3 from the real GitHub:
+the 28 MB took 15 seconds with the checks and the writing, and what was written is what the file has. `tools/test-systems.sh github VERSION` does that again.
+
+**Not tested:** the daily look at the real site; any real card, boot loader, guard or restart; the time that an update needs on a card; a card that lies about what it has stored.

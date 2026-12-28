@@ -7,6 +7,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::Version;
+use crate::package::{SIZE_MAX, is_fingerprint};
 
 /// The most entries that count.
 const MOST: usize = 200;
@@ -15,6 +16,68 @@ const MOST: usize = 200;
 pub enum Kind {
     Server,
     System,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Server => "server",
+            Kind::System => "system",
+        }
+    }
+}
+
+/// The one that a person chose, for example `system 1.2.0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub kind: Kind,
+    pub version: Version,
+}
+
+impl fmt::Display for Wanted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.kind.name(), self.version)
+    }
+}
+
+/// Only versions that are in the list: those of a tag.
+impl std::str::FromStr for Wanted {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        let (kind, version) = s.split_once(' ').ok_or(())?;
+        let kinds = [Kind::Server, Kind::System];
+        let kind = kinds.into_iter().find(|k| k.name() == kind).ok_or(())?;
+        let version: Version = version.parse()?;
+        let wanted = Wanted { kind, version };
+        version.is_tagged().then_some(wanted).ok_or(())
+    }
+}
+
+/// The file of an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl File {
+    /// `None`: this cannot be one. The name becomes a part of an address, so it has no signs that mean something there.
+    pub fn new(name: &str, size: u64, sha256: &str) -> Option<Self> {
+        let letters = |c: u8| c.is_ascii_alphanumeric() || b"._-".contains(&c);
+        let is_name = name.len() <= 128
+            && name.ends_with(".update")
+            && !name.starts_with('.')
+            && name.bytes().all(letters);
+        // The file has a list in it too.
+        let is_size = (1..=SIZE_MAX + 65536).contains(&size);
+        (is_name && is_size && is_fingerprint(sha256)).then(|| File {
+            name: name.to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        })
+    }
 }
 
 /// A version that the owner may get.
@@ -83,13 +146,12 @@ struct List {
     releases: Vec<serde_json::Value>,
 }
 
-/// The newest ones for this device: a system, a server, or both if the server is newer than that in the system. `None`: this is no list.
-pub fn newest(list: &[u8], board: &str, now: &Running) -> Option<Vec<Release>> {
+/// What there is for this board. `None`: this is no list.
+fn all(list: &[u8], board: &str) -> Option<Vec<(Release, Option<File>)>> {
     let list: List = serde_json::from_slice(list).ok()?;
     if list.format != 1 {
         return None;
     }
-    let (mut system, mut server) = (None::<Release>, None::<Release>);
     // One entry that we do not understand must not hide the others.
     let all = list.releases.iter().take(MOST).filter_map(|r| {
         let version = |name| r.get(name)?.as_str()?.parse::<Version>().ok();
@@ -104,8 +166,32 @@ pub fn newest(list: &[u8], board: &str, now: &Running) -> Option<Vec<Release>> {
             version: version("version")?,
             server: version(inside)?,
         };
-        boards.iter().any(|b| b == board).then_some(release)
+        let file = r.get("file").and_then(|f| {
+            let text = |name| f.get(name)?.as_str();
+            File::new(text("name")?, f.get("size")?.as_u64()?, text("sha256")?)
+        });
+        let ours = boards.iter().any(|b| b == board);
+        ours.then_some((release, file))
     });
+    Some(all.collect())
+}
+
+/// The one that a person chose, if it is in the list and newer than what runs. In it is no file when the list has none that can be right.
+/// `None`: this is no list.
+pub fn find(
+    list: &[u8],
+    board: &str,
+    now: &Running,
+    wanted: &Wanted,
+) -> Option<Option<(Release, Option<File>)>> {
+    let is_it = |r: &Release| (r.kind, r.version) == (wanted.kind, wanted.version) && r.is_new(now);
+    Some(all(list, board)?.into_iter().find(|(r, _)| is_it(r)))
+}
+
+/// The newest ones for this device: a system, a server, or both if the server is newer than that in the system. `None`: this is no list.
+pub fn newest(list: &[u8], board: &str, now: &Running) -> Option<Vec<Release>> {
+    let (mut system, mut server) = (None::<Release>, None::<Release>);
+    let all = all(list, board)?.into_iter().map(|(r, _)| r);
     for r in all.filter(|r| r.is_new(now)) {
         let best = match r.kind {
             Kind::Server => &mut server,
@@ -194,6 +280,79 @@ mod tests {
             found(&one, "1.0.0", Some("1.0.0")).unwrap(),
             ["system 1.2.0 2.0.0"]
         );
+    }
+
+    #[test]
+    fn only_a_new_version_with_a_sound_file_can_be_had() {
+        let sum = "0123456789abcdef".repeat(4);
+        let list = |file: &str| {
+            format!(
+                r#"{{ "format": 1, "releases": [
+                {{ "kind": "system", "version": "1.2.0", "server": "1.2.0", "boards": ["other"], "file": {{ "name": "other.update", "size": 9, "sha256": "{sum}" }} }},
+                {{ "kind": "system", "version": "1.2.0", "server": "1.2.0", "boards": ["sim"], "file": {file} }},
+                {{ "kind": "system", "version": "1.0.0", "server": "1.2.0", "boards": ["sim"], "file": {file} }},
+                {{ "kind": "system", "version": "1.3.0", "server": "0.9.0", "boards": ["sim"], "file": {file} }}
+            ] }}"#
+            )
+        };
+        let v = |s: &str| s.parse().unwrap();
+        let now = Running {
+            server: v("1.1.0"),
+            system: Some(v("1.1.0")),
+        };
+        let ask =
+            |list: &str, wanted: &str| find(list.as_bytes(), "sim", &now, &wanted.parse().unwrap());
+        let file = |name: &str, size: &str, sum: &str| {
+            list(&format!(
+                r#"{{ "name": "{name}", "size": {size}, "sha256": "{sum}" }}"#
+            ))
+        };
+        let good = file("gluur-1.2.0.update", "28004676", &sum);
+        let found = ask(&good, "system 1.2.0").unwrap().unwrap();
+        let is = File::new("gluur-1.2.0.update", 28004676, &sum);
+        assert!(is.is_some());
+        assert_eq!(found.1, is);
+        // Not there, not newer, with an older server, and of the other kind.
+        for no in [
+            "system 1.2.1",
+            "system 1.0.0",
+            "system 1.3.0",
+            "server 1.2.0",
+        ] {
+            assert_eq!(ask(&good, no), Some(None), "{no}");
+        }
+        assert_eq!(ask("null", "system 1.2.0"), None);
+        for (name, size, sum) in [
+            ("../x.update", "9", sum.as_str()),
+            ("a/x.update", "9", &sum),
+            (".update", "9", &sum),
+            ("x%2f.update", "9", &sum),
+            ("x y.update", "9", &sum),
+            ("x.img", "9", &sum),
+            ("x.update", "0", &sum),
+            ("x.update", "-1", &sum),
+            ("x.update", "99999999999", &sum),
+            ("x.update", "\"9\"", &sum),
+            ("x.update", "9", "00"),
+            ("x.update", "9", &sum.to_uppercase()),
+        ] {
+            let found = ask(&file(name, size, sum), "system 1.2.0").unwrap();
+            assert_eq!(found.unwrap().1, None, "{name} {size} {sum}");
+        }
+        assert_eq!(ask(&list("null"), "system 1.2.0").unwrap().unwrap().1, None);
+        for bad in [
+            "",
+            "system",
+            "other 1.0.0",
+            "system 1.0.0+3.g1",
+            "system 1.0.0 1.0.0",
+            "system x",
+        ] {
+            assert!(bad.parse::<Wanted>().is_err(), "{bad}");
+        }
+        for good in ["system 1.0.0-rc.4", "server 1.0.0"] {
+            assert_eq!(good.parse::<Wanted>().unwrap().to_string(), good);
+        }
     }
 
     #[test]

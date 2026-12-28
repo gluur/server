@@ -1,6 +1,9 @@
 #!/bin/bash
 # Tests updates of the whole system with the board part of the NanoKVM, in a small virtual machine on the build machine:
 #   tools/test-systems.sh       after tools/build.sh
+#   tools/test-systems.sh github VERSION
+# The second one gets the public file of this version from GitHub, with the program that people use, and needs the internet. The program must say
+# that it is older: build it with GLUUR_VERSION and put it at out/github/gluur.
 # Real there: the chip and the program of the card, an SD card as /dev/mmcblk0 with its partitions, and the drivers of the kernel for both.
 # Simulated: the card itself by QEMU, the boot loader by tools/card.py, and the kernels, which are only numbers. The kernel that runs is
 # another one than on the card, but the calls that the one of the card does not have are missing here too.
@@ -12,13 +15,16 @@ B=$NK/machine/riscv64/root
 K=$(echo "$B"/usr/lib/modules/*)
 S=out/x86_64/gluur-sign
 W=$(mktemp -d)
-trap 'rm -rf "$W"' EXIT
-OUT=out/systems.txt
+SITE=
+trap '[ -z "$SITE" ] || kill $SITE; rm -rf "$W"' EXIT
+ONLY=${1:-}
+OUT=out/systems${ONLY:+-$ONLY}.txt
 : >$OUT
 mkdir -p "$W/disk"/{bin,dev,proc,sys,etc,m,t,run,now,state,x} "$W/more/t"
 cp "$B/usr/bin/busybox" "$W/disk/bin/busybox"
 cp out/test/riscv64/gluur out/riscv64/gluur-peep "$W/disk/t/"
-for m in mmc_core mmc_block sdhci sdhci-pci cqhci ext4 jbd2 mbcache crc16 crc32c_generic libcrc32c crc32c-generic; do
+[ -z "$ONLY" ] || cp out/github/gluur "$W/disk/t/gluur"
+for m in failover net_failover virtio_net mmc_core mmc_block sdhci sdhci-pci cqhci ext4 jbd2 mbcache crc16 crc32c_generic libcrc32c crc32c-generic; do
     f=$(find "$K" -name "$m.ko.xz")
     [ -z "$f" ] || xz -dc "$f" >"$W/disk/m/$m.ko"
 done
@@ -37,6 +43,10 @@ for n in 1 2 3 4 5; do for f in /m/*.ko; do insmod $f 2>/dev/null; done; done
 n=0; until [ -b /dev/mmcblk0p9 ] || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done
 get() { tr ' ' '\n' </proc/cmdline | sed -n "s/^$1=//p"; }
 step=$(get step)
+case $step in fetch | github)
+    ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
+    echo nameserver 10.0.2.3 >/etc/resolv.conf;;
+esac
 D=/dev/mmcblk0p
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi; }
 says() { n=0; until grep -q "$1" /up.txt || [ $n = 90 ]; do sleep 1; n=$((n + 1)); done
@@ -58,7 +68,25 @@ if [ "$step" = make ]; then
 fi
 case $(get gluur.system) in a) now=2 other=7;; b) now=7 other=2;; esac
 mount -o ro -t ext4 $D$now /now; mount -t ext4 ${D}8 /state; cd /state
+# What the page does after the button. The one login stays, because the end of a session ends this too.
+fetch() { /t/gluur-peep $A fetch system "$1" | grep -v '^result: '; }
 case $step in
+fetch)
+    server --look-instead "$(cat /t/option)"; before=$(head -c 4194304 ${D}2 | md5sum)
+    is "to another site" "$(fetch 1.1.0)" "failed site"
+    is "into the own network" "$(fetch 1.1.0)" "failed name"
+    is "cut off" "$(fetch 1.1.0)" "failed cut"
+    is "another file" "$(fetch 1.1.0)" "failed sum"
+    is "an older one" "$(fetch 0.9.0)" "error old"
+    is "no other version" "$(fetch 1.1.1)" "failed unlisted"
+    is "the system that runs was not touched" "$(head -c 4194304 ${D}2 | md5sum)" "$before"
+    fetch 1.1.0
+    sleep 100; echo "FAIL  no restart"; cat /up.txt;;
+github)
+    /t/gluur run --board nanokvm-cube --video off --state /state/s --versions /state/v --system-version /now/etc/version \
+        --system-stays /run/stays --restart-with /t/restart --listen $A >/up.txt 2>&1 & says 'web: listening'
+    api; echo; free -m; date +%s; fetch "$(get version)"; date +%s; free -m
+    sleep 100; echo "FAIL  no restart"; cat /up.txt;;
 update)
     server; has '"system":"1.0.0"'; has '"new":false'
     /t/gluur-peep $A update /t/system.update
@@ -98,15 +126,37 @@ chmod 755 "$W/disk/init"
 pack() { (cd "$1" && find . | cpio -o -H newc --quiet | gzip -1) >>"$W/disk.gz"; }
 pack "$W/disk"
 export LD_LIBRARY_PATH=$M/usr/lib/x86_64-linux-gnu
+NET="-nic none -netdev user,id=net -device virtio-net-pci,netdev=net,romfile="
 card() { python3 tools/card.py "$1" "$W/card" "${@:2}"; }
 is() { if [ "$2" = "$3" ]; then echo "ok    $1: $2"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi | tee -a $OUT; }
 boot() {
-    timeout 280 "$M/usr/bin/qemu-system-riscv64" -machine virt -bios "$M/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin" -m 512 -smp 1 \
-        -nographic -no-reboot -nic none -device sdhci-pci -drive "if=none,id=card,format=raw,file=$W/card" -device sd-card,drive=card \
+    timeout "${LIMIT:-280}" "$M/usr/bin/qemu-system-riscv64" -machine virt -bios "$M/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin" -m 512 -smp 1 \
+        -nographic -no-reboot ${NIC:--nic none} -device sdhci-pci -drive "if=none,id=card,format=raw,file=$W/card" -device sd-card,drive=card \
         -kernel "$(ls "$B"/boot/vmlinu[xz]-* | tail -1)" -initrd "$W/disk.gz" -append "console=ttyS0 quiet panic=-1 step=$1 ${2:-}" </dev/null \
         | tr -d '\r' | sed -n '/^== /,$p' | tee -a $OUT
 }
 card make
+if [ -n "$ONLY" ]; then
+    sed -i 's/ 2:1.0.0 / 2:0.1.0-rc.1 /' "$W/disk/init"
+    rm "$W/disk.gz"; pack "$W/disk"
+    boot make
+    LIMIT=900 NIC="$NET" boot github "gluur.system=a gluur.start=kept version=$2"
+    is "the mark" "$(card mark)" "2 a once"
+    card get 6 $((16 << 20)) "$W/k"; card get 7 $((256 << 20)) "$W/s"
+    curl -sfL -o "$W/public" "https://github.com/gluur/gluur/releases/download/v$2/gluur-nanokvm-$2.update"
+    is "B is what the public file has" "$(python3 - "$W" <<'PY'
+import hashlib, sys, tomllib
+w = sys.argv[1]
+d = open(w + "/public", "rb").read()
+n = int.from_bytes(d[15:19], "big")
+files = tomllib.loads(d[115:115 + n].decode())["files"]
+print("yes" if all(hashlib.sha256(open(w + p, "rb").read(f["size"])).hexdigest() == f["sha256"] for f, p in zip(files, ("/k", "/s"))) else "no")
+PY
+)" yes
+    echo "== end of all" | tee -a $OUT
+    ! grep -q '^FAIL' $OUT
+    exit
+fi
 boot make
 card get 7 $((4 << 20)) "$W/system"
 head -c $((8 << 20)) /dev/zero >"$W/zeros"; card put 7 "$W/zeros"
@@ -126,7 +176,16 @@ is "the mark" "$(card mark)" "6 a once"; whole
 start b trial; boot unused "gluur.system=b gluur.start=trial"
 start a kept; boot back "gluur.system=a gluur.start=kept"
 is "the mark" "$(card mark)" "7 a"
+python3 tools/stand-in.py "$W" system 1.1.0 9.0.0 nanokvm-cube "$W/more/t/system.update" away inside cut sum good good >"$W/site.txt" 2>&1 & SITE=$!
+until [ -s "$W/option" ]; do sleep 0.2; done
+mkdir -p "$W/last/t"; cp "$W/option" "$W/site.der" "$W/last/t/"; pack "$W/last"
+card put 6 "$W/zeros"
+NIC="$NET" boot fetch "gluur.system=a gluur.start=kept"
+is "the mark" "$(card mark)" "8 a once"; whole
+is "it never looked for the other site" "$(grep -c example "$W/site.txt")" 0
+start b trial; boot trial "gluur.system=b gluur.start=trial"
+is "the mark" "$(card mark)" "10 b"
 card older-layout; boot older "gluur.system=a gluur.start=kept"
-is "all steps came to their end" "$(grep -c '^== end$\|^ok    the device restarts' $OUT)" 7
+is "all steps came to their end" "$(grep -c '^== end$\|^ok    the device restarts' $OUT)" 9
 echo "== end of all" | tee -a $OUT
 ! grep -q '^FAIL' $OUT

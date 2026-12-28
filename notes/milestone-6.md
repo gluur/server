@@ -23,7 +23,7 @@ and as root in virtual machines (x86-64 and riscv64). All keys in the tests are 
 
 ## Updates
 
-- **An update is one file that the owner uploads.** The device does not look for releases by itself (since 2026-12-27 it can, if the owner turns that on, see `system-updates.md`): it opens no connection to the internet, and there are no
+- **An update is one file that the owner uploads.** The device does not look for releases by itself (since 2026-12-27 it can, if the owner turns that on, and since 2026-12-28 one button gets the new version from GitHub, see `system-updates.md`): it opens no connection to the internet, and there are no
   releases yet.
 - The file has a list (version, boards, files with SHA-256) with a signature over it (ECDSA, P-384, SHA-384). Nothing but the length is read before the signature is checked.
   The exact form is in `gluur-update/src/package.rs`.

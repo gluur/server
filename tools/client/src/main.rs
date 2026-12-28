@@ -41,6 +41,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> poor [seconds for each]
        gluur-peep <address:port> sizes <size,size,...> [folder]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
+       gluur-peep <address:port> fetch <system or server> <version>
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep card make <folder> <version> <gluur program>
        gluur-peep card start <folder>
@@ -497,6 +498,12 @@ fn main() -> ExitCode {
         && let Ok(address) = address.parse()
     {
         return end(runtime().block_on(agent::screenshots(address, name, true)));
+    }
+    if let [address, "fetch", kind, version] =
+        args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+    {
+        return end(runtime().block_on(update::fetch(address, kind, version)));
     }
     if let [address, "api", method, path, body @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]

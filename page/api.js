@@ -98,6 +98,7 @@ export function problem(reply, wrong) {
     case "too-large": return "This system does not fit on the card of this device. Nothing was changed.";
     case "trial": return "The device has not stored yet that this system stays. Try again in a minute.";
     case "written": return "The card did not store the update correctly, so it was not started. Try again. If this happens again, the card is probably worn out: replace it.";
+    case "other-version": return "This file has another version than the list says, so it was not installed.";
     case "damaged": return "This file is damaged. Download it again.";
     case "cut": return "The upload stopped too early. Try again.";
     case "offline": return "The device does not answer. Check the network.";

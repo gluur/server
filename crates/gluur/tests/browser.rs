@@ -2399,6 +2399,110 @@ impl Tab {
     }
 }
 
+/// One button, and nothing else: no file, no password and no second question.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn a_person_installs_the_new_version_with_one_button() {
+    use sha2::Digest;
+    let parts = updates::parts("1.1.0", updates::program());
+    let file = updates::system("1.1.0", "9.0.0", "sim", parts, 0);
+    let sum = sha2::Sha256::digest(&file);
+    let sum: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    let list = json!([{
+        "kind": "system", "version": "1.1.0", "server": "9.0.0", "boards": ["sim"],
+        "file": { "name": "gluur-sim-1.1.0.update", "size": file.len(), "sha256": sum }
+    }]);
+    let site = site::Site::start(site::list(&list));
+    let mut cut = site::Files::new(file.clone());
+    cut.data.truncate(file.len() / 3);
+    site.has(cut);
+    let mut d = updates::Device::looking(&site.option(3_600_000));
+    let mut t = Tab::empty(&[]).await;
+    t.call(
+        "Fetch.enable",
+        json!({ "patterns": [{ "urlPattern": "*gluur.github.io*" }] }),
+    )
+    .await;
+    t.go(&d.server.address.to_string()).await;
+    t.dark(false).await;
+    t.setup().await;
+    // The daily look is off, so the browser looks.
+    t.settings("updates").await;
+    t.click("#look").await;
+    let list = json!({ "format": 1, "releases": list });
+    t.answer(200, &list.to_string()).await;
+    t.sees("Version 1.1.0 is available.").await;
+    t.sees(
+        "Then picture, keyboard and mouse are gone for about a minute. The computer keeps running.",
+    )
+    .await;
+    let top = "document.querySelector('#pages').scrollTop = 0";
+    t.js(top).await;
+    t.picture("fetch-found-light").await;
+    t.dark(true).await;
+    t.picture("fetch-found-dark").await;
+    t.dark(false).await;
+    let button = "document.querySelector('#news-install')";
+    assert_eq!(
+        t.js(&format!("{button}.textContent")).await,
+        "Install 1.1.0"
+    );
+
+    t.click("#news-install").await;
+    t.sees("The connection to GitHub ended too early.").await;
+    t.until(&format!(
+        "{button}.textContent === 'Try again' && {button}.checkVisibility()"
+    ))
+    .await;
+    t.sees("If the device has no way to GitHub, download the file with this browser")
+        .await;
+    t.picture("fetch-failed-light").await;
+
+    let pause = Duration::from_millis(20);
+    site.has(site::Files {
+        pause,
+        ..site::Files::new(file)
+    });
+    t.click("#news-install").await;
+    t.until("document.querySelector('#fetch-bar').value > 30")
+        .await;
+    t.sees("Version 1.1.0 is being installed").await;
+    assert_eq!(t.js(&format!("{button}.checkVisibility()")).await, false);
+    t.picture("fetch-download-light").await;
+    // Somebody who loads the page again sees how far it is.
+    t.call("Page.reload", json!({})).await;
+    t.until("document.querySelector('#fetch-bar')?.value > 40")
+        .await;
+    t.sees("Getting the update:").await;
+    t.sees("The device restarts with the new system").await;
+    t.picture("fetch-restart-light").await;
+    d.restarts();
+    t.until("document.querySelector('#login')?.checkVisibility() === true")
+        .await;
+    t.sees("The device is back after the update.").await;
+    t.picture("fetch-login-light").await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    // The page of the updates opens by itself, once.
+    t.sees("Version 1.1.0 is installed and works.").await;
+    t.sees("System 1.1.0").await;
+    t.until("!document.querySelector('#update-news').checkVisibility()")
+        .await;
+    t.js(top).await;
+    t.picture("fetch-done-light").await;
+    t.click("#settings-close").await;
+    t.until("location.hash === ''").await;
+    t.js("window.before = true").await;
+    t.call("Page.reload", json!({})).await;
+    t.until("window.before === undefined").await;
+    t.sees("1280 \u{d7} 720").await;
+    assert_eq!(
+        t.js("document.querySelector('#settings').open").await,
+        false
+    );
+    assert!(t.asked.is_empty(), "the browser asked again");
+}
+
 #[tokio::test]
 #[ignore = "needs a browser"]
 async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
@@ -2446,9 +2550,14 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
     assert_eq!(
         found,
         json!([
-            format!("1. Download the file {}", link("1.2.0")),
-            format!("version 9.0.1 of the server {}", link("9.0.1"))
+            format!("What is new {}", link("1.2.0")),
+            format!("download the file {}", link("1.2.0"))
         ])
+    );
+    assert_eq!(
+        t.js("[...document.querySelectorAll('#update-news button')].map((b) => b.textContent)")
+            .await,
+        json!(["Install 1.2.0", "Install only version 9.0.1 of the server"])
     );
     t.sees("Version 1.2.0 is available.").await;
     t.sees("It is a new system, with version 9.0.0 of the server.")

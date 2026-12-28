@@ -50,13 +50,17 @@ pub enum ToRole {
     Answer(u8),
     /// For the web role: SSH, the password of `root` and the clock now.
     System(system::State),
+    /// For the role that looks for updates and for the one that installs them, before the link: what exactly it has to do.
+    Task(String),
+    /// For the web role: the update that a person wants comes from here.
+    Fetch(OwnedFd),
 }
 
 /// From the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromWeb {
-    /// Start the update role and connect it with us.
-    Update,
+    /// Start the update role and connect it with us. With a text it takes only that version.
+    Update(Option<String>),
     /// Somebody uses this version, so it stays.
     Keep,
     /// Go back to the version before.
@@ -65,6 +69,8 @@ pub enum FromWeb {
     BackSystem,
     /// Start the role that looks for updates.
     Look,
+    /// Get the file of this version, such as `system 1.2.0`.
+    Fetch(String),
     /// Change something in the system.
     System(Change),
 }
@@ -107,6 +113,11 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         }
         ToRole::Part(fd) => (10, fd),
         ToRole::Look(fd) => (12, fd),
+        ToRole::Fetch(fd) => (15, fd),
+        ToRole::Task(text) => {
+            rustix::net::send(to, &[&[14], text.as_bytes()].concat(), flags)?;
+            return Ok(());
+        }
         ToRole::Answer(why) => {
             rustix::net::send(to, &[11, *why], flags)?;
             return Ok(());
@@ -161,7 +172,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     let fits = match data[0] {
         5 | 11 => got.bytes == 2,
         9 => (7..=7 + Place::NAME_MAX).contains(&got.bytes),
-        13 => got.bytes > 1,
+        13 | 14 => got.bytes > 1,
         _ => got.bytes == 1,
     };
     if !fits
@@ -182,6 +193,11 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (8, Some(fd)) => Ok(Some(ToRole::Screen(fd))),
         (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
         (12, Some(fd)) => Ok(Some(ToRole::Look(fd))),
+        (15, Some(fd)) => Ok(Some(ToRole::Fetch(fd))),
+        (14, None) => match std::str::from_utf8(&data[1..got.bytes]) {
+            Ok(text) => Ok(Some(ToRole::Task(text.to_owned()))),
+            Err(_) => bad("bad task"),
+        },
         (11, None) => Ok(Some(ToRole::Answer(data[1]))),
         (13, None) => match system::State::decode(&data[1..got.bytes]) {
             Some(state) => Ok(Some(ToRole::System(state))),
@@ -206,11 +222,18 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
 pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
     let mut data = Vec::with_capacity(MAX);
     match message {
-        FromWeb::Update => data.push(3),
+        FromWeb::Update(only) => {
+            data.push(3);
+            data.extend(only.as_deref().unwrap_or_default().as_bytes());
+        }
         FromWeb::Keep => data.push(4),
         FromWeb::Back => data.push(5),
         FromWeb::BackSystem => data.push(6),
         FromWeb::Look => data.push(7),
+        FromWeb::Fetch(what) => {
+            data.push(15);
+            data.extend(what.as_bytes());
+        }
         FromWeb::System(Change::SshOn) => data.push(8),
         FromWeb::System(Change::SshOff) => data.push(9),
         FromWeb::System(Change::Root(hash)) => {
@@ -288,6 +311,11 @@ pub fn receive_from_video(from: impl AsFd) -> io::Result<Option<FromVideoRole>> 
     }
 }
 
+fn short(text: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(text).ok()?;
+    ((1..MAX).contains(&text.len())).then(|| text.to_owned())
+}
+
 /// The next message from the web role. `None` means that it ended.
 pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
     let mut data = vec![0; LONG];
@@ -299,7 +327,9 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad message from the web role");
     let data = data.get(..n).ok_or_else(bad)?;
     match data {
-        [3] => Ok(Some(FromWeb::Update)),
+        [3] => Ok(Some(FromWeb::Update(None))),
+        [3, only @ ..] => Ok(Some(FromWeb::Update(Some(short(only).ok_or_else(bad)?)))),
+        [15, what @ ..] => Ok(Some(FromWeb::Fetch(short(what).ok_or_else(bad)?))),
         [4] => Ok(Some(FromWeb::Keep)),
         [5] => Ok(Some(FromWeb::Back)),
         [6] => Ok(Some(FromWeb::BackSystem)),
@@ -469,7 +499,9 @@ mod tests {
         let key = ssh::read_new(key).unwrap().remove(0);
         let hash = format!("$6$rounds=100000${}${}", "s".repeat(16), "h".repeat(86));
         for m in [
-            FromWeb::Update,
+            FromWeb::Update(None),
+            FromWeb::Update(Some("system 1.2.0".into())),
+            FromWeb::Fetch("server 1.2.0-rc.1".into()),
             FromWeb::Keep,
             FromWeb::Back,
             FromWeb::BackSystem,
@@ -499,7 +531,9 @@ mod tests {
             b"\x0e",
             command.as_bytes(),
             both.as_bytes(),
-            b"\x03x",
+            b"\x03\xff",
+            b"\x0f",
+            b"\x0f\xff",
             b"\x08x",
             b"\x09\n",
             b"\x0a",

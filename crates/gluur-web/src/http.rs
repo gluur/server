@@ -50,6 +50,7 @@ use crate::update::Failed;
 use crate::{App, files, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
+use gluur_update::releases::Wanted;
 
 /// Open connections, over all browsers.
 const CONNECTIONS: usize = 64;
@@ -106,24 +107,12 @@ impl From<Problem> for Refusal {
 
 impl From<Failed> for Refusal {
     fn from(f: Failed) -> Self {
-        use gluur_update::package::Problem as P;
-        let word = match f {
+        let word = match &f {
             Failed::Busy => return Denied::Busy.into(),
-            Failed::Never => "no-updates",
-            Failed::Problem(p) => match p {
-                P::Form => "form",
-                P::Signature => "signature",
-                P::Board => "board",
-                P::Old => "old",
-                P::Damaged => "damaged",
-                P::Cut => "cut",
-                P::Full => "no-room",
-                P::Storage => return Denied::Storage.into(),
-                P::Systems => "no-systems",
-                P::Large => "too-large",
-                P::Trial => "trial",
-                P::Written => "written",
-            },
+            Failed::Problem(gluur_update::package::Problem::Storage) => {
+                return Denied::Storage.into();
+            }
+            f => f.word(),
         };
         Refusal(StatusCode::CONFLICT, word, None)
     }
@@ -479,6 +468,8 @@ api! {
     post "/api/update/permit" UPDATES => update_permit;
     post "/api/update/back" UPDATES => go_back;
     post "/api/update/look" UPDATES => set_look;
+    get "/api/update/fetch" UPDATES => fetching;
+    post "/api/update/fetch" UPDATES => fetch_update;
     get "/api/images" Need::Any(Rights::DRIVE.and(Rights::IMAGES)) => images;
     post "/api/images" IMAGES => new_image;
     put "/api/images/{name}" IMAGES => image_part;
@@ -927,6 +918,7 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "system_unchosen": i.system_unchosen,
         "test_keys": app.test_keys,
         "look": app.look.show(),
+        "fetch": u.fetching(),
     });
     Json(info).into_response()
 }
@@ -989,6 +981,43 @@ async fn set_look(
     let does = if b.on { "looks" } else { "does not look" };
     who.log(&format!("the device {does} for updates by itself"));
     Ok(Json(app.look.show()).into_response())
+}
+
+/// How far the update is that somebody chose from the list.
+async fn fetching(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    show_fetching(&app)
+}
+
+fn show_fetching(app: &App) -> Response {
+    Json(json!({ "fetch": app.updates.fetching() })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chosen {
+    kind: String,
+    version: String,
+}
+
+/// The device gets this version from GitHub and installs it. Nobody has to type a password for this: only a version that is newer than what
+/// runs, that is in the public list and that has our signature can come this way.
+async fn fetch_update(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<Chosen>,
+) -> Result<Response, Refusal> {
+    let wanted: Wanted = format!("{} {}", b.kind, b.version)
+        .parse()
+        .map_err(|()| Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None))?;
+    if let Some(begun) = app.updates.begin(wanted)? {
+        who.log(&format!("lets the device get {wanted} from GitHub"));
+        let a = app.clone();
+        tokio::spawn(async move {
+            let alive = who.alive.clone();
+            a.updates.fetch(begun, alive, |text| who.log(text)).await;
+        });
+    }
+    Ok(show_fetching(&app))
 }
 
 #[derive(Deserialize)]

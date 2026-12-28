@@ -199,9 +199,9 @@ dialog header h1 { flex: 1; }
 .buttons { display: flex; flex-wrap: wrap; gap: .625rem; margin-top: .75rem; }
 .trial .buttons button, form.box .buttons button { margin: 0; }
 #update-news { margin-bottom: .875rem; }
-.button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; border: 1px solid var(--yellow); border-radius: 6px; background: var(--yellow); color: var(--ink); font-weight: 600; text-decoration: none; }
-.button:hover { border-color: var(--ink); }
-.trial a:not(.button) { color: inherit; }
+#update-news .buttons { align-items: center; }
+#update-news progress { width: 100%; }
+.trial a { color: inherit; }
 #look-part { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--soft); }
 #look-part > * + * { margin-top: .75rem; }
 #look-part [role]:empty { display: none; }
@@ -296,7 +296,7 @@ ul.box { list-style: none; padding: 0; }
   .tools button { padding: 0 .4375rem; }
 }
 #user fieldset, #setup-look { margin-top: 1rem; }
-#news-more, .page h3 + form, .page h3 + label { margin-top: .75rem; }
+.page h3 + form, .page h3 + label { margin-top: .75rem; }
 #user .inner { margin-top: 0; }
 .qr { margin: .75rem 0; }
 .qr svg { display: block; width: 13rem; max-width: 100%; }

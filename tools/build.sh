@@ -23,6 +23,8 @@ RV=riscv64gc-unknown-linux-musl
 # Side by side, each in its own folder: cargo would otherwise make one wait for the other.
 # Cargo does not see that the wrapper is new, so nothing that was built without it may be there.
 T=$CARGO_TARGET_DIR/neutral
+# Both make their own folder in it at the same moment.
+mkdir -p "$T"
 CARGO_TARGET_DIR=$T/card cargo build -q -j 4 --release --locked --target $RV "$@" & card=$!
 CARGO_TARGET_DIR=$T cargo build -q -j 4 --release --locked "$@" & pc=$!
 wait $card; wait $pc

@@ -12,10 +12,13 @@ use gluur_core::handoff::{self, FromVideoRole, FromWeb, ToRole};
 use gluur_core::sizes::Next;
 use gluur_update::link::{self, Info, Report, Wish};
 use gluur_update::package::Problem;
+use gluur_update::releases::Wanted;
 use gluur_update::systems::Systems;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::SendFlags;
 
 use crate::Options;
+use crate::fetch::{Found, Task, Tries};
 use crate::sandbox::{self, Role};
 use crate::screen::Finder;
 use crate::system::System;
@@ -483,7 +486,8 @@ const REFUSED: Duration = Duration::from_secs(60);
 const UPDATE: Duration = Duration::from_secs(2 * 3600);
 
 impl Updating<'_> {
-    fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
+    /// With `only` nothing but this version is installed.
+    fn start(&mut self, web: &Running, options: &Options, only: Option<Wanted>) -> io::Result<()> {
         if self.launcher.is_none() || !options.info.possible {
             return Ok(());
         }
@@ -503,6 +507,9 @@ impl Updating<'_> {
         }
         let role = spawn("update", options, None)?;
         let (a, b) = handoff::stream_pair()?;
+        if let Some(o) = only {
+            handoff::send_to_role(&role.1, ToRole::Task(o.to_string()))?;
+        }
         handoff::send_to_role(&role.1, ToRole::Update(a))?;
         web.give(ToRole::Update(b));
         self.role = Some(role);
@@ -652,6 +659,96 @@ impl Looking {
     }
 }
 
+/// The processes that get an update that a person chose, one after the other. See [`crate::fetch`].
+#[derive(Default)]
+struct Fetching {
+    role: Option<(Child, OwnedFd)>,
+    task: Option<Task>,
+    /// The same end of the link that the role has, for the next one.
+    web: Option<OwnedFd>,
+    tries: Tries,
+}
+
+impl Fetching {
+    fn start(&mut self, web: &Running, options: &Options, wanted: &str) -> io::Result<()> {
+        if !options.info.possible {
+            return Ok(());
+        }
+        let wanted: Wanted = wanted
+            .parse()
+            .map_err(|()| io::Error::other("a strange version"))?;
+        let (ours, theirs) = handoff::stream_pair()?;
+        web.give(ToRole::Fetch(theirs));
+        let no = |why: &str| rustix::net::send(&ours, why.as_bytes(), SendFlags::NOSIGNAL);
+        // The one before may have lost its link a moment ago, and is about to end.
+        let end = Instant::now() + Duration::from_millis(300);
+        self.work(options);
+        while self.role.is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            self.work(options);
+        }
+        if self.role.is_some() {
+            no("no busy\n")?;
+            return Ok(());
+        }
+        // Without a limit in tests, which use other sites.
+        if options.look.is_none() && !self.tries.one_more(Instant::now()) {
+            gluur_core::log!("start: too many tries to get an update");
+            no("no wait\n")?;
+            return Ok(());
+        }
+        self.web = Some(ours);
+        self.go(Task::List(wanted), options)
+    }
+
+    fn go(&mut self, task: Task, options: &Options) -> io::Result<()> {
+        self.end();
+        let Some(web) = self.web.take() else {
+            return Ok(());
+        };
+        // Only while there is a next step: at the end nobody else may hold the link open.
+        if !matches!(task, Task::Get(..)) {
+            self.web = Some(web.try_clone()?);
+        }
+        let role = spawn("look", options, None)?;
+        handoff::send_to_role(&role.1, ToRole::Task(task.to_string()))?;
+        handoff::send_to_role(&role.1, ToRole::Look(web))?;
+        (self.role, self.task) = (Some(role), Some(task));
+        Ok(())
+    }
+
+    /// Ends the process of the last step. It has nothing more to do.
+    fn end(&mut self) {
+        if let Some((mut child, _)) = self.role.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn work(&mut self, options: &Options) {
+        let Some((child, control)) = &mut self.role else {
+            return;
+        };
+        let ended = !matches!(child.try_wait(), Ok(None));
+        let said = link::receive_now(&*control).ok().flatten();
+        let next = said.and_then(|t| self.task.as_ref()?.next(Found::read(&t)?));
+        if let Some(next) = next {
+            if let Err(e) = self.go(next, options) {
+                gluur_core::log!("start: cannot get the update: {e}");
+                self.stop();
+            }
+        } else if ended {
+            self.stop();
+        }
+    }
+
+    /// The web role sees the end of the link.
+    fn stop(&mut self) {
+        self.end();
+        (self.web, self.task) = (None, None);
+    }
+}
+
 /// The key that signed the update does not say this about itself, so one is always left. A role that was taken over must not end all updates.
 fn retire(key: &str, options: &Options) -> Result<(), Problem> {
     use gluur_update::package::{fingerprint, retire, retired};
@@ -745,6 +842,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     };
     let mut stuck = Stuck::default();
     let mut looking = Looking::default();
+    let mut fetching = Fetching::default();
     let mut finder = Finder::new(options.listen, options.name_file.clone());
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
@@ -763,6 +861,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         let mut new = [false; NAMES.len()];
         updating.work(options)?;
         looking.work()?;
+        fetching.work(options);
         if watch.too_long() {
             gluur_core::log!("start: a power button is down for too long");
             watch.release();
@@ -843,6 +942,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         if launcher.is_some() && ready.pop() == Some(true) {
             // This closes its link, and then it ends at once.
             drop(looking);
+            drop(fetching);
             end(&mut roles, &mut watch);
             return Ok(());
         }
@@ -876,15 +976,28 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             continue;
         };
         match handoff::receive_from_web(control) {
-            Ok(Some(FromWeb::Update)) => {
+            Ok(Some(FromWeb::Update(only))) => {
+                let only = match only.map(|o| o.parse()).transpose() {
+                    Ok(only) => only,
+                    Err(()) => {
+                        gluur_core::log!("start: refused a strange version");
+                        continue;
+                    }
+                };
                 // Perhaps there is not enough memory. Everything else goes on, and the web role gives up after a while.
-                if let Err(e) = updating.start(&roles[WEB], options) {
+                if let Err(e) = updating.start(&roles[WEB], options, only) {
                     gluur_core::log!("start: no update: {e}");
                 }
             }
             Ok(Some(FromWeb::Look)) => {
                 if let Err(e) = looking.start(&roles[WEB], options) {
                     gluur_core::log!("start: cannot look for updates: {e}");
+                }
+            }
+            Ok(Some(FromWeb::Fetch(wanted))) => {
+                if let Err(e) = fetching.start(&roles[WEB], options, &wanted) {
+                    gluur_core::log!("start: cannot get the update: {e}");
+                    fetching.stop();
                 }
             }
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),

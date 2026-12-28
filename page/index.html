@@ -48,6 +48,7 @@
 
   <form id="login" hidden>
     <h1>Log in</h1>
+    <p id="login-after" class="hint" hidden>The device is back after the update. Log in again to see whether it worked.</p>
     <label for="login-name">Name</label>
     <input id="login-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
     <label for="login-password">Password</label>
@@ -796,11 +797,15 @@
     <div id="update-news" class="trial" hidden>
       <p><strong id="news-title"></strong></p>
       <p id="news-about"></p>
+      <p id="fetch-problem" class="problem" role="alert" hidden></p>
+      <p id="fetch-step" role="status"></p>
+      <progress id="fetch-bar" aria-labelledby="fetch-step" max="100" hidden></progress>
       <div class="buttons">
-        <a id="news-get" class="button main" target="_blank" rel="noopener noreferrer">1. Download the file</a>
-        <button id="news-install" type="button">2. Choose the file and install</button>
+        <button id="news-install" class="main" type="button"></button>
+        <button id="news-server" type="button" hidden></button>
+        <a id="news-get" target="_blank" rel="noopener noreferrer">What is new</a>
       </div>
-      <p id="news-more" hidden>Or take only <a id="news-server" target="_blank" rel="noopener noreferrer"></a>.</p>
+      <p id="fetch-file" class="hint" hidden>If the device has no way to GitHub, <a id="fetch-page" target="_blank" rel="noopener noreferrer">download the file</a> with this browser, and then choose “Install from a file”.</p>
     </div>
     <p id="update-test-keys" class="problem" hidden>This is a build for tests. It accepts updates that are signed with test keys, and none of a release. Do not use it for real work.</p>
     <p id="update-failed" hidden></p>
@@ -859,7 +864,7 @@
     <div id="look-part" hidden>
       <h3>Look for updates</h3>
       <div class="choice">
-        <label><input id="look-auto" type="checkbox"><span>Look for updates every day<small>The device asks gluur.github.io itself, also when no page is open. GitHub then sees your internet address, and nothing about the device. It only looks, and installs nothing. While this is off, the server on the device connects to nothing on the internet.</small></span></label>
+        <label><input id="look-auto" type="checkbox"><span>Look for updates every day<small>The device asks gluur.github.io itself, also when no page is open. GitHub then sees your internet address, and nothing about the device. It only looks, and installs nothing. While this is off, the server on the device connects to the internet only when somebody installs a new version with the button on this page.</small></span></label>
       </div>
       <p id="look-error" role="alert"></p>
       <p id="look-worked"></p>

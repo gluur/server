@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Version;
+use crate::releases::{Kind, Wanted};
 
 const START: &[u8; 15] = b"GLUUR UPDATE 1\n";
 const LIST_MAX: usize = 16 * 1024;
@@ -161,10 +162,12 @@ pub enum Problem {
     Trial,
     /// It could not be read back as it was written.
     Written,
+    /// It has another version than the one that the person chose.
+    Other,
 }
 
 impl Problem {
-    pub const ALL: [Problem; 12] = [
+    pub const ALL: [Problem; 13] = [
         Problem::Form,
         Problem::Signature,
         Problem::Board,
@@ -177,6 +180,7 @@ impl Problem {
         Problem::Large,
         Problem::Trial,
         Problem::Written,
+        Problem::Other,
     ];
 
     fn reading(e: io::Error) -> Self {
@@ -292,6 +296,8 @@ pub struct Device<'a> {
     pub versions: &'a Path,
     /// The fingerprints of keys that no longer count.
     pub retired: &'a [String],
+    /// Only this one, if a person chose it from the public list. An older one with a good signature must not come in its place.
+    pub wanted: Option<Wanted>,
 }
 
 /// What the role that installs an update cannot do itself.
@@ -321,6 +327,13 @@ pub fn install(
     let (list, text) = read_list(from, &keys)?;
     if !list.boards.iter().any(|b| b == device.board) {
         return Err(Problem::Board);
+    }
+    let is = Wanted {
+        kind: list.system.map_or(Kind::Server, |_| Kind::System),
+        version: list.system.unwrap_or(list.version),
+    };
+    if device.wanted.is_some_and(|w| w != is) {
+        return Err(Problem::Other);
     }
     // An old version with a known hole must not come back this way.
     if let Some(new) = list.system {
@@ -790,6 +803,7 @@ pub(crate) mod tests {
             system: None,
             versions,
             retired: &retired(versions)?,
+            wanted: None,
         };
         let open = |_| panic!("it has no systems");
         match super::install(from, &device, &mut With(open, versions))? {
@@ -943,6 +957,7 @@ pub(crate) mod tests {
                     system: Some(rc),
                     versions: &dir.0,
                     retired: &[],
+                    wanted: None,
                 };
                 let done = super::install(&mut &u[..], &device, &mut Two(Dir::new()));
                 let installed = match system {
@@ -1074,6 +1089,7 @@ pub(crate) mod tests {
             system: system.map(v),
             versions: &dir.0.join("a"),
             retired: &[],
+            wanted: None,
         };
         let r = super::install(&mut &u[..], &device, &mut With(open, &dir.0));
         let there = [&paths[0], &paths[1]].map(|p| fs::read(p).unwrap());
