@@ -15,8 +15,11 @@ pub enum Page {
 
 pub const MINUTE: Duration = Duration::from_secs(60);
 
+/// These displays burn in, so the picture moves a little each time this is over.
+pub(crate) const MOVES: Duration = Duration::from_secs(120);
+
 /// Decides what the screen shows and whether it is on. It uses a clock that never jumps.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Keeper {
     pub(crate) place: Option<Place>,
     /// The port, if a browser needs to know it.
@@ -25,6 +28,8 @@ pub struct Keeper {
     pub(crate) seen: Option<Seen>,
     pub(crate) control: Option<Instant>,
     page: Page,
+    /// The start. The picture moves with the time since then, so that it is at another place after each press too.
+    began: Instant,
     on: bool,
     /// The time runs from here.
     since: Instant,
@@ -41,6 +46,7 @@ impl Keeper {
             seen: None,
             control: None,
             page: Page::Address,
+            began: now,
             on: true,
             since: now,
             dark: Dark::default(),
@@ -70,6 +76,11 @@ impl Keeper {
     pub fn end(&self) -> Option<Instant> {
         let minutes = u32::from(self.dark.minutes());
         (self.on && minutes > 0).then(|| self.since + minutes * self.minute)
+    }
+
+    /// How often the picture has moved by now.
+    pub(crate) fn moves(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.began).as_secs() / MOVES.as_secs()
     }
 
     /// Since when the time runs.

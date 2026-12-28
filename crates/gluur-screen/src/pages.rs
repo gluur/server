@@ -1,4 +1,7 @@
 //! Two sizes of each page: for 32 lines, as 64x32, and for 64 lines, as 128x64.
+//!
+//! Letters are light and the ground is dark, never the other way round: a lit area wears the display, and on a worn one the old picture
+//! shows in it.
 
 use std::time::Instant;
 
@@ -20,6 +23,8 @@ struct Layout {
     large: bool,
     /// Lines that are left over at the top.
     top: i32,
+    /// Columns that stay free on both sides, so that the page can move.
+    side: i32,
     small: Style,
     names: &'static [Style],
     signs: &'static [Style],
@@ -32,6 +37,7 @@ impl Layout {
             Layout {
                 large: true,
                 top: (m.height() - 64) / 2,
+                side: 4,
                 small: S2,
                 names: &[M2, M1, S1],
                 signs: &[M3, M2, M1],
@@ -40,6 +46,7 @@ impl Layout {
             Layout {
                 large: false,
                 top: ((m.height() - 32) / 2).max(0),
+                side: 2,
                 small: S1,
                 names: &[M1, S1],
                 signs: &[M2, M1],
@@ -51,6 +58,58 @@ impl Layout {
     fn at(&self, small: i32, large: i32) -> i32 {
         self.top + if self.large { large } else { small }
     }
+
+    /// A line across the page.
+    fn line(&self, m: &mut Mono, y: i32) {
+        d::line(m, (self.side, y), (m.width() - 1 - self.side, y), true);
+    }
+
+    /// One text on the left and one on the right. They use the whole width if they need it.
+    fn both(&self, m: &mut Mono, y: i32, left: &str, right: &str) {
+        let (a, b) = (self.small.width(left), self.small.width(right));
+        let gap = self.small.width("  ");
+        let side = if a + gap + b + 2 * self.side <= m.width() {
+            self.side
+        } else {
+            0
+        };
+        d::text(m, side, y, self.small, left, true);
+        d::text(m, m.width() - side - b, y, self.small, right, true);
+    }
+}
+
+/// Goes from 0 to `hi`, then to `lo`, and back, one step each time.
+fn swing(step: u64, lo: i32, hi: i32) -> i32 {
+    let turn = 2 * (hi - lo);
+    if turn == 0 {
+        return 0;
+    }
+    let at = (step % turn as u64) as i32;
+    if at <= hi {
+        at
+    } else if at <= 2 * hi - lo {
+        2 * hi - at
+    } else {
+        at - turn
+    }
+}
+
+/// The same picture a little to the side, as far as nothing of it is lost. After 0 moves it is where it was drawn.
+fn moved(m: &Mono, moves: u64, reach: i32) -> Mono {
+    let (w, h) = (m.width(), m.height());
+    let column = |x: &i32| (0..h).any(|y| m.get(*x, y));
+    let row = |y: &i32| (0..w).any(|x| m.get(x, *y));
+    let (Some(left), Some(right)) = ((0..w).find(column), (0..w).rfind(column)) else {
+        return m.clone();
+    };
+    let top = (0..h).find(row).unwrap_or(0);
+    let bottom = (0..h).rfind(row).unwrap_or(h - 1);
+    let x = swing(moves, -left.min(reach), (w - 1 - right).min(reach));
+    // More slowly, so that it does not only go along one line.
+    let y = swing(moves / 3, -top.min(reach), (h - 1 - bottom).min(reach));
+    let mut new = Mono::new(w as u16, h as u16);
+    d::stamp(&mut new, x, y, m, true);
+    new
 }
 
 /// Text in the middle, as large as it can be, and in the middle of the room that the largest letters would need.
@@ -121,7 +180,7 @@ pub fn draw(k: &Keeper, width: u16, height: u16, now: Instant) -> Mono {
         Page::Eyes => eyes(&mut m, &l, k),
         Page::InUse => in_use(&mut m, &l, k, now),
     }
-    m
+    moved(&m, k.moves(now), 5 * l.side)
 }
 
 fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
@@ -131,22 +190,21 @@ fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
         w.name = std::mem::take(&mut w.address);
     }
     let closed = k.seen.is_some_and(|s| s.setup == Setup::Closed);
-    let width = m.width();
     if l.large {
         let (title, hint) = if closed {
             ("Setup is closed", "The page says why:")
         } else {
             ("Not set up yet", "Open in browser:")
         };
-        d::centered(m, l.at(0, 4), M1, title, true);
-        m.invert(Rect::new(0, l.top, width, 15));
+        d::centered(m, l.at(0, 3), M1, title, true);
+        l.line(m, l.at(0, 14));
         d::centered(m, l.at(0, 19), M1, hint, true);
         fitted(m, l.at(0, 31), l.names, &w.name);
         d::centered(m, l.at(0, 54), M1, &w.address, true);
     } else {
         let title = if closed { "CLOSED" } else { "SET ME UP" };
-        d::centered(m, l.at(2, 0), S1, title, true);
-        m.invert(Rect::new(0, l.top, width, 9));
+        d::centered(m, l.at(1, 0), S1, title, true);
+        l.line(m, l.at(8, 0));
         fitted(m, l.at(12, 0), l.names, &w.name);
         d::centered(m, l.at(25, 0), S1, &w.address, true);
     }
@@ -154,16 +212,14 @@ fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
 
 fn address(m: &mut Mono, l: &Layout, k: &Keeper) {
     let w = words(k, m);
-    let line = l.at(23, 24);
     if w.name.is_empty() {
         // The address alone, above the line.
         fitted(m, l.at(7, 14), l.names, &w.address);
-        let line = l.at(23, 46);
-        d::line(m, (0, line), (m.width() - 1, line), true);
+        l.line(m, l.at(23, 46));
     } else {
         fitted(m, l.at(1, 3), l.names, &w.name);
         fitted(m, l.at(12, 30), l.names, &w.address);
-        d::line(m, (0, line), (m.width() - 1, line), true);
+        l.line(m, l.at(23, 24));
     }
     let Some(s) = &k.seen else { return };
     let y = l.at(27, 53);
@@ -172,7 +228,6 @@ fn address(m: &mut Mono, l: &Layout, k: &Keeper) {
     } else {
         &w.signal
     };
-    d::text(m, 0, y, l.small, picture, true);
     let who = match (s.control, s.viewers) {
         (Some(_), _) if l.large => "IN USE".into(),
         (Some(_), _) => "USE".into(),
@@ -180,7 +235,7 @@ fn address(m: &mut Mono, l: &Layout, k: &Keeper) {
         (None, 0) => String::new(),
         (None, n) => format!("{n} VIEW"),
     };
-    d::right(m, y, l.small, &who, true);
+    l.both(m, y, picture, &who);
 }
 
 fn status(m: &mut Mono, l: &Layout, k: &Keeper) {
@@ -201,8 +256,7 @@ fn status(m: &mut Mono, l: &Layout, k: &Keeper) {
     ];
     for (i, (name, value)) in rows.into_iter().enumerate() {
         let y = l.at(1 + 8 * i as i32, 3 + 16 * i as i32);
-        d::text(m, 0, y, l.small, name, true);
-        d::right(m, y, l.small, value, true);
+        l.both(m, y, name, value);
     }
 }
 
@@ -242,11 +296,10 @@ fn eyes(m: &mut Mono, l: &Layout, k: &Keeper) {
 }
 
 fn in_use(m: &mut Mono, l: &Layout, k: &Keeper, now: Instant) {
-    let (big, small) = (l.at(5, 13), l.at(25, 46));
+    let (big, small) = (l.at(5, 12), l.at(22, 41));
     let viewers = k.seen.map_or(0, |s| s.viewers);
-    let area = m.area();
     if let Some(since) = k.control {
-        fitted(m, big, l.signs, "IN USE");
+        in_use_sign(m, l, big);
         let minutes = now.saturating_duration_since(since).as_secs() / 60;
         let text = match (minutes, minutes / 60) {
             (0, _) => "JUST NOW".into(),
@@ -255,11 +308,9 @@ fn in_use(m: &mut Mono, l: &Layout, k: &Keeper, now: Instant) {
             (_, n) => format!("FOR {n} HOURS"),
         };
         d::centered(m, small, l.small, &text, true);
-        m.invert(area);
     } else if viewers > 0 {
         fitted(m, big, l.signs, &format!("{viewers} live"));
         d::centered(m, small, l.small, "WATCHING ONLY", true);
-        d::frame(m, area, true);
     } else {
         fitted(m, big, l.signs, "Free");
         let text = if l.large {
@@ -268,6 +319,27 @@ fn in_use(m: &mut Mono, l: &Layout, k: &Keeper, now: Instant) {
             "NOBODY HERE"
         };
         d::centered(m, small, l.small, text, true);
+    }
+}
+
+/// Large letters in a thin frame. No other page has one, so this one is easy to tell from far away.
+fn in_use_sign(m: &mut Mono, l: &Layout, y: i32) {
+    let (width, height) = (m.width() - 2 * l.side, l.at(32, 64) - l.top - 2 * l.side);
+    let top = l.top + l.side;
+    if l.large {
+        fitted(m, y, l.signs, "IN USE");
+        d::frame(m, Rect::new(l.side, top, width, height), true);
+        return;
+    }
+    // There is no room for the sides of the frame, and only for a narrow gap between the words.
+    let (style, gap) = (l.signs[0], 5);
+    let (a, b) = (style.width("IN"), style.width("USE"));
+    let x = (m.width() - a - gap - b) / 2;
+    d::text(m, x, y, style, "IN", true);
+    d::text(m, x + a + gap, y, style, "USE", true);
+    // As wide as the words, so that there is more room to move.
+    for y in [top, top + height - 1] {
+        d::line(m, (x, y), (m.width() - 1 - x, y), true);
     }
 }
 
@@ -386,10 +458,86 @@ mod tests {
         let (w, h) = (style.width(text), style.height());
         let mut t = Mono::new(w as u16, h as u16);
         d::text(&mut t, 0, 0, style, text, true);
-        let is = |x, y, dark: bool| {
-            (0..h).all(|j| (0..w).all(|i| m.get(x + i, y + j) != (t.get(i, j) == dark)))
-        };
-        (0..=m.height() - h).any(|y| (0..=m.width() - w).any(|x| is(x, y, false) || is(x, y, true)))
+        let is = |x, y| (0..h).all(|j| (0..w).all(|i| m.get(x + i, y + j) == t.get(i, j)));
+        (0..=m.height() - h).any(|y| (0..=m.width() - w).any(|x| is(x, y)))
+    }
+
+    /// Each page in each state, with its name.
+    fn each_page(now: Instant) -> Vec<(String, Keeper)> {
+        let mut all = Vec::new();
+        for (state, seen) in ["free", "watched", "used", "off"].into_iter().zip(states()) {
+            for (what, setup) in [("setup", Setup::Open), ("closed", Setup::Closed)] {
+                let seen = Seen { setup, ..seen };
+                let k = keeper(Some(seen), place("192.0.2.134"), 0, now);
+                all.push((format!("{what}-{state}"), k));
+            }
+            for (presses, what) in ["address", "status", "eyes", "in-use"].iter().enumerate() {
+                let k = keeper(Some(seen), place("192.0.2.134"), presses, now);
+                all.push((format!("{what}-{state}"), k));
+                // As long as an address can be, and with a port.
+                let long = with_port(8443, Some(seen), place("192.168.100.200"), presses, now);
+                all.push((format!("{what}-{state}-long"), long));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn no_page_is_mostly_lit_and_nothing_stays_at_its_place() {
+        let now = Instant::now();
+        // Twelve hours.
+        const COUNT: u32 = 360;
+        let mut bad = Vec::new();
+        for (w, h) in [(64u16, 32u16), (128, 64), (128, 32), (64, 48)] {
+            for (name, k) in each_page(now) {
+                let lit = |m: &Mono| {
+                    let all = (0..h.into()).flat_map(|y| (0..w.into()).map(move |x| (x, y)));
+                    all.filter(|(x, y)| m.get(*x, *y)).collect::<Vec<_>>()
+                };
+                let first = draw(&k, w, h, now);
+                let pixels = lit(&first).len();
+                assert!(
+                    pixels * 3 < usize::from(w) * usize::from(h),
+                    "{name} {first:?}"
+                );
+                let mut times = std::collections::HashMap::new();
+                for n in 0..COUNT {
+                    let later = n * crate::keeper::MOVES;
+                    // So that the text stays the same.
+                    let mut k = k.clone();
+                    k.control = k.control.map(|c| c + later);
+                    let m = draw(&k, w, h, now + later);
+                    let lit = lit(&m);
+                    assert_eq!(lit.len(), pixels, "{name} loses something: {m:?}");
+                    for p in lit {
+                        *times.entry(p).or_insert(0u32) += 1;
+                    }
+                }
+                let most = times.values().max().unwrap() * 100 / COUNT;
+                println!("{w}x{h} {name}: {pixels} pixels, at most {most} %");
+                if most > 80 {
+                    bad.push(format!("{name} at {w}x{h}: {most} %"));
+                }
+                if let Some(folder) = std::env::var_os("GLUUR_PAGES") {
+                    let file = std::path::Path::new(&folder).join(format!("{w}x{h}-{name}.png"));
+                    std::fs::write(file, first.to_png(if w > 64 { 4 } else { 8 })).unwrap();
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn it_swings_through_all_places() {
+        for (lo, hi) in [(0, 0), (-1, 0), (0, 2), (-2, 2), (-3, 1)] {
+            let all: Vec<_> = (0..40).map(|n| swing(n, lo, hi)).collect();
+            assert_eq!(all[0], 0);
+            assert!(
+                all.windows(2)
+                    .all(|w| (w[0] - w[1]).abs() == i32::from(lo < hi))
+            );
+            assert_eq!((all.iter().min(), all.iter().max()), (Some(&lo), Some(&hi)));
+        }
     }
 
     #[test]

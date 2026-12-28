@@ -16,9 +16,21 @@ It is on for the chosen time after the start, after a press, and after a change 
 
 The first press on a dark display only wakes it. A press on a lit one goes to the next page.
 
-The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who may change settings, and in `gluur.toml` as `[screen] off_after`. With "never", an OLED display burns in: what it always shows stays visible.
+The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who may change settings, and in `gluur.toml` as `[screen] off_after`. With "never", an OLED display wears out sooner and can burn in, although the picture moves.
 
 The role keeps the time itself, with the monotonic clock, so a changed date does not matter. It needs neither the web nor the network role for the time and the button.
+
+## Burn-in
+
+The tiny displays are OLED. Each lit pixel becomes weaker with time, so a picture that stays leaves a dark shadow in lit areas.
+
+- **Light on black:** the pages have light letters and thin lines on a black ground. No page has a large lit area, because it would wear the display, and on a worn display it is hard to read.
+- **Movement:** every 2 minutes the picture moves by one pixel to the side, and every 6 minutes also up or down. It never loses a part. A page that fills the display has less room to move than one with a short text.
+- **Counted from the start:** a press does not bring the picture back to the same place.
+
+A test draws each page for 12 hours in all sizes: less than a third of the display is lit, and no pixel is lit for more than 80 % of the time.
+
+This does not apply to the touch screens, which are LCDs.
 
 ## Touch screens with colours
 
