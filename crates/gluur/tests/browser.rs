@@ -1138,8 +1138,12 @@ async fn a_person_chooses_the_quality() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
+    // Near the rate: this is about the choice, and a busy machine misses a picture now and then. The ranges do not touch.
     let shows = |fps: u32| {
-        format!("document.querySelector('#status').textContent.includes(', {fps} pictures')")
+        format!(
+            "Math.abs(Number(/, (\\d+) pictures/.exec(document.querySelector('#status').textContent)?.[1]) - {fps}) <= {}",
+            fps / 8 + 1
+        )
     };
     t.until(&shows(30)).await;
     t.settings("video").await;
