@@ -29,6 +29,10 @@ for i in sorted(found, key=lambda i: (packages[i]["name"], packages[i]["version"
     files = [f for f in sorted(os.listdir(folder)) if names.match(f) and os.path.isfile(os.path.join(folder, f))]
     if not files and i in data["workspace_members"]:
         files, folder = ["LICENSE"], top
+    # Letters that we took from others are a part of the program too.
+    if i in data["workspace_members"] and os.path.isfile(font := os.path.join(os.path.dirname(p["manifest_path"]), "fonts", "LICENSE")):
+        with open(font, encoding="utf-8") as t:
+            texts.setdefault(t.read().strip(), []).append("The outlines of letters from the font Inter (OFL-1.1)")
     if not files:
         if not p["license"]:
             sys.exit(f"{title}: no licence")

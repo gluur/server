@@ -1221,6 +1221,40 @@ async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_allows_the_power_buttons_on_a_touch_screen() {
+    let server = Server::with(&["--board", "sim-touch"]);
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.sees("Touch the screen to turn it on again.").await;
+    t.sees("Power buttons on the screen").await;
+    t.until("!document.querySelector('#panel-power').checked && !document.querySelector('#panel-alone').checkVisibility()")
+        .await;
+    t.js("document.querySelector('#panel-power').click()").await;
+    let file = server.dir.0.join("web/screen-power");
+    eventually("stored", || {
+        (std::fs::read_to_string(&file).unwrap_or_default() == "on\n").then_some(())
+    });
+    t.js("document.querySelector('#panel').scrollIntoView()")
+        .await;
+    t.picture("touch-screen-of-the-device").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.no_errors(&[]);
+
+    // Another device has only a small button.
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.sees("Turn it off after").await;
+    t.until("!document.querySelector('#panel-power').checkVisibility() && !document.querySelector('#panel-touch').checkVisibility()")
+        .await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_phone_fits_and_touch_works() {
     let server = Server::start();
     let mut t = Tab::open(&server, &["--touch-events=enabled"]).await;

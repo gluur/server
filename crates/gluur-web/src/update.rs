@@ -30,6 +30,17 @@ pub struct Updates {
     one: tokio::sync::Mutex<()>,
     role: Mutex<Option<oneshot::Sender<UnixStream>>>,
     used: AtomicBool,
+    /// While something is installed: how many percent of it are here.
+    pub progress: watch::Sender<Option<u8>>,
+}
+
+/// Says that nothing is installed any more, however it ended.
+struct Going<'a>(&'a watch::Sender<Option<u8>>);
+
+impl Drop for Going<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
 }
 
 /// Why there is no new version.
@@ -51,6 +62,7 @@ impl Updates {
             one: tokio::sync::Mutex::new(()),
             role: Mutex::new(None),
             used: AtomicBool::new(false),
+            progress: watch::channel(None).0,
         }
     }
 
@@ -114,9 +126,11 @@ impl Updates {
     }
 
     /// Installs an update. It starts a moment later, and then everything here ends.
+    /// `length` is what the browser says about the size, and only the screen of the device shows something of that.
     pub async fn install(
         &self,
         body: Body,
+        length: Option<u64>,
         mut alive: watch::Receiver<()>,
     ) -> Result<Installed, Failed> {
         let one = self.one.try_lock();
@@ -124,6 +138,7 @@ impl Updates {
             Ok(_) if self.info.possible => self.role().await,
             _ => None,
         };
+        let going = role.as_ref().map(|_| Going(&self.progress));
         let mut body = body.into_data_stream();
         let (mut total, mut refused) = (0, false);
         // Also when nobody takes it: the browser sends everything, and only then it hears the answer.
@@ -136,6 +151,14 @@ impl Updates {
             match next {
                 Some(Some(Ok(b))) => {
                     total += b.len() as u64;
+                    if let (Some(_), Some(length)) = (&going, length.filter(|l| *l > 0)) {
+                        let percent = Some((total * 100 / length).min(100) as u8);
+                        self.progress.send_if_modified(|p| {
+                            let new = *p != percent;
+                            *p = percent;
+                            new
+                        });
+                    }
                     if total > 2 * SIZE_MAX {
                         return Err(Failed::Problem(Problem::Form));
                     }
@@ -158,7 +181,11 @@ impl Updates {
         let mut answer = Vec::new();
         let _ = timeout(LAST, role.take(64).read_to_end(&mut answer)).await;
         match answer.split_first() {
-            Some((0, what)) => installed(what).ok_or(Failed::Busy),
+            Some((0, what)) => {
+                // Everything ends a moment later, and until then nobody should unplug the device.
+                std::mem::forget(going);
+                installed(what).ok_or(Failed::Busy)
+            }
             Some((n, _)) => {
                 let p = Problem::ALL.into_iter().find(|p| *p as u8 == *n);
                 Err(p.map_or(Failed::Busy, Failed::Problem))

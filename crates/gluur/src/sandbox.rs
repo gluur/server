@@ -200,6 +200,8 @@ pub fn is_root() -> bool {
 
 /// What every role does first.
 pub fn begin() -> io::Result<()> {
+    // The first time it looks for a faster way, and the filters do not allow that.
+    gluur_core::screen::monotonic();
     // Programs started from here can never get more rights than we have.
     rustix::thread::set_no_new_privs(true)?;
     // No memory dumps with keys in them, and other processes of the same user cannot look into this one.
@@ -270,8 +272,22 @@ fn readable_by_all(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The user, the rights and the filter are those of one thread. Another one, for example of a library, would keep the old ones.
+fn alone() -> io::Result<()> {
+    // SAFETY: this changes nothing. It only fails if there are other threads.
+    if unsafe { libc::unshare(libc::CLONE_THREAD) } != 0 {
+        return Err(io::Error::other(
+            "there are other threads, which would keep all rights",
+        ));
+    }
+    Ok(())
+}
+
 /// Gives up everything that the role does not need. There is no way back.
 pub fn enter(place: &Place, layers: Layers) -> io::Result<()> {
+    if layers != Layers::NONE {
+        alone()?;
+    }
     if is_root() {
         if let Some(root) = &place.root
             && layers.folder

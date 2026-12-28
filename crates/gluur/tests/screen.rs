@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use common::{PASSWORD, Server, a_moment, ask, eventually, has_control, lines, signal, user};
 use gluur_client::Client;
 use gluur_core::power::Computer;
-use gluur_core::screen::{Dark, Place, Seen, Setup};
+use gluur_core::screen::{Dark, Keys, Place, Seen, Setup};
 use gluur_core::video::Signal as Input;
 use gluur_screen::Keeper;
 use hyper::StatusCode;
@@ -28,6 +28,8 @@ const SIM: Seen = Seen {
     control: None,
     taken: 0,
     dark: Dark::Five,
+    keys: Keys::NONE,
+    update: None,
 };
 
 fn place() -> Place {
@@ -224,7 +226,7 @@ async fn the_time_can_be_chosen_and_stays() {
         get(&mut c).await,
         (
             StatusCode::OK,
-            json!({ "possible": true, "button": true, "minutes": 5, "works": true })
+            json!({ "possible": true, "button": true, "touch": false, "minutes": 5, "works": true, "can_press": false, "power_buttons": false })
         )
     );
     is(&server, false, 1);

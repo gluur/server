@@ -642,7 +642,11 @@
     </select>
     <p id="panel-button" class="hint">The button on the device turns it on again, and then shows the next page. It never presses a button of the computer.</p>
     <p id="panel-alone" class="hint" hidden>This device has no button for it. The screen turns on again when the address changes, when somebody takes control, and when the device restarts.</p>
+    <p id="panel-touch" class="hint" hidden>Touch the screen to turn it on again. It becomes darker after a minute.</p>
     <p id="panel-burn" class="hint" role="status" hidden>A picture that stays for a long time burns into this kind of screen (OLED).</p>
+    <div id="panel-power-part" class="choice" hidden>
+      <label><input id="panel-power" type="checkbox"><span>Power buttons on the screen<small>Anybody at the device can press power and reset of the computer there, without logging in. A finger must hold the button for 2 seconds.</small></span></label>
+    </div>
     <p id="panel-state" role="status"></p>
     <p id="panel-problem" class="problem" role="alert"></p>
   </section>

@@ -1,21 +1,28 @@
-// The tiny screen on the device: when it turns off.
+// The screen on the device: when it turns off, and whether it has buttons for the computer.
 import { call, problem } from "./api.js";
 import { get } from "./dom.js";
 
 const section = get("panel", HTMLElement);
 const choice = get("panel-minutes", HTMLSelectElement);
+const power = get("panel-power", HTMLInputElement);
+/** People can touch it. */
+let touch = false;
 const state = get("panel-state", HTMLElement);
 const wrong = get("panel-problem", HTMLElement);
 
 function hint() {
-  get("panel-burn", HTMLElement).hidden = choice.value !== "0";
+  get("panel-burn", HTMLElement).hidden = touch || choice.value !== "0";
 }
 
-/** @param {{ possible: boolean, button: boolean, minutes: number, works: boolean | null }} now */
+/** @param {{ possible: boolean, button: boolean, touch: boolean, minutes: number, works: boolean | null, can_press: boolean, power_buttons: boolean }} now */
 function show(now) {
   choice.value = String(now.minutes);
   get("panel-button", HTMLElement).hidden = !now.button;
-  get("panel-alone", HTMLElement).hidden = now.button;
+  touch = now.touch;
+  get("panel-touch", HTMLElement).hidden = !touch;
+  get("panel-alone", HTMLElement).hidden = now.button || touch;
+  get("panel-power-part", HTMLElement).hidden = !now.can_press;
+  power.checked = now.power_buttons;
   state.textContent = now.works === false ? "The screen does not answer. It may be broken or not connected." : "";
   hint();
 }
@@ -37,4 +44,11 @@ choice.addEventListener("change", async () => {
   if (r.ok) return void (wrong.textContent = "");
   await showPanel(true);
   wrong.textContent = problem(r, "The time could not be saved.");
+});
+
+power.addEventListener("change", async () => {
+  const r = await call("POST", "/api/screen", { power_buttons: power.checked });
+  if (r.ok) return void (wrong.textContent = "");
+  await showPanel(true);
+  wrong.textContent = problem(r, "That could not be saved.");
 });

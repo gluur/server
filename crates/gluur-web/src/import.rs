@@ -21,7 +21,15 @@ pub const CLOSED: &str = "setup-closed";
 /// When the tiny screen on the device turns off.
 pub const SCREEN: &str = "screen";
 
+/// Whether the touch screen on the device may press the buttons of the attached computer.
+pub const SCREEN_KEYS: &str = "screen-power";
+
 /// What is in that file.
+pub fn keys_text(on: bool) -> &'static str {
+    if on { "on\n" } else { "off\n" }
+}
+
+/// What is in the other one.
 pub fn dark_text(dark: Dark) -> String {
     format!("{}\n", dark.minutes())
 }

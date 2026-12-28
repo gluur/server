@@ -226,6 +226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-glinet"
+version = "0.1.0-dev"
+dependencies = [
+ "board-jetkvm",
+ "gluur-core",
+ "rustix",
+]
+
+[[package]]
 name = "board-gpio"
 version = "0.1.0-dev"
 dependencies = [
@@ -239,6 +248,15 @@ version = "0.1.0-dev"
 dependencies = [
  "gluur-core",
  "rustix",
+]
+
+[[package]]
+name = "board-rockchip"
+version = "0.1.0-dev"
+dependencies = [
+ "board-v4l2",
+ "cc",
+ "gluur-core",
 ]
 
 [[package]]
@@ -827,8 +845,10 @@ name = "gluur"
 version = "0.1.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "board-glinet",
  "board-gpio",
  "board-jetkvm",
+ "board-rockchip",
  "board-sg2002",
  "board-sim",
  "board-v4l2",

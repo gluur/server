@@ -6,15 +6,15 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use gluur_core::board::{
-    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, TwoSystems, VideoSource,
-    VirtualDrive,
+    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, TouchPanel, TwoSystems,
+    VideoSource, VirtualDrive,
 };
 
 use gluur_update::systems::Systems;
-use tiny_screen::{Controller, I2c, Paged, Panel};
+use tiny_screen::{Controller, Framebuffer, I2c, Paged, Panel, Turn};
 
 use crate::Options;
-use crate::screen::{AnyDisplay, Wanted, Wiring};
+use crate::screen::{AnyDisplay, Glass, Tiny, Wanted, Wiring};
 
 /// A chip that protects video packets.
 pub struct Crypto {
@@ -30,6 +30,14 @@ pub struct Simulated {
     pub input: Box<dyn InputSink>,
     /// `None`: the board has no power control.
     pub buttons: Option<Box<dyn PowerButtons>>,
+}
+
+/// A screen with colours that is open.
+pub struct OpenGlass {
+    pub display: AnyDisplay,
+    /// Of the glass itself, whichever way the picture is turned.
+    pub glass: (u16, u16),
+    pub turn: Turn,
 }
 
 /// What the starting process and the roles need to know about a board.
@@ -108,10 +116,20 @@ pub trait Board: Sync {
     }
 
     /// Opens it, and sends nothing yet.
-    fn display(&self, wiring: &Wiring, _options: &Options) -> io::Result<AnyDisplay> {
+    fn display(&self, wiring: &Tiny, _options: &Options) -> io::Result<AnyDisplay> {
         let to = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", wiring.bus.display()));
         let i2c = I2c::open(&wiring.bus, wiring.address).map_err(to)?;
-        Ok(Box::new(Paged::new(i2c, wiring.panel)?))
+        Ok(AnyDisplay::Tiny(Box::new(Paged::new(i2c, wiring.panel)?)))
+    }
+
+    /// Opens a screen with colours, and shows nothing yet.
+    fn glass(&self, _glass: &Glass, _options: &Options) -> io::Result<OpenGlass> {
+        Err(io::Error::other("this board has no screen with colours"))
+    }
+
+    /// The fingers on that screen. They reach the attached computer only if an administrator allows it.
+    fn touch(&self, _options: &Options) -> io::Result<Box<dyn TouchPanel>> {
+        board_gpio::open_touch()
     }
 
     /// The button that wakes the tiny screen. It never does anything with the attached computer.
@@ -137,12 +155,14 @@ pub trait Board: Sync {
 /// `None`: there is no such board.
 pub fn find(name: &str) -> Option<&'static dyn Board> {
     match name {
-        "sim" => Some(&Sim { bare: false }),
-        "sim-lite" => Some(&Sim { bare: true }),
+        "sim" => Some(&Sim::Whole),
+        "sim-lite" => Some(&Sim::Bare),
+        "sim-touch" => Some(&Sim::Touch),
         "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002 { bare: false }),
         "nanokvm-lite" => Some(&Sg2002 { bare: true }),
         "raspberry-pi" => Some(&RaspberryPi),
         "jetkvm" => Some(&JetKvm),
+        "comet-poe" => Some(&Comet),
         "pikvm-v3" => Some(&PIKVM_V3),
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
         "pikvm-v4-plus" => Some(&PIKVM_V4_PLUS),
@@ -164,9 +184,13 @@ pub fn systems(options: &Options) -> Option<io::Result<Systems>> {
 
 // ---- The simulated computer ----
 
-struct Sim {
+#[derive(PartialEq)]
+enum Sim {
+    Whole,
     /// Without power control and display, as the NanoKVM Lite.
-    bare: bool,
+    Bare,
+    /// With a touch screen with colours, as the JetKVM.
+    Touch,
 }
 
 fn sim_folder(options: &Options) -> PathBuf {
@@ -187,7 +211,7 @@ impl Board for Sim {
     }
 
     fn has_power(&self) -> bool {
-        !self.bare
+        *self != Sim::Bare
     }
 
     fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
@@ -197,14 +221,20 @@ impl Board for Sim {
     }
 
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
-        if self.bare {
+        if *self == Sim::Bare {
             return no_screen(wanted);
         }
         if wanted.on == Some(false) {
             return Ok(None);
         }
+        if *self == Sim::Touch {
+            return Ok(Some(Wiring::Colors(Glass {
+                upside_down: wanted.upside_down == Some(true),
+                size: wanted.size.unwrap_or((300, 240)),
+            })));
+        }
         let (width, height) = wanted.size.unwrap_or((128, 64));
-        Ok(Some(Wiring {
+        Ok(Some(Wiring::Tiny(Tiny {
             panel: panel(Controller::Ssd1306, width, height)?,
             bus: "the simulator".into(),
             address: 0,
@@ -212,13 +242,28 @@ impl Board for Sim {
                 device: "sim".into(),
                 code: 0,
             }),
-        }))
+        })))
     }
 
-    fn display(&self, wiring: &Wiring, options: &Options) -> io::Result<AnyDisplay> {
+    fn display(&self, wiring: &Tiny, options: &Options) -> io::Result<AnyDisplay> {
         let p = &wiring.panel;
         let sim = sim_folder(options);
-        Ok(Box::new(board_sim::display(&sim, p.width, p.height)?))
+        let display = board_sim::display(&sim, p.width, p.height)?;
+        Ok(AnyDisplay::Tiny(Box::new(display)))
+    }
+
+    fn glass(&self, glass: &Glass, options: &Options) -> io::Result<OpenGlass> {
+        let (w, h) = glass.size;
+        let display = board_sim::color_display(&sim_folder(options), w, h)?;
+        Ok(OpenGlass {
+            display: AnyDisplay::Colors(Box::new(display)),
+            glass: glass.size,
+            turn: Turn::No,
+        })
+    }
+
+    fn touch(&self, options: &Options) -> io::Result<Box<dyn TouchPanel>> {
+        Ok(Box::new(board_sim::touch(&sim_folder(options))?))
     }
 
     fn device_button(
@@ -371,7 +416,7 @@ impl Board for Sg2002 {
             // down, and they are 4 to 7. Nobody has seen the display of a Cube yet.
             (panel.upside_down, panel.first_page) = (true, 0);
         }
-        Ok(Some(Wiring {
+        Ok(Some(Wiring::Tiny(Tiny {
             panel: turned(panel, wanted)?,
             bus: "/dev/i2c-5".into(),
             address,
@@ -379,7 +424,7 @@ impl Board for Sg2002 {
                 device: "gpio-keys".into(),
                 code: 431,
             }),
-        }))
+        })))
     }
 
     fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
@@ -419,6 +464,7 @@ impl Board for RaspberryPi {
         board_v4l2::open(board_v4l2::Settings {
             device: options.video_input.clone(),
             software: options.software_encoder,
+            encoder: None,
             rate: options.rate,
         })
     }
@@ -462,13 +508,13 @@ impl Board for RaspberryPi {
             return Ok(None);
         };
         let (width, height) = wanted.size.unwrap_or((128, 64));
-        Ok(Some(Wiring {
+        Ok(Some(Wiring::Tiny(Tiny {
             panel: turned(panel(controller, width, height)?, wanted)?,
             // Pins 3 and 5 of the header.
             bus: wanted.bus.clone().unwrap_or_else(|| "/dev/i2c-1".into()),
             address: wanted.address.unwrap_or(0x3c),
             button: wanted.button.clone(),
-        }))
+        })))
     }
 
     fn shared_buttons(&self, lines: OwnedFd, options: &Options) -> Option<Box<dyn PowerButtons>> {
@@ -489,9 +535,63 @@ impl Board for RaspberryPi {
 
 // ---- The JetKVM, with an open kernel ----
 
+/// Also for the PicoKVM of Luckfox, which has the same parts.
 struct JetKvm;
 
 impl Board for JetKvm {
+    fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
+        let changed = Wanted {
+            on: None,
+            upside_down: None,
+            ..wanted.clone()
+        };
+        if changed != Wanted::default() {
+            let text = "the display of this board is known, so it needs only --screen on or off and --screen-upside-down";
+            return Err(text.into());
+        }
+        if wanted.on == Some(false) {
+            return Ok(None);
+        }
+        Ok(Some(Wiring::Colors(Glass {
+            upside_down: wanted.upside_down == Some(true),
+            size: (300, 240),
+        })))
+    }
+
+    /// The two devices have another glass, and it is built in another way round. The kernel knows its size. Where the facts are from:
+    /// `notes/screen.md`.
+    fn glass(&self, glass: &Glass, _options: &Options) -> io::Result<OpenGlass> {
+        let f = Framebuffer::open(
+            std::path::Path::new("/dev/fb0"),
+            std::path::Path::new("/sys/class/graphics/fb0"),
+            std::path::Path::new("/sys/class/backlight/backlight"),
+        )?;
+        let size = f.glass();
+        let turn = if size.0 == size.1 {
+            Turn::Half
+        } else {
+            Turn::ThreeQuarters
+        };
+        let turn = if glass.upside_down {
+            turn.upside_down()
+        } else {
+            turn
+        };
+        let f = f.turned(turn);
+        if f.size().1 != 240 || f.size().0 < 240 {
+            return Err(io::Error::other(format!(
+                "nobody made pages for {}x{} pixels",
+                f.size().0,
+                f.size().1
+            )));
+        }
+        Ok(OpenGlass {
+            display: AnyDisplay::Colors(Box::new(f)),
+            glass: size,
+            turn,
+        })
+    }
+
     fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
         RaspberryPi.video(options)
     }
@@ -525,6 +625,61 @@ impl Board for JetKvm {
         let line = options.serial_line.as_deref();
         let line = line.unwrap_or(std::path::Path::new(board_jetkvm::LINE));
         Ok(Box::new(board_jetkvm::atx::Buttons::open(line)?))
+    }
+}
+
+// ---- The GL.iNet Comet PoE, with an open kernel ----
+
+struct Comet;
+
+impl Board for Comet {
+    fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
+        let encoder = if options.software_encoder {
+            None
+        } else {
+            board_rockchip::open()
+                .inspect(|_| gluur_core::log!("video: encoder of the RV1126B"))
+                .inspect_err(|e| gluur_core::log!("video: {e}"))
+                .ok()
+        };
+        board_v4l2::open(board_v4l2::Settings {
+            device: options.video_input.clone(),
+            software: options.software_encoder,
+            encoder,
+            rate: options.rate,
+        })
+    }
+
+    fn video_requests(&self) -> &'static [u32] {
+        const FIRST: usize = board_v4l2::REQUESTS.len();
+        const COUNT: usize = FIRST + board_rockchip::REQUESTS.len();
+        const ALL: [u32; COUNT] = {
+            let mut all = [0; COUNT];
+            let mut i = 0;
+            while i < COUNT {
+                all[i] = if i < FIRST {
+                    board_v4l2::REQUESTS[i]
+                } else {
+                    board_rockchip::REQUESTS[i - FIRST]
+                };
+                i += 1;
+            }
+            all
+        };
+        &ALL
+    }
+
+    fn shares_buttons(&self) -> bool {
+        true
+    }
+
+    fn shared_buttons(&self, line: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        Some(Box::new(board_glinet::Buttons::from_fd(line)))
+    }
+
+    /// The extension has a number on USB, so nobody needs to say that it is there.
+    fn buttons(&self, _options: &Options) -> io::Result<Box<dyn PowerButtons>> {
+        Ok(Box::new(board_glinet::Buttons::open()?))
     }
 }
 
@@ -688,7 +843,7 @@ impl Board for PiKvm {
         if wanted.on == Some(false) {
             return Ok(None);
         }
-        Ok(Some(Wiring {
+        Ok(Some(Wiring::Tiny(Tiny {
             panel: turned(
                 Panel {
                     upside_down: self.upside_down,
@@ -700,7 +855,7 @@ impl Board for PiKvm {
             address: 0x3c,
             // None is described.
             button: None,
-        }))
+        })))
     }
 }
 
@@ -723,7 +878,38 @@ mod tests {
             assert!(b.crypto().is_some_and(|c| !c.requests.is_empty()), "{name}");
         }
         let none = Wanted::default();
-        let at = |name: &str, w: &Wanted| find(name).unwrap().screen(name, w);
+        let at = |name: &str, w: &Wanted| {
+            let screen = find(name).unwrap().screen(name, w)?;
+            Ok::<_, String>(screen.map(|s| match s {
+                Wiring::Tiny(t) => t,
+                Wiring::Colors(_) => panic!("{name} has colours"),
+            }))
+        };
+        for name in ["jetkvm", "sim-touch"] {
+            let screen = |w: &Wanted| find(name).unwrap().screen(name, w);
+            for turned in [None, Some(false), Some(true)] {
+                let w = Wanted {
+                    upside_down: turned,
+                    ..none.clone()
+                };
+                let size = (300, 240);
+                let upside_down = turned == Some(true);
+                assert_eq!(
+                    screen(&w),
+                    Ok(Some(Wiring::Colors(Glass { upside_down, size })))
+                );
+            }
+            let off = Wanted {
+                on: Some(false),
+                ..none.clone()
+            };
+            assert_eq!(screen(&off), Ok(None));
+        }
+        let page = Wanted {
+            first_page: Some(0),
+            ..none.clone()
+        };
+        assert!(find("jetkvm").unwrap().screen("jetkvm", &page).is_err());
         for (name, address, size) in [
             ("nanokvm-cube", 0x3d, (128, 64)),
             ("nanokvm-pcie", 0x3c, (64, 32)),
@@ -807,11 +993,11 @@ mod tests {
         ] {
             let b = find(name).unwrap();
             let pins = b.pins().unwrap();
-            let at = |p: Option<board_gpio::Pin>| p.map(|p| (p.number, p.low));
-            assert_eq!(at(pins.power), Some((23, false)));
-            assert_eq!(at(pins.reset), Some((27, false)));
-            assert_eq!(at(pins.light), Some((light, false)));
-            let w = b.screen(name, &none).unwrap().unwrap();
+            let pin = |p: Option<board_gpio::Pin>| p.map(|p| (p.number, p.low));
+            assert_eq!(pin(pins.power), Some((23, false)));
+            assert_eq!(pin(pins.reset), Some((27, false)));
+            assert_eq!(pin(pins.light), Some((light, false)));
+            let w = at(name, &none).unwrap().unwrap();
             assert_eq!(
                 (w.address, w.panel.width, w.panel.height),
                 (0x3c, 128, height)

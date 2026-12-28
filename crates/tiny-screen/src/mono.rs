@@ -73,7 +73,7 @@ impl Mono {
             }
             lines.extend(line);
         }
-        png(w as u32, h as u32, &lines)
+        png(w as u32, h as u32, [1, 0], &lines)
     }
 
     fn place(&self, x: i32, y: i32) -> Option<(usize, u8)> {
@@ -122,7 +122,8 @@ impl fmt::Debug for Mono {
 }
 
 /// Grey with one bit, and not compressed: these pictures are small, and so nothing else is needed for it.
-fn png(width: u32, height: u32, lines: &[u8]) -> Vec<u8> {
+/// `kind`: the bits of each part, and the type of the colours.
+pub(crate) fn png(width: u32, height: u32, kind: [u8; 2], lines: &[u8]) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut part = |name: &[u8; 4], data: &[u8]| {
         out.extend((data.len() as u32).to_be_bytes());
@@ -133,7 +134,7 @@ fn png(width: u32, height: u32, lines: &[u8]) -> Vec<u8> {
         out.extend(sum.to_be_bytes());
     };
     let mut head = [width.to_be_bytes(), height.to_be_bytes()].concat();
-    head.extend([1, 0, 0, 0, 0]);
+    head.extend([kind[0], kind[1], 0, 0, 0]);
     part(b"IHDR", &head);
     let mut data = vec![0x78, 0x01];
     let mut blocks = lines.chunks(0xffff).peekable();

@@ -16,7 +16,7 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Virtual drive:** upload a CD or disk image and start the computer from it.
 - **Users:** a password and permissions for each user, with optional passkeys and two-factor authentication.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
-- **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button. It turns off after a time that you choose.
+- **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button, or on a touch screen with colours. It turns off after a time that you choose.
 - **Updates:** the page tells you about a new version. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
@@ -30,8 +30,8 @@ The picture passes only open code on its way from the drivers to the browser, wh
 | Part | NanoKVM Cube and PCIe | Raspberry Pi 4 and PiKVM |
 |---|---|---|
 | Firmware of the HDMI chip | Closed, stored in the chip | Depends on the HAT or capture stick |
-| Capture and encoder drivers | Open, in [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) | Open, in Linux |
-| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg2002/tree/main/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead |
+| Capture and encoder drivers | Open, in [gluur/linux-sg200x](https://github.com/gluur/linux-sg200x) | Open, in Linux |
+| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg200x/tree/linux-5.10/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead |
 | Control of capture and encoding | Written by us, in `crates/board-sg2002` | Written by us, in `crates/board-v4l2` |
 | WebRTC, server, and page | Written by us, with open libraries | The same |
 
@@ -75,13 +75,13 @@ You need no KVM device for this. The simulated computer shows what you type and 
 
 To stop the server, press <kbd>Ctrl</kbd>+<kbd>C</kbd>. To begin again from the setup, delete `/tmp/gluur`.
 
-The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, `sim-network.log` for the network settings, and `sim-display.png` for the screen on the device. To press the button of that screen, run `echo > /tmp/gluur/sim/sim-key`. The simulator never changes the network of your PC.
+The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, `sim-network.log` for the network settings, and `sim-display.png` for the screen on the device. To press the button of that screen, run `echo > /tmp/gluur/sim/sim-key`. With `--board sim-touch` there is a touch screen with colours: `echo '150 200' > /tmp/gluur/sim/sim-touch` puts a finger on it, and `echo up` lifts it. The simulator never changes the network of your PC.
 
 ## Running it on a device
 
 | Board | Value of `--board` | What it needs |
 |---|---|---|
-| NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg2002](https://github.com/gluur/linux-sg2002) |
+| NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg200x](https://github.com/gluur/linux-sg200x) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
 | NanoKVM Lite (never tried) | `nanokvm-lite` | The same. Without power buttons and display |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
@@ -124,7 +124,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Updates of the server and the way back | No | Yes, with test keys |
 | Updates of the whole system and the way back | No | Yes, with test keys |
 | Looking for updates | No | Yes, with a simulated site |
-| Screen on the device and its button | No | Yes, with a simulated display on a simulated bus |
+| Screen on the device and its button | No | Yes, with a simulated display on a simulated bus. The touch screens with colours only in the simulator |
 | Passkeys | No | Yes, with a simulated security key |
 
 These limits are known:
@@ -147,7 +147,7 @@ These limits are known:
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |
 | `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
-| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, and the simulated board |
+| `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-glinet`, `crates/board-rockchip`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, the power extension and the video encoder of the GL.iNet Comet, and the simulated board |
 | `page` | The web page, which is built into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |
@@ -191,5 +191,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 ## License
 
 Gluur is available under the [BSD 3-Clause License](LICENSE).
+
+The letters on touch screens with colours are outlines from the font Inter, under the [SIL Open Font License 1.1](crates/tiny-screen/fonts/LICENSE).
 
 The copy of `dimpl` is under the MIT License or the Apache License 2.0, as described in [vendor](vendor/README.md).

@@ -952,7 +952,10 @@ async fn update(
     if !permit.is_some_and(|p| app.auth.is_permitted(p, &who.id)) {
         return Err(Denied::Wrong.into());
     }
-    let (version, system) = match app.updates.install(body, who.alive.clone()).await? {
+    let length = headers.get(header::CONTENT_LENGTH);
+    let length = length.and_then(|v| v.to_str().ok()?.parse().ok());
+    let done = app.updates.install(body, length, who.alive.clone()).await;
+    let (version, system) = match done? {
         Installed::Server(v) => {
             who.log(&format!("installed version {v}, which starts now"));
             (v, false)
@@ -1017,14 +1020,15 @@ async fn go_back(
 /// When the tiny screen on the device turns off, in minutes. 0 is never.
 async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
     let p = &app.panel;
-    let info = json!({ "possible": p.is_possible(), "button": p.button, "minutes": p.dark().minutes(), "works": p.works() });
+    let info = json!({ "possible": p.is_possible(), "button": p.button, "touch": p.touch, "minutes": p.dark().minutes(), "works": p.works(), "can_press": p.can_press, "power_buttons": p.may_press() });
     Ok(Json(info).into_response())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewScreen {
-    minutes: u8,
+    minutes: Option<u8>,
+    power_buttons: Option<bool>,
 }
 
 async fn new_screen(
@@ -1035,8 +1039,29 @@ async fn new_screen(
     if !app.panel.is_possible() {
         return Err(Refusal(StatusCode::CONFLICT, "no-screen", None));
     }
-    let dark = Dark::from_minutes(b.minutes);
-    let dark = dark.ok_or(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None))?;
+    let wrong = Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None);
+    if b.minutes.is_none() && b.power_buttons.is_none() {
+        return Err(wrong);
+    }
+    let dark = match b.minutes.map(Dark::from_minutes) {
+        Some(None) => return Err(wrong),
+        d => d.flatten(),
+    };
+    if let Some(on) = b.power_buttons {
+        if !app.panel.can_press {
+            return Err(Refusal(StatusCode::CONFLICT, "no-touch", None));
+        }
+        let saved = app.panel.allow_press(on);
+        saved.map_err(|_| Refusal::from(Denied::Storage))?;
+        who.log(if on {
+            "allows the power buttons on the screen of the device"
+        } else {
+            "removes the power buttons from the screen of the device"
+        });
+    }
+    let Some(dark) = dark else {
+        return Ok(Json(json!({})).into_response());
+    };
     app.panel
         .set(dark)
         .map_err(|_| Refusal::from(Denied::Storage))?;

@@ -9,20 +9,47 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gluur_core::board::DeviceButton;
+use gluur_core::board::{DeviceButton, Touch, TouchPanel};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::link::{self, Inbox};
-use gluur_core::screen::{Place, Seen, Works};
-use gluur_screen::Keeper;
+use gluur_core::power::Press;
+use gluur_core::screen::{FromScreen, Place, Seen, monotonic};
+use gluur_screen::{Keeper, Light, Scene, Touched};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use tiny_screen::{Display, Mono, Panel};
+use tiny_screen::{Colors, Display, Mono, Panel, Turn};
 
 use crate::Options;
 use crate::sandbox::{self, Role};
 
-/// How a display is connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wiring {
+pub enum Wiring {
+    Tiny(Tiny),
+    Colors(Glass),
+}
+
+impl Wiring {
+    /// It has a button.
+    pub fn has_button(&self) -> bool {
+        matches!(self, Wiring::Tiny(t) if t.button.is_some())
+    }
+
+    /// Fingers can do something there.
+    pub fn is_touched(&self) -> bool {
+        matches!(self, Wiring::Colors(_))
+    }
+}
+
+/// A touch screen with colours that the kernel drives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glass {
+    pub upside_down: bool,
+    /// Of the picture. A board that asks its kernel does not need it.
+    pub size: (u16, u16),
+}
+
+/// How a monochrome display is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tiny {
     pub panel: Panel,
     pub bus: PathBuf,
     pub address: u8,
@@ -43,13 +70,71 @@ pub struct Wanted {
     pub button: Option<board_gpio::ButtonAt>,
 }
 
-pub type AnyDisplay = Box<dyn Display<Picture = Mono>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    Mono(Mono),
+    Colors(Colors),
+}
+
+pub enum AnyDisplay {
+    Tiny(Box<dyn Display<Picture = Mono>>),
+    Colors(Box<dyn Display<Picture = Colors>>),
+}
+
+impl Display for AnyDisplay {
+    type Picture = Picture;
+
+    fn show(&mut self, picture: &Picture) -> io::Result<()> {
+        match (self, picture) {
+            (AnyDisplay::Tiny(d), Picture::Mono(p)) => d.show(p),
+            (AnyDisplay::Colors(d), Picture::Colors(p)) => d.show(p),
+            _ => Err(io::Error::other("a picture for another display")),
+        }
+    }
+
+    fn power(&mut self, on: bool) -> io::Result<()> {
+        match self {
+            AnyDisplay::Tiny(d) => d.power(on),
+            AnyDisplay::Colors(d) => d.power(on),
+        }
+    }
+
+    fn contrast(&mut self, level: u8) -> io::Result<()> {
+        match self {
+            AnyDisplay::Tiny(d) => d.contrast(level),
+            AnyDisplay::Colors(d) => d.contrast(level),
+        }
+    }
+}
 
 /// Everything of this role that is open. A part that could not be opened is not there.
 pub struct Parts {
     pub display: Option<AnyDisplay>,
+    /// Of the picture.
     pub size: (u16, u16),
     pub button: Option<Box<dyn DeviceButton>>,
+    pub fingers: Option<Fingers>,
+    /// It is a touch screen with colours.
+    pub colors: bool,
+}
+
+/// A touch screen, and how a place on its glass becomes one in the picture.
+pub struct Fingers {
+    panel: Box<dyn TouchPanel>,
+    glass: (i32, i32),
+    turn: Turn,
+}
+
+impl Fingers {
+    fn next(&mut self) -> io::Result<Option<Touch>> {
+        Ok(self.panel.next()?.map(|t| match t {
+            Touch::At(x, y) => {
+                let (x, y) = self.turn.point((x, y), self.glass);
+                Touch::At(x, y)
+            }
+            t => t,
+        }))
+    }
 }
 
 /// Opens both. The log says what is missing.
@@ -57,6 +142,33 @@ pub fn open(options: &Options) -> Option<Parts> {
     let wiring = options.screen.as_ref()?;
     let there = |what: &str, e: io::Error| gluur_core::log!("screen: no {what}: {e}");
     let hardware = options.hardware();
+    let wiring = match wiring {
+        Wiring::Tiny(t) => t,
+        Wiring::Colors(g) => {
+            let glass = hardware.glass(g, options);
+            let glass = glass.map_err(|e| there("display", e)).ok();
+            let fingers = glass.as_ref().and_then(|g| {
+                let panel = hardware.touch(options);
+                let panel = panel.map_err(|e| there("touch on the display", e)).ok()?;
+                Some(Fingers {
+                    panel,
+                    glass: (g.glass.0.into(), g.glass.1.into()),
+                    turn: g.turn,
+                })
+            });
+            let size = glass.as_ref().map_or(g.size, |g| match g.turn {
+                Turn::Quarter | Turn::ThreeQuarters => (g.glass.1, g.glass.0),
+                Turn::No | Turn::Half => g.glass,
+            });
+            return Some(Parts {
+                display: glass.map(|g| g.display),
+                size,
+                button: None,
+                fingers,
+                colors: true,
+            });
+        }
+    };
     let display = hardware.display(wiring, options);
     let button = wiring
         .button
@@ -66,6 +178,8 @@ pub fn open(options: &Options) -> Option<Parts> {
         display: display.map_err(|e| there("display", e)).ok(),
         size: (wiring.panel.width, wiring.panel.height),
         button: button.and_then(|b| b.map_err(|e| there("button for the display", e)).ok()),
+        fingers: None,
+        colors: false,
     })
 }
 
@@ -216,13 +330,99 @@ const LONGEST: Duration = Duration::from_secs(300);
 /// The page that says for how long somebody has control becomes old.
 const MINUTES: Duration = Duration::from_secs(10);
 
+/// Not as bright as it can be: at night it stands beside somebody. JetKVM and Luckfox begin with a quarter and a third.
+const BRIGHT: u8 = 80;
+const DIM: u8 = 16;
+
+/// Decides what is there, for both kinds of screens.
+enum Brain {
+    Tiny(Keeper),
+    Colors {
+        touched: Touched,
+        /// Drawing takes longer than to find out that nothing is new.
+        last: Option<Box<(Scene, Colors)>>,
+    },
+}
+
+impl Brain {
+    fn work(&mut self, now: Instant) -> Option<Press> {
+        match self {
+            Brain::Tiny(k) => {
+                k.work(now);
+                None
+            }
+            Brain::Colors { touched, .. } => touched.work(now),
+        }
+    }
+
+    fn light(&self, now: Instant) -> Light {
+        match self {
+            Brain::Tiny(k) if k.is_on() => Light::Bright,
+            Brain::Tiny(_) => Light::Off,
+            Brain::Colors { touched, .. } => touched.light(now),
+        }
+    }
+
+    fn picture(&mut self, (w, h): (u16, u16), now: Instant) -> Picture {
+        match self {
+            Brain::Tiny(k) => Picture::Mono(gluur_screen::draw(k, w, h, now)),
+            Brain::Colors { touched, last } => {
+                let scene = touched.scene(now);
+                let picture = match last.take() {
+                    Some(l) if l.0 == scene => l.1,
+                    _ => gluur_screen::paint(&scene, w, h),
+                };
+                *last = Some(Box::new((scene, picture.clone())));
+                Picture::Colors(picture)
+            }
+        }
+    }
+
+    /// When there is something to do without any news.
+    fn next(&self, now: Instant) -> Option<Instant> {
+        match self {
+            Brain::Tiny(k) => {
+                let minutes = k.is_on().then(|| now + MINUTES);
+                [k.end(), minutes].into_iter().flatten().min()
+            }
+            Brain::Colors { touched, .. } => {
+                let next = [touched.end(now), touched.next_picture(now)];
+                next.into_iter().flatten().min()
+            }
+        }
+    }
+
+    fn place(&mut self, place: Place, now: Instant) {
+        match self {
+            Brain::Tiny(k) => k.place(place, now),
+            Brain::Colors { touched, .. } => touched.place(place, now),
+        }
+    }
+
+    fn alone(&mut self, now: Instant) {
+        match self {
+            Brain::Tiny(k) => k.alone(),
+            Brain::Colors { touched, .. } => touched.alone(now),
+        }
+    }
+
+    fn seen(&mut self, seen: Seen, first: bool, now: Instant) {
+        match self {
+            Brain::Tiny(k) => k.seen(seen, first, now),
+            Brain::Colors { touched, .. } => touched.seen(seen, first, now),
+        }
+    }
+}
+
 /// Brings the display to what it should show.
 struct Shown {
     display: Option<AnyDisplay>,
     size: (u16, u16),
     /// `None`: not known.
     on: Option<bool>,
-    picture: Option<Mono>,
+    picture: Option<Picture>,
+    /// How bright it was made. Only a screen with colours has more than one level.
+    light: Light,
     /// `None`: nothing was tried.
     works: Option<bool>,
     next_try: Option<Instant>,
@@ -237,31 +437,38 @@ impl Shown {
             size,
             on: None,
             picture: None,
+            light: Light::Off,
             next_try: None,
             pause: RETRY,
         }
     }
 
-    fn work(&mut self, keeper: &Keeper, now: Instant) {
+    fn work(&mut self, brain: &mut Brain, now: Instant) {
         if self.next_try.is_some_and(|t| now < t) {
             return;
         }
         let Some(d) = &mut self.display else { return };
-        let picture = keeper
-            .is_on()
-            .then(|| gluur_screen::draw(keeper, self.size.0, self.size.1, now));
-        if self.on.is_some() && self.on == Some(picture.is_some()) && self.picture == picture {
+        let light = brain.light(now);
+        let picture = (light != Light::Off).then(|| brain.picture(self.size, now));
+        let is = self.on == Some(picture.is_some());
+        if is && self.light == light && self.picture == picture {
             return;
         }
-        let on = &mut self.on;
+        let levels = matches!(d, AnyDisplay::Colors(_));
+        let (on, shown, was) = (&mut self.on, &mut self.picture, &mut self.light);
         let mut change = || -> io::Result<()> {
             // The first command shows whether something answers.
             if on.is_none() || picture.is_none() {
                 d.power(false)?;
                 *on = Some(false);
             }
+            if levels && light != Light::Off && *was != light {
+                d.contrast(if light == Light::Dim { DIM } else { BRIGHT })?;
+            }
             if let Some(p) = &picture {
-                d.show(p)?;
+                if shown.as_ref() != Some(p) {
+                    d.show(p)?;
+                }
                 if *on != Some(true) {
                     d.power(true)?;
                     *on = Some(true);
@@ -275,13 +482,14 @@ impl Shown {
                     gluur_core::log!("screen: the display answers");
                 }
                 (self.works, self.next_try, self.pause) = (Some(true), None, RETRY);
-                self.picture = picture;
+                (self.picture, self.light) = (picture, light);
             }
             Err(e) => {
                 if self.works != Some(false) {
                     gluur_core::log!("screen: no display answers: {e}");
                 }
                 (self.on, self.picture, self.works) = (None, None, Some(false));
+                self.light = Light::Off;
                 self.next_try = Some(now + self.pause);
                 self.pause = (2 * self.pause).min(LONGEST);
             }
@@ -308,33 +516,55 @@ struct Web {
     told: Option<bool>,
 }
 
+/// Passes on what somebody at the touch screen wants. The web role decides whether that is allowed.
+fn ask(web: &mut Option<Web>, press: Option<Press>) {
+    if let (Some(w), Some(press)) = (web, press) {
+        gluur_core::log!("screen: somebody at the device asks for a {press:?} press");
+        let _ = link::send(
+            &mut w.socket,
+            &FromScreen::Press {
+                press,
+                at: monotonic(),
+            },
+        );
+    }
+}
+
 /// Runs until the starting process goes away. The time and the button do not depend on any other role.
 pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()> {
     let port = options.listen.port();
-    let mut keeper = Keeper::new(port, Instant::now()).with_minute(options.screen_minute);
+    let start = Instant::now();
+    let keeper = Keeper::new(port, start).with_minute(options.screen_minute);
+    let mut brain = if parts.colors {
+        Brain::Colors {
+            touched: Touched::new(keeper, parts.size, start),
+            last: None,
+        }
+    } else {
+        Brain::Tiny(keeper)
+    };
     let mut shown = Shown::new(parts.display, parts.size);
     let mut button = parts.button;
+    let mut fingers = parts.fingers;
     let mut web: Option<Web> = None;
     loop {
         let now = Instant::now();
-        keeper.work(now);
-        shown.work(&keeper, now);
+        let press = brain.work(now);
+        ask(&mut web, press);
+        shown.work(&mut brain, now);
         if let (Some(w), Some(works)) = (&mut web, shown.works)
             && w.told != Some(works)
         {
             w.told = Some(works);
             // Only a few bytes, so there is always room, and a closed link shows below.
-            let _ = link::send(&mut w.socket, &Works(works));
+            let _ = link::send(&mut w.socket, &FromScreen::Works(works));
         }
 
-        let mut next = keeper.end();
-        if keeper.is_on() {
-            let soon = now + MINUTES;
-            next = Some(next.map_or(soon, |t| t.min(soon)));
-        }
-        if let Some(t) = shown.next_try {
-            next = Some(next.map_or(t, |n| n.min(t)));
-        }
+        // A display that does not answer needs no pictures before the next try.
+        let next = match shown.next_try {
+            Some(t) => Some(t),
+            None => brain.next(now),
+        };
         let timeout = next.map(|t| {
             // A little later, so that the time is really over.
             let d = t.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
@@ -347,6 +577,8 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
         fds.extend(web.iter().map(|w| PollFd::new(&w.socket, PollFlags::IN)));
         let pressed = button.as_ref().map(|b| b.fd());
         fds.extend(pressed.iter().map(|b| PollFd::new(b, PollFlags::IN)));
+        let touched = fingers.as_ref().map(|f| f.panel.fd());
+        fds.extend(touched.iter().map(|f| PollFd::new(f, PollFlags::IN)));
         match poll(&mut fds, timeout.as_ref()) {
             Err(rustix::io::Errno::INTR) => continue,
             r => r?,
@@ -361,13 +593,42 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
                 match b.next() {
                     Ok(Some(true)) => {
                         shown.hurry();
-                        keeper.press(now);
+                        if let Brain::Tiny(k) = &mut brain {
+                            k.press(now);
+                        }
                     }
                     Ok(Some(false)) => {}
                     Ok(None) => break,
                     Err(e) => {
                         gluur_core::log!("screen: the button is gone: {e}");
                         button = None;
+                        break;
+                    }
+                }
+            }
+        }
+        // Before the time counts at the start of the next round, see `Touched::touch`.
+        if fingers.is_some()
+            && ready.last() == Some(&true)
+            && let Some(f) = &mut fingers
+        {
+            loop {
+                match f.next() {
+                    Ok(Some(touch)) => {
+                        shown.hurry();
+                        if let Brain::Colors { touched, .. } = &mut brain {
+                            let press = touched.touch(touch, now);
+                            ask(&mut web, press);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        gluur_core::log!("screen: the touch screen is gone: {e}");
+                        // No finger may hold a key for ever.
+                        if let Brain::Colors { touched, .. } = &mut brain {
+                            touched.touch(Touch::Lost, now);
+                        }
+                        fingers = None;
                         break;
                     }
                 }
@@ -380,7 +641,7 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
             loop {
                 match w.inbox.next() {
                     Ok(Some(seen)) => {
-                        keeper.seen(seen, std::mem::take(&mut w.first), now);
+                        brain.seen(seen, std::mem::take(&mut w.first), now);
                     }
                     Ok(None) => break,
                     Err(e) => {
@@ -392,7 +653,7 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
             }
             if gone {
                 web = None;
-                keeper.alone();
+                brain.alone(now);
             }
         }
         if ready[0] {
@@ -409,7 +670,7 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
                         told: None,
                     });
                 }
-                Some(ToRole::Place(p)) => keeper.place(p, now),
+                Some(ToRole::Place(p)) => brain.place(p, now),
                 Some(_) => {}
             }
         }
@@ -425,6 +686,10 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
         .screen
         .clone()
         .ok_or_else(|| io::Error::other("this board has no display, see --screen"))?;
+    let wiring = match wiring {
+        Wiring::Tiny(t) => t,
+        Wiring::Colors(_) => return test_colors(seconds, options),
+    };
     // Nothing here is about the video.
     let options = &Options {
         video: false,
@@ -444,7 +709,7 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
             first_page,
             ..wiring.panel
         };
-        let one = Wiring {
+        let one = Tiny {
             panel,
             ..wiring.clone()
         };
@@ -477,7 +742,7 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
     say!("info  {w}x{h} at 0x{:02x} on {bus}", wiring.address);
     for (i, (first, display)) in displays.iter_mut().enumerate() {
         let sign = format!("F{first}");
-        let picture = gluur_screen::check(w, h, &sign);
+        let picture = Picture::Mono(gluur_screen::check(w, h, &sign));
         let shown = (|| {
             display.power(false)?;
             let before = (Instant::now(), processor_time());
@@ -503,7 +768,7 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
             }
         }
         good &= listen(&mut button, Duration::from_secs(seconds));
-        display.show(&Mono::new(w, h))?;
+        display.show(&Picture::Mono(Mono::new(w, h)))?;
         display.power(false)?;
     }
     say!("look  the display is off. If F{first} was right, everything is.");
@@ -516,6 +781,110 @@ pub fn test(seconds: u64, options: &Options) -> io::Result<bool> {
         "look  if it was upside down: try this again with the other value of --screen-upside-down"
     );
     Ok(good)
+}
+
+/// The same for a touch screen with colours. It shows where the finger is, so a person can see whether that is right.
+fn test_colors(seconds: u64, options: &Options) -> io::Result<bool> {
+    let options = &Options {
+        video: false,
+        ..options.clone()
+    };
+    crate::start::folders(options)?;
+    let parts = open(options).ok_or_else(|| io::Error::other("no display"))?;
+    let Some(mut display) = parts.display else {
+        say!("FAIL  the display cannot be opened");
+        return Ok(false);
+    };
+    let mut fingers = parts.fingers;
+    sandbox::begin()?;
+    processor_time();
+    let layers = sandbox::Layers {
+        filter: options.filter,
+        ..sandbox::Layers::ALL
+    };
+    sandbox::enter(&sandbox::Place::new(Role::Screen, options), layers)?;
+    let (w, h) = parts.size;
+    say!("info  {w}x{h}, with colours");
+    let page = gluur_screen::sample(w, h);
+    let before = (Instant::now(), processor_time());
+    let shown = display
+        .show(&Picture::Colors(page.clone()))
+        .and_then(|()| display.contrast(BRIGHT))
+        .and_then(|()| display.power(true));
+    if let Err(e) = shown {
+        say!("FAIL  the display does not take a picture: {e}");
+        return Ok(false);
+    }
+    let (time, processor) = (before.0.elapsed(), processor_time() - before.1);
+    say!("ok    a whole picture took {time:.1?}, and {processor:.1?} of the processor");
+    say!(
+        "look  for {seconds} s: a white frame around all pixels, a dark ground, and red, green and blue with their names. Is it complete, upright and not mirrored?"
+    );
+    say!("look  touch the screen: a white point must be under your finger");
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut touches = 0;
+    while let Some(f) = &mut fingers {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let timeout = Timespec {
+            tv_sec: left.as_secs() as i64,
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        let _ = poll(
+            &mut [PollFd::new(&f.panel.fd(), PollFlags::IN)],
+            Some(&timeout),
+        );
+        let mut last = None;
+        while let Some(t) = f.next()? {
+            if let Touch::At(x, y) = t {
+                last = Some((x, y));
+            } else {
+                touches += 1;
+            }
+        }
+        if let Some((x, y)) = last {
+            say!("ok    a finger at {x}, {y}");
+            let mut p = page.clone();
+            let white = tiny_screen::Rgb(255, 255, 255);
+            tiny_screen::smooth::disc(&mut p, x as f32, y as f32, 12., white);
+            display.show(&Picture::Colors(p))?;
+        }
+    }
+    if fingers.is_none() {
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+    }
+    // What the moving eyes cost: a picture of them, drawn and sent again and again.
+    let now = Instant::now();
+    let mut touched = Touched::new(Keeper::new(443, now), (w, h), now);
+    let place = Place {
+        name: "gluur.local".into(),
+        address: Some(Ipv4Addr::new(192, 0, 2, 34)),
+        v6: false,
+    };
+    touched.place(place, now);
+    let before = (Instant::now(), processor_time());
+    for i in 0..20 {
+        // A blink.
+        let at = now + Duration::from_millis(4700 + 15 * i);
+        let mut scene = touched.scene(at);
+        if let Scene::Main { face, .. } = &mut scene {
+            (face.mood, face.lids) = (gluur_screen::Mood::Awake, (i % 9) as u8);
+        }
+        display.show(&Picture::Colors(gluur_screen::paint(&scene, w, h)))?;
+    }
+    let (time, processor) = (before.0.elapsed() / 20, (processor_time() - before.1) / 20);
+    say!(
+        "ok    a picture of the moving eyes took {time:.1?}, and {processor:.1?} of the processor"
+    );
+    display.show(&Picture::Colors(Colors::new(w, h)))?;
+    display.power(false)?;
+    if touches == 0 {
+        say!("FAIL  no finger was noticed");
+    }
+    say!("look  the display is dark now");
+    Ok(touches > 0)
 }
 
 fn processor_time() -> Duration {
@@ -645,30 +1014,37 @@ mod tests {
         }
         let glass = Shared::default();
         let t = Instant::now();
-        let mut keeper = Keeper::new(443, t);
-        let mut s = Shown::new(Some(Box::new(glass.clone())), (64, 32));
+        let mut keeper = Brain::Tiny(Keeper::new(443, t));
+        let display = AnyDisplay::Tiny(Box::new(glass.clone()));
+        let mut s = Shown::new(Some(display), (64, 32));
         assert_eq!(s.works, None);
-        s.work(&keeper, t);
+        s.work(&mut keeper, t);
         assert_eq!(s.works, Some(true));
         assert!(glass.0.lock().unwrap().0.on);
         // Nothing new, so nothing is sent.
-        s.work(&keeper, t);
+        s.work(&mut keeper, t);
         assert_eq!(glass.0.lock().unwrap().0.shown, 1);
         glass.0.lock().unwrap().1 = true;
-        keeper.press(t);
-        s.work(&keeper, t);
+        let Brain::Tiny(k) = &mut keeper else {
+            unreachable!()
+        };
+        k.press(t);
+        s.work(&mut keeper, t);
         assert_eq!((s.works, s.next_try), (Some(false), Some(t + RETRY)));
         glass.0.lock().unwrap().1 = false;
-        s.work(&keeper, t + RETRY / 2);
+        s.work(&mut keeper, t + RETRY / 2);
         assert_eq!(s.works, Some(false));
         s.hurry();
-        s.work(&keeper, t + RETRY / 2);
+        s.work(&mut keeper, t + RETRY / 2);
         assert_eq!(s.works, Some(true));
         let last = |g: &Shared| g.0.lock().unwrap().0.picture.clone();
-        assert_eq!(last(&glass), Some(gluur_screen::draw(&keeper, 64, 32, t)));
+        assert_eq!(
+            last(&glass).map(Picture::Mono),
+            Some(keeper.picture((64, 32), t))
+        );
         // Dark, and dark at the end too.
         keeper.work(t + Duration::from_secs(600));
-        s.work(&keeper, t + Duration::from_secs(600));
+        s.work(&mut keeper, t + Duration::from_secs(600));
         assert!(!glass.0.lock().unwrap().0.on);
         s.end();
         assert_eq!(Shown::new(None, (64, 32)).works, Some(false));

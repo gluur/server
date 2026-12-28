@@ -134,7 +134,7 @@ fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
     let width = m.width();
     if l.large {
         let (title, hint) = if closed {
-            ("Setup is closed", "See gluur.toml, or:")
+            ("Setup is closed", "The page says why:")
         } else {
             ("Not set up yet", "Open in browser:")
         };
@@ -144,7 +144,7 @@ fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
         fitted(m, l.at(0, 31), l.names, &w.name);
         d::centered(m, l.at(0, 54), M1, &w.address, true);
     } else {
-        let title = if closed { "CHECK CARD" } else { "SET ME UP" };
+        let title = if closed { "CLOSED" } else { "SET ME UP" };
         d::centered(m, l.at(2, 0), S1, title, true);
         m.invert(Rect::new(0, l.top, width, 9));
         fitted(m, l.at(12, 0), l.names, &w.name);

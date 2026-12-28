@@ -69,9 +69,7 @@ pub fn open_key(device: &str, code: u16) -> io::Result<Box<dyn DeviceButton>> {
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(Path::new("/dev/input").join(path))?;
-    Ok(Box::new(Button::new(file, KEY_EVENT, move |e| {
-        key(e, code)
-    })))
+    Ok(Box::new(Button::new(file, EVENT, move |e| key(e, code))))
 }
 
 /// The number of an input device changes, and its name does not.
@@ -93,15 +91,22 @@ fn find(folder: &Path, name: &str) -> io::Result<String> {
 
 /// The time in `struct input_event`: two numbers as long as an address.
 const TIME: usize = 2 * size_of::<usize>();
-const KEY_EVENT: usize = TIME + 8;
+pub(crate) const EVENT: usize = TIME + 8;
 
-/// After the time, `struct input_event` has the type, the code and the value. 2 as a value is a repeat.
+/// After the time, `struct input_event` has the type, the code and the value.
+pub(crate) fn parts(e: &[u8]) -> (u16, u16, i32) {
+    let e = &e[TIME..];
+    (
+        u16::from_ne_bytes([e[0], e[1]]),
+        u16::from_ne_bytes([e[2], e[3]]),
+        i32::from_ne_bytes([e[4], e[5], e[6], e[7]]),
+    )
+}
+
+/// 2 as a value is a repeat.
 fn key(e: &[u8], wanted: u16) -> Option<bool> {
     const EV_KEY: u16 = 1;
-    let e = &e[TIME..];
-    let kind = u16::from_ne_bytes([e[0], e[1]]);
-    let code = u16::from_ne_bytes([e[2], e[3]]);
-    let value = i32::from_ne_bytes([e[4], e[5], e[6], e[7]]);
+    let (kind, code, value) = parts(e);
     (kind == EV_KEY && code == wanted && value != 2).then_some(value == 1)
 }
 

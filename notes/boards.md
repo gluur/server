@@ -19,6 +19,7 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `has_free_pins` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
 | `shares_buttons`, `shared_buttons` | Only the starting process can open the buttons, and gives a copy to the input role | The input role opens them itself |
 | `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
+| `glass`, `touch` | The same for a touch screen with colours | An error, and no role for it |
 | `device_button` | The button of that display | The display wakes only for changes |
 | `crypto` | A chip that protects video packets | The processor does it |
 | `firmware` | A file that a driver reads in the name of the video role | Nothing is copied |
@@ -176,7 +177,7 @@ To measure this on a device with an encoder, build the tests of `board-v4l2` for
 > [!NOTE]
 > Nobody has run this on a real JetKVM yet. It needs a Linux system with open drivers for the video, which is a project of its own, and a build of the server for ARM with 32 bits, which `tools/build.sh` does not make yet.
 
-`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The display of the device is not supported yet.
+`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The touch screen of the device is on, with `/dev/fb0`, the backlight and the touch panel from the kernel. `--screen off` leaves it dark, and `--screen-upside-down on` turns it. See [the screen on the device](screen.md). The PicoKVM uses the same name.
 
 ### Power and reset buttons
 
@@ -199,3 +200,26 @@ The ATX board has no time limit of its own: a button that is down stays down unt
 The DC extension board, which switches the supply of a small computer, has code in `crates/board-jetkvm`, but the server does not use it yet.
 
 What is known about both boards is in [the fact sheet](extension-boards.md). `tools/test-gpio.sh` tests the buttons with the whole server in a virtual machine, with a simulated ATX board. The same steps passed in a virtual machine for ARM with 32 bits.
+
+## GL.iNet Comet PoE
+
+> [!NOTE]
+> In development. Nobody has run this on a real Comet yet. It needs a Linux system with open drivers for the video.
+
+`--board comet-poe` takes the picture of the input through V4L2, like the Raspberry Pi.
+
+The encoder of its chip, the RV1126B, has no V4L2 driver. The program uses Rockchip's library `mpp` for it, which is open source (Apache-2.0 or MIT), with the driver `/dev/mpp_service` in Rockchip's kernel. This part is in `crates/board-rockchip`.
+
+- The library is only in a program that was built with it: `tools/mpp/build.sh aarch64`, and then `GLUUR_MPP=$NK/comet/mpp-aarch64 cargo build -p gluur --features mpp --target aarch64-unknown-linux-musl`. Such a program must come with the licence of `mpp`. Without the library the processor encodes.
+- `mpp` normally starts itself in every program that contains it and opens devices. Ours only starts when the role for the video asks for it. After that this role opens nothing more.
+- The test `cargo test -p board-rockchip --features simulated` runs the real library with a driver that does not exist. It shows the order of the steps, the parameters and what the library opens. It says nothing about the picture, the speed or the real driver.
+
+### Power and reset buttons
+
+They need the power extension GL-ATXPC, in a USB port of the device. The server finds it by its USB number, so there is no option for it.
+
+- The buttons are there only if the extension answers when the server starts. After you connect it later, restart the server.
+- If it is pulled out and plugged in again, the first press fails and the next one works.
+- The extension ends each press by itself, also when the server is killed. A press cannot be cut short.
+
+What is known about it is in [the fact sheet](extension-boards.md).
