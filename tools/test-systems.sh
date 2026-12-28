@@ -87,7 +87,7 @@ unused)
     nc -l -p 8443 >/dev/null & sleep 1
     ready='the web role ended'; server --trial-time 20; says 'the new system was not ready in time'; sleep 30; echo "FAIL  no restart"; cat /up.txt;;
 back)
-    server; has '"system":"1.0.0"'; has '"system_failed":"1.1.0"'; has '"why":"unused"'; has '"system_unchosen":false';;
+    server; has '"system":"1.0.0"'; has '"system_failed":"1.1.0"'; has '"why":"timeout"'; has '"system_unchosen":false';;
 older)
     server; says 'only the server can be updated: partition 6'; has '"system":null'; has '"possible":true'
     refuses /t/system.update no-systems;;

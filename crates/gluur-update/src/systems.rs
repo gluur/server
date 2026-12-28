@@ -78,6 +78,14 @@ impl Why {
             Why::Waits => "waits",
         }
     }
+
+    /// The word for programs outside. Nothing here is stored or read by another version, so it can say what is meant.
+    pub fn outside(self) -> &'static str {
+        match self {
+            Why::Unused => "timeout",
+            other => other.name(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

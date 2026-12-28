@@ -551,10 +551,10 @@ fn processes(what: &str) -> Vec<u32> {
 async fn a_new_system_goes_away_when_its_server_does_not_get_ready() {
     let mut d = Device::with_systems("4");
     let mut c = d.server.owner().await;
-    for (version, why) in [("1.1.0", "unused"), ("1.1.1", "ended")] {
+    for (version, why) in [("1.1.0", "timeout"), ("1.1.1", "ended")] {
         assert_eq!(put_system(&mut c, version).await.0, StatusCode::OK);
         d.restarts_in_vain(|program| {
-            if why == "unused" {
+            if why == "timeout" {
                 return;
             }
             // A role that starts looks like its parent for a moment.
@@ -597,7 +597,7 @@ async fn a_version_that_cannot_read_the_users_goes_away() {
         let i = info(&mut c).await;
         assert_eq!(
             (&i["system"], &i["system_failed"], &i["why"]),
-            (&json!("1.0.0"), &json!("1.1.0"), &json!("unused"))
+            (&json!("1.0.0"), &json!("1.1.0"), &json!("timeout"))
         );
     }
 }

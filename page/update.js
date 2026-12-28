@@ -112,7 +112,7 @@ function reason(version, why) {
     case "wrong": return `The update for system ${version} had another system in it, so this one came back. Tell the makers of Gluur.`;
     case "start": return `System ${version} did not start, so this one came back.`;
     case "restart": return `The device restarted before system ${version} was ready, so this one came back.`;
-    case "unused": return `System ${version} was not ready in time, so this one came back.`;
+    case "timeout": return `System ${version} was not ready in time, so this one came back.`;
     case "ended": return `The server in system ${version} stopped working, so this one came back.`;
     case "waits": return `System ${version} is installed, but the card could not store that it should start. The next restart of the device tries it again.`;
     default: return `System ${version} cannot be started any more, so the device uses this one. Install an update to replace it.`;
