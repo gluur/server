@@ -6,9 +6,6 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 
 ![The Gluur page in a browser. It shows the screen of a simulated computer, with buttons for keys, power, disk, full screen, and settings.](notes/images/live.png)
 
-> [!WARNING]
-> Gluur is in development and not ready for daily use. There are no releases and no signed updates yet. See [Status](#status).
-
 ## Features
 
 - **Video:** H.264 over WebRTC, with a WebSocket as the fallback. If a firewall is in between, open the [UDP port for WebRTC](notes/network.md#ports) too. You choose between sharp, smooth, and slow network.
