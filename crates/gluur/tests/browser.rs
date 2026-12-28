@@ -2698,8 +2698,10 @@ async fn a_new_certificate_after_an_update_is_explained() {
     t.setup().await;
     // Chromium knows the key exchange against quantum computers.
     t.call("Network.enable", json!({})).await;
-    t.js("location.reload()").await;
-    t.sees("1280 \u{d7} 720").await;
+    t.js("window.before = true; location.reload()").await;
+    // The page before has the same text, so wait until it is gone.
+    t.until("!window.before && document.body?.innerText.includes('1280 \u{d7} 720') === true")
+        .await;
     assert!(
         !t.groups.is_empty() && t.groups.iter().all(|g| g == "X25519MLKEM768"),
         "{:?}",
