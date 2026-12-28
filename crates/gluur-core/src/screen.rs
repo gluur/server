@@ -5,7 +5,7 @@
 use std::net::Ipv4Addr;
 
 use crate::link::Message;
-use crate::power::Computer;
+use crate::power::{Computer, Press};
 use crate::sizes::Size;
 use crate::video::Signal;
 use crate::wire::{Bad, Fields};
@@ -85,7 +85,34 @@ pub struct Seen {
     /// Another number than before: somebody has just taken control, and the screen should say that.
     pub taken: u32,
     pub dark: Dark,
+    /// What somebody at a touch screen may do with the attached computer.
+    pub keys: Keys,
+    /// An update is being installed, and so many percent are done.
+    pub update: Option<u8>,
 }
+
+/// The buttons of the attached computer that a touch screen may offer. Normally none: an administrator allows that in the settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub power: bool,
+    pub reset: bool,
+}
+
+impl Keys {
+    pub const NONE: Keys = Keys {
+        power: false,
+        reset: false,
+    };
+
+    pub fn allows(self, press: Press) -> bool {
+        match press {
+            Press::Short | Press::Long => self.power,
+            Press::Reset => self.reset,
+        }
+    }
+}
+
+const NO_UPDATE: u8 = 255;
 
 impl Message for Seen {
     const MAX: usize = 32;
@@ -108,6 +135,10 @@ impl Message for Seen {
         out.push(self.control.is_some().into());
         out.extend(u64::from(self.control.unwrap_or(0)).to_le_bytes());
         out.extend(u64::from(self.taken).to_le_bytes());
+        out.extend([
+            u8::from(self.keys.power) | u8::from(self.keys.reset) << 1,
+            self.update.unwrap_or(NO_UPDATE),
+        ]);
     }
 
     fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
@@ -131,6 +162,18 @@ impl Message for Seen {
         let there = f.flag()?;
         let mut small = || u32::try_from(f.u64()?).map_err(|_| Bad::Value("number"));
         let (control, taken) = (small()?, small()?);
+        let keys = match f.u8()? {
+            n @ 0..=3 => Keys {
+                power: n & 1 > 0,
+                reset: n & 2 > 0,
+            },
+            _ => return Err(Bad::Value("keys")),
+        };
+        let update = match f.u8()? {
+            NO_UPDATE => None,
+            n @ 0..=100 => Some(n),
+            _ => return Err(Bad::Value("update")),
+        };
         Ok(Seen {
             setup,
             signal,
@@ -139,23 +182,49 @@ impl Message for Seen {
             control: there.then_some(control),
             taken,
             dark,
+            keys,
+            update,
         })
     }
 }
 
-/// From the screen: whether it answers. Nobody but a person can say whether it shows something.
+/// From the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Works(pub bool);
+pub enum FromScreen {
+    /// Whether it answers. Nobody but a person can say whether it shows something.
+    Works(bool),
+    /// Somebody at the device wants this, since [`monotonic`] was `at`. The web role checks whether that is allowed.
+    Press { press: Press, at: u64 },
+}
 
-impl Message for Works {
-    const MAX: usize = 1;
+/// Milliseconds of a clock that never jumps and is the same in all processes.
+pub fn monotonic() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+
+impl Message for FromScreen {
+    const MAX: usize = 10;
 
     fn write(&self, out: &mut Vec<u8>) {
-        out.push(self.0.into());
+        match *self {
+            FromScreen::Works(works) => out.extend([0, works.into()]),
+            FromScreen::Press { press, at } => {
+                out.extend([1, press.number()]);
+                out.extend(at.to_le_bytes());
+            }
+        }
     }
 
     fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
-        f.flag().map(Works)
+        match f.u8()? {
+            0 => f.flag().map(FromScreen::Works),
+            1 => Ok(FromScreen::Press {
+                press: Press::from_number(f.u8()?)?,
+                at: f.u64()?,
+            }),
+            _ => Err(Bad::Value("kind")),
+        }
     }
 }
 
@@ -183,18 +252,42 @@ mod tests {
                         control: (i > 0).then_some(i as u32 * 1000),
                         taken: u32::MAX,
                         dark,
+                        keys: Keys {
+                            power: i % 2 == 0,
+                            reset: i > 2,
+                        },
+                        update: (i > 3).then_some(100),
                     };
                     let mut out = Vec::new();
                     s.write(&mut out);
                     assert!(out.len() <= Seen::MAX);
                     assert_eq!(Seen::read(&mut Fields(&out)), Ok(s));
-                    for (at, bad) in [(0, 3), (1, 9), (3, 2), (10, 2)] {
+                    for (at, bad) in [(0, 3), (1, 9), (3, 2), (10, 2), (27, 4), (28, 101)] {
                         let mut wrong = out.clone();
                         wrong[at] = bad;
                         assert!(Seen::read(&mut Fields(&wrong)).is_err(), "{at}");
                     }
                 }
             }
+        }
+        for m in [
+            FromScreen::Works(true),
+            FromScreen::Works(false),
+            FromScreen::Press {
+                press: Press::Short,
+                at: u64::MAX,
+            },
+            FromScreen::Press {
+                press: Press::Reset,
+                at: 0,
+            },
+        ] {
+            let mut out = Vec::new();
+            m.write(&mut out);
+            assert_eq!(FromScreen::read(&mut Fields(&out)), Ok(m));
+        }
+        for bad in [[0, 2], [1, 0], [2, 0]] {
+            assert!(FromScreen::read(&mut Fields(&bad)).is_err());
         }
         assert_eq!(Dark::from_minutes(2), None);
         assert_eq!(Dark::default().minutes(), 5);

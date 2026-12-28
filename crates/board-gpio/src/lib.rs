@@ -6,6 +6,7 @@
 
 mod chip;
 mod key;
+mod touch;
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -21,6 +22,7 @@ use gluur_core::power::{Button, Computer, Light};
 pub use chip::REQUESTS;
 use chip::{Line, Lines};
 pub use key::{ButtonAt, open_key};
+pub use touch::open_touch;
 
 /// Where something is connected: `23`, or `23:low` if a low level means "pressed" or "lit".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

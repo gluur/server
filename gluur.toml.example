@@ -62,8 +62,12 @@
 # It turns off after so many minutes: 1, 5, 15 or 60, or "never". The button on the device turns it on again. A picture that stays for a long
 # time burns into such a screen.
 
+# On a JetKVM or PicoKVM the screen can also have buttons for power and reset of the computer. Then anybody who stands at the device can use them,
+# without logging in. Normally they are off.
+
 #[screen]
 #off_after = 5
+#power_buttons = true
 
 
 # ---- SSH, for experts ----

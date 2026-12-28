@@ -78,6 +78,8 @@ pub struct Config {
     pub screen: bool,
     /// It has a button.
     pub screen_button: bool,
+    /// It has colours and can be touched.
+    pub screen_touch: bool,
     /// Somebody can choose the quality of the video.
     pub quality: bool,
     /// Protects video packets, if the board has something for that.
@@ -253,8 +255,13 @@ async fn web(
     let (used_in, used) = watch::channel(hub::Used::default());
     let (crypto, groups) = (config.crypto, config.groups);
     tokio::spawn(Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?.run());
-    let (panel, panel_links) =
-        panel::Panel::load(&config.state, config.screen, config.screen_button);
+    let (panel, panel_links) = panel::Panel::load(
+        &config.state,
+        config.screen,
+        config.screen_button,
+        config.screen_touch,
+        config.power,
+    );
     let (look, look_links) =
         look::Look::load(&config.state, config.info, config.hour, control.clone());
     let app = Arc::new(App {

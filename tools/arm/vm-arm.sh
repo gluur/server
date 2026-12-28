@@ -1,9 +1,10 @@
 #!/bin/bash
-# vm-arm.sh roles|server|video|parts|drive|update|atx: tests the server in a small virtual machine with 32-bit ARM, on the build machine.
+# vm-arm.sh roles|server|video|parts|drive|update|atx|glass: tests the server in a small virtual machine with 32-bit ARM, on the build machine.
 # roles: what every role cannot do. server: the simulated board with a browser client. video: V4L2 with the kernel's test driver `vivid`.
 # parts: an HDMI input in several parts, with the test driver of `linux-rv1106`, built by its `scripts/test-driver.sh` (only with KERNEL; PARTS=<folder with the driver>).
 # drive: the virtual drive. update: signed updates, a broken one, and a power cut (needs `gluur-test`, built with the feature `test-keys`).
 # atx: `--board jetkvm` with a simulated ATX board; the steps are those of `tools/test-gpio.sh`.
+# glass: the touch screen with colours, with the kernel's framebuffer for tests `vfb`, a folder for the backlight and a touch panel of uinput (only with KERNEL).
 # Other programs: T=<folder>. Our own kernel in place of Debian's: KERNEL=<build folder>.
 set -euo pipefail
 S=$(cd "$(dirname "$0")/../.." && pwd)
@@ -45,6 +46,7 @@ if [ "$MODE" = video ] || [ "$MODE" = parts ]; then
         case $f in "") ;; *.xz) xz -dc "$f" >"$W/disk/m/$m.ko" ;; *) cp "$f" "$W/disk/m/" ;; esac
     done
 fi
+[ "$MODE" != glass ] || cp "$KERNEL/drivers/video/fbdev/vfb.ko" "$W/disk/m/"
 [ "$MODE" != parts ] || cp "${PARTS:-$J/kernel/parts}/gluur-parts.ko" "$W/disk/t/"
 cat >"$W/disk/init" <<'I'
 #!/bin/busybox sh
@@ -70,6 +72,39 @@ server)
     ./gluur-peep 127.0.0.1:8443 20 4 2>&1
     kill $p; sleep 2; cat server.txt;;
 atx) . ./atx.sh;;
+glass)
+    is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi; }
+    L=/sys/class/backlight; mount -t tmpfs none $L; mkdir $L/backlight; echo 255 >$L/backlight/max_brightness; echo 0 >$L/backlight/brightness
+    light() { n=0; until [ "$(head -n 1 $L/backlight/brightness)" = "$1" ] || [ $n = 300 ]; do sleep 0.1; n=$((n + 1)); done; is "the light is $1${2:+, $2}" "$(head -n 1 $L/backlight/brightness)" "$1"; }
+    sum() { md5sum </dev/fb0; }
+    # Waits until it shows something else than before, and then until that stays.
+    other() { n=0; while [ "$(sum)" = "$1" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; [ $n -lt 100 ] && echo "ok    $2" || echo "FAIL  not: $2"; sleep 0.5; }
+    A=127.0.0.1:8443
+    for h in 300 240; do
+        echo "== 240x$h"
+        insmod /m/vfb.ko vfb_enable=1 mode_option=240x${h}M-16; echo 240,$h >/sys/class/graphics/fb0/virtual_size
+        cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel /sys/class/graphics/fb0/stride
+        rm -f finger; mkfifo finger; ./gluur-peep touch 240 $h finger & t=$!; sleep 1
+        # At this place of the glass, turned as on the devices.
+        (sleep 3; echo "30 40" >finger; sleep 1; echo up >finger) &
+        ./gluur test-screen 6 --board jetkvm --state /t/try >test.txt 2>&1; is "the test is content" $? 0; cat test.txt
+        [ $h = 300 ] && place='a finger at 40, 209' || place='a finger at 209, 199'
+        grep -q "$place" test.txt && echo "ok    $place" || echo "FAIL  not: $place"
+        light 0 "after the test"
+        rm -rf state; ./gluur run --board jetkvm --video off --state state --screen-minute 6000 --listen $A >server.txt 2>&1 & p=$!
+        n=0; until grep -q 'web: listening' server.txt || [ $n = 100 ]; do sleep 0.5; n=$((n + 1)); done
+        light 80 "at the start"; before=$(sum)
+        rm -f gluur-peep.password; ./gluur-peep $A api GET /api/screen; other "$before" "the setup page is gone"; before=$(sum)
+        echo "== picture $h"; gzip -9 </dev/fb0 | base64; echo "== end of the picture"
+        q=$(for d in /proc/[0-9]*; do case "$(tr '\0' ' ' 2>/dev/null <$d/cmdline)" in *gluur*' screen '*) echo ${d#/proc/};; esac; done)
+        is "it has its own user and a filter" "$(awk '/^Uid/ { print $2 } /^Seccomp:/ { print $2 }' /proc/$q/status | tr '\n' ' ')" "8106 2 "
+        is "it sees no files" "$(ls /proc/$q/root/ | wc -l)" 0
+        echo "10 10" >finger; echo up >finger; other "$before" "a tap goes on"
+        light 16 "after a while"; light 0 "after the time"
+        echo "10 10" >finger; echo up >finger; light 80 "after a touch"
+        kill $p; wait $p; light 0 "at the end"; cat server.txt
+        kill $t; wait $t 2>/dev/null; rmmod vfb
+    done;;
 drive)
     ./gluur run --board sim --state drive --images /t/images --listen "[::]:8445" >drive.txt 2>&1 & p=$!
     n=0; until grep -q 'web: listening' drive.txt || [ $n = 60 ]; do sleep 1; n=$((n + 1)); done

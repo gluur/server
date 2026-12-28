@@ -1,4 +1,4 @@
-//! The tiny screen as a picture in a file, and its button as a pipe.
+//! The small screen as a picture in a file, and its button and the fingers on it as pipes.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -6,26 +6,45 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use gluur_core::board::DeviceButton;
+use gluur_core::board::{DeviceButton, Touch, TouchPanel};
 use rustix::fs::{FileType, Mode, OFlags};
-use tiny_screen::{Display, Mono};
+use tiny_screen::{Colors, Display, Mono};
 
 /// Large enough to look at.
 const SCALE: usize = 4;
 
-pub struct SimDisplay {
+/// Pictures of both kinds become a file.
+pub trait Png: Clone {
+    fn png(&self) -> Vec<u8>;
+}
+
+impl Png for Mono {
+    fn png(&self) -> Vec<u8> {
+        self.to_png(SCALE)
+    }
+}
+
+impl Png for Colors {
+    fn png(&self) -> Vec<u8> {
+        self.to_png()
+    }
+}
+
+pub struct SimDisplay<P> {
     file: File,
     log: File,
-    picture: Mono,
+    dark: P,
+    picture: P,
     on: bool,
 }
 
-impl SimDisplay {
-    pub(crate) fn new(file: &Path, log: &Path, width: u16, height: u16) -> io::Result<Self> {
+impl<P: Png> SimDisplay<P> {
+    pub(crate) fn new(file: &Path, log: &Path, dark: P) -> io::Result<Self> {
         let mut d = SimDisplay {
             file: File::create(file)?,
             log: OpenOptions::new().create(true).append(true).open(log)?,
-            picture: Mono::new(width, height),
+            picture: dark.clone(),
+            dark,
             on: false,
         };
         d.write()?;
@@ -34,22 +53,16 @@ impl SimDisplay {
 
     /// A picture of one size always has the same length, so the new one replaces the old one.
     fn write(&mut self) -> io::Result<()> {
-        let png = if self.on {
-            self.picture.to_png(SCALE)
-        } else {
-            use tiny_screen::Canvas;
-            let (w, h) = (self.picture.width(), self.picture.height());
-            Mono::new(w as u16, h as u16).to_png(SCALE)
-        };
+        let shown = if self.on { &self.picture } else { &self.dark };
         self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(&png)
+        self.file.write_all(&shown.png())
     }
 }
 
-impl Display for SimDisplay {
-    type Picture = Mono;
+impl<P: Png> Display for SimDisplay<P> {
+    type Picture = P;
 
-    fn show(&mut self, picture: &Mono) -> io::Result<()> {
+    fn show(&mut self, picture: &P) -> io::Result<()> {
         self.picture = picture.clone();
         self.write()
     }
@@ -62,8 +75,63 @@ impl Display for SimDisplay {
         self.write()
     }
 
-    fn contrast(&mut self, _: u8) -> io::Result<()> {
-        Ok(())
+    fn contrast(&mut self, level: u8) -> io::Result<()> {
+        self.log.write_all(format!("light {level}\n").as_bytes())
+    }
+}
+
+/// A pipe that others write to.
+fn pipe(path: &Path) -> io::Result<File> {
+    // One from another start may be there.
+    let _ = std::fs::remove_file(path);
+    let mode = Mode::RUSR | Mode::WUSR;
+    rustix::fs::mknodat(rustix::fs::CWD, path, FileType::Fifo, mode, 0)?;
+    // Also for writing, so that it has no end when a writer goes away.
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+}
+
+pub struct SimTouch {
+    pipe: File,
+    line: String,
+}
+
+impl SimTouch {
+    pub(crate) fn new(path: &Path) -> io::Result<Self> {
+        let line = String::new();
+        pipe(path).map(|pipe| SimTouch { pipe, line })
+    }
+}
+
+impl TouchPanel for SimTouch {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.pipe.as_fd()
+    }
+
+    fn next(&mut self) -> io::Result<Option<Touch>> {
+        let mut one = [0];
+        loop {
+            match self.pipe.read(&mut one) {
+                Ok(1) if one[0] == b'\n' => {
+                    let line = std::mem::take(&mut self.line);
+                    let place = line.split_once(' ');
+                    let place = place.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+                    match (&*line, place) {
+                        ("up", _) => return Ok(Some(Touch::Up)),
+                        ("lost", _) => return Ok(Some(Touch::Lost)),
+                        (_, Some((x, y))) => return Ok(Some(Touch::At(x, y))),
+                        _ => {}
+                    }
+                }
+                Ok(1) => self.line.push(one[0].into()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -75,21 +143,7 @@ pub struct SimKey {
 
 impl SimKey {
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
-        // One from another start may be there.
-        let _ = std::fs::remove_file(path);
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            FileType::Fifo,
-            Mode::RUSR | Mode::WUSR,
-            0,
-        )?;
-        // Also for writing, so that it has no end when a writer goes away.
-        let pipe = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
+        let pipe = pipe(path)?;
         Ok(SimKey { pipe, down: false })
     }
 }

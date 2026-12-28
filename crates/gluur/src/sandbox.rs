@@ -200,6 +200,8 @@ pub fn is_root() -> bool {
 
 /// What every role does first.
 pub fn begin() -> io::Result<()> {
+    // The first time it looks for a faster way, and the filters do not allow that.
+    gluur_core::screen::monotonic();
     // Programs started from here can never get more rights than we have.
     rustix::thread::set_no_new_privs(true)?;
     // No memory dumps with keys in them, and other processes of the same user cannot look into this one.

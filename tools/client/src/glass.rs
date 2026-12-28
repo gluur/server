@@ -183,6 +183,56 @@ struct Key {
 
 const CODE: u16 = 431;
 
+const BTN_TOUCH: u16 = 330;
+
+/// `struct input_event`, of which the time counts in words of the processor.
+fn event(kind: u16, code: u16, value: i32) -> Vec<u8> {
+    let mut e = vec![0; 2 * size_of::<libc::c_ulong>()];
+    e.extend(kind.to_ne_bytes());
+    e.extend(code.to_ne_bytes());
+    e.extend(value.to_ne_bytes());
+    e
+}
+
+/// A touch screen with this size. Each line in the pipe is a place such as `120 200`, or `up`.
+pub fn touch(width: i32, height: i32, pipe: &Path) -> io::Result<Infallible> {
+    let device = OpenOptions::new().write(true).open("/dev/uinput")?;
+    let set = |request: libc::c_ulong, value: libc::c_int| {
+        // SAFETY: these requests take a number and no address.
+        let r = unsafe { libc::ioctl(device.as_raw_fd(), request as _, value) };
+        if r < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // Keys and which one, places and which ones: UI_SET_EVBIT, UI_SET_KEYBIT and UI_SET_ABSBIT.
+    set(0x4004_5564, 1)?;
+    set(0x4004_5565, BTN_TOUCH.into())?;
+    set(0x4004_5564, 3)?;
+    set(0x4004_5567, 0)?;
+    set(0x4004_5567, 1)?;
+    let mut about = b"gluur-touch".to_vec();
+    about.resize(80 + 8 + 4, 0);
+    // The largest values of the 64 kinds of places, then three other lists.
+    about.extend([width - 1, height - 1].iter().flat_map(|n| n.to_ne_bytes()));
+    about.resize(80 + 8 + 4 + 4 * 64 * 4, 0);
+    (&device).write_all(&about)?;
+    // UI_DEV_CREATE
+    set(0x5501, 0)?;
+    loop {
+        for line in std::fs::read_to_string(pipe)?.lines() {
+            let place = line.split_once(' ');
+            let place = place.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+            let mut all = event(1, BTN_TOUCH, place.is_some().into());
+            if let Some((x, y)) = place {
+                all.extend([event(3, 0, x), event(3, 1, y)].concat());
+            }
+            all.extend(event(0, 0, 0));
+            (&device).write_all(&all)?;
+        }
+    }
+}
+
 /// The same name and code as on our boards. Each line in the pipe is `down` or `up`.
 fn key(pipe: PathBuf) -> io::Result<Key> {
     let mut device = OpenOptions::new().write(true).open("/dev/uinput")?;
@@ -215,13 +265,6 @@ impl Key {
             // It ends when the writer is done, and then the next one can come.
             let text = std::fs::read_to_string(&self.pipe)?;
             for word in text.split_whitespace() {
-                let event = |kind: u16, code: u16, value: i32| {
-                    let mut e = vec![0; 16];
-                    e.extend(kind.to_ne_bytes());
-                    e.extend(code.to_ne_bytes());
-                    e.extend(value.to_ne_bytes());
-                    e
-                };
                 let key = event(1, CODE, i32::from(word == "down"));
                 self.device.write_all(&[key, event(0, 0, 0)].concat())?;
             }

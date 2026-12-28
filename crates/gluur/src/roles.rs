@@ -64,7 +64,14 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
                 test_keys: crate::TEST_KEYS && !options.update_keys.is_empty(),
                 network: options.network,
                 screen: options.screen.is_some(),
-                screen_button: options.screen.as_ref().is_some_and(|s| s.button.is_some()),
+                screen_button: options
+                    .screen
+                    .as_ref()
+                    .is_some_and(screen::Wiring::has_button),
+                screen_touch: options
+                    .screen
+                    .as_ref()
+                    .is_some_and(screen::Wiring::is_touched),
                 quality: options.choice,
                 crypto: crypto.map(|c| c.open),
                 groups: options.groups,

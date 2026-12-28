@@ -243,7 +243,11 @@ fn the_screen_role_survives_junk() {
     let mut link = role.link(ToRole::Screen);
     let mut answer = [0; 5];
     link.read_exact(&mut answer).unwrap();
-    assert_eq!(answer, [1, 0, 0, 0, 1]);
+    // The length, and then that the display works.
+    assert_eq!(answer, [2, 0, 0, 0, 0]);
+    let mut works = [0];
+    link.read_exact(&mut works).unwrap();
+    assert_eq!(works, [1]);
     let log = role.dir.0.join("sim/sim-display.log");
     assert_eq!(lines(&log), ["on"]);
     // At the end it does not leave old words behind.

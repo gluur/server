@@ -1,6 +1,6 @@
 [package]
 name = "tiny-screen"
-description = "Drawing on tiny monochrome displays, such as OLED screens with an SSD1306 or SH1106"
+description = "Drawing on small displays: OLED screens with an SSD1306 or SH1106, and colour displays that Linux drives"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

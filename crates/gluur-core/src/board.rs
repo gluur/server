@@ -126,6 +126,25 @@ pub trait DeviceButton {
     fn next(&mut self) -> io::Result<Option<bool>>;
 }
 
+/// One finger on a touch screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    /// It is there, on this place of the glass, whichever way the picture is turned.
+    At(i32, i32),
+    Up,
+    /// The kernel had more to say than we read, so nobody knows what happened.
+    Lost,
+}
+
+/// The touch screen on the device itself.
+pub trait TouchPanel {
+    /// It can be read when [`Self::next`] has something.
+    fn fd(&self) -> BorrowedFd<'_>;
+
+    /// What happened, one thing at a time and without waiting. `None`: nothing more.
+    fn next(&mut self) -> io::Result<Option<Touch>>;
+}
+
 /// The power and reset buttons of the attached computer.
 pub trait PowerButtons {
     /// Presses a button or lets go of it. To let go of a button that is not down is fine.

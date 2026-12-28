@@ -19,6 +19,7 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `has_free_pins` | The owner chooses the pins, with `crates/board-gpio` | The board has fixed buttons |
 | `shares_buttons`, `shared_buttons` | Only the starting process can open the buttons, and gives a copy to the input role | The input role opens them itself |
 | `screen`, `display` | A tiny display: its size and place, and the opened display | There is no role for it, and the page does not offer its settings |
+| `glass`, `touch` | The same for a touch screen with colours | An error, and no role for it |
 | `device_button` | The button of that display | The display wakes only for changes |
 | `crypto` | A chip that protects video packets | The processor does it |
 | `firmware` | A file that a driver reads in the name of the video role | Nothing is copied |
@@ -176,7 +177,7 @@ To measure this on a device with an encoder, build the tests of `board-v4l2` for
 > [!NOTE]
 > Nobody has run this on a real JetKVM yet. It needs a Linux system with open drivers for the video, which is a project of its own, and a build of the server for ARM with 32 bits, which `tools/build.sh` does not make yet.
 
-`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The display of the device is not supported yet.
+`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The touch screen of the device is on, with `/dev/fb0`, the backlight and the touch panel from the kernel. `--screen off` leaves it dark, and `--screen-upside-down on` turns it. See [the screen on the device](screen.md). The PicoKVM uses the same name.
 
 ### Power and reset buttons
 

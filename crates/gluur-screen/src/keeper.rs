@@ -72,6 +72,15 @@ impl Keeper {
         (self.on && minutes > 0).then(|| self.since + minutes * self.minute)
     }
 
+    /// Since when the time runs.
+    pub(crate) fn since(&self) -> Instant {
+        self.since
+    }
+
+    pub(crate) fn minute(&self) -> Duration {
+        self.minute
+    }
+
     pub fn work(&mut self, now: Instant) {
         if self.end().is_some_and(|t| now >= t) {
             self.on = false;
@@ -95,7 +104,7 @@ impl Keeper {
         self.wake(now);
     }
 
-    fn wake(&mut self, now: Instant) {
+    pub(crate) fn wake(&mut self, now: Instant) {
         self.on = true;
         self.since = now;
     }
@@ -148,6 +157,7 @@ impl Keeper {
 pub(crate) mod tests {
     use super::*;
     use gluur_core::power::Computer;
+    use gluur_core::screen::Keys;
 
     pub fn nothing() -> Seen {
         Seen {
@@ -158,6 +168,8 @@ pub(crate) mod tests {
             control: None,
             taken: 0,
             dark: Dark::Five,
+            keys: Keys::NONE,
+            update: None,
         }
     }
 

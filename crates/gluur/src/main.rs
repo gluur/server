@@ -129,7 +129,7 @@ that closes the setup too. `hash-password` reads a password
 and prints what can stand in gluur.toml instead of it.
 
 `test-roles` checks that the roles cannot do what they should not. `test-video` checks the video input and stores a sample in the folder. Nothing else may use the video hardware.
-`test-screen` shows a frame and a line of text on the tiny screen in two ways, each for so many seconds, and says when its button is pressed and
+On a touch screen with colours, `test-screen` shows colours and the place of a finger. On others it shows a frame and a line of text on the tiny screen in two ways, each for so many seconds, and says when its button is pressed and
 released. No other program may use the screen then.
 ";
 
@@ -429,10 +429,14 @@ fn options(args: &[String]) -> Result<Options, String> {
     };
     let screen = hardware.screen(&board, &display)?;
     // The first bus of the header is on these pins.
-    if screen.as_ref().is_some_and(|s| s.bus.ends_with("i2c-1")) && (pins.uses(2) || pins.uses(3)) {
+    let tiny = match &screen {
+        Some(screen::Wiring::Tiny(t)) => Some(t),
+        _ => None,
+    };
+    if tiny.is_some_and(|s| s.bus.ends_with("i2c-1")) && (pins.uses(2) || pins.uses(3)) {
         return Err("GPIO 2 and 3 are there for the display".into());
     }
-    if let Some(board_gpio::ButtonAt::Pin(p)) = screen.as_ref().and_then(|s| s.button.as_ref())
+    if let Some(board_gpio::ButtonAt::Pin(p)) = tiny.and_then(|s| s.button.as_ref())
         && pins.uses(p.number)
     {
         return Err(format!("GPIO {} is there for two buttons", p.number));
@@ -697,6 +701,8 @@ mod tests {
             "--board nanokvm-pcie --state x --screen-bus /dev/i2c-4",
             "--board pikvm-v3 --state x --power-button 23",
             "--board pikvm-v4-plus --state x --screen-address 0x3d",
+            "--board jetkvm --state x --screen-size 240x240",
+            "--board jetkvm --state x --screen-first-page 0",
             "--board pikvm-v4 --state x",
             "--x y",
             "--board sim --state x --systems y",

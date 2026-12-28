@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use gluur_core::sizes::Next;
 use gluur_core::video::Rate;
 
-pub use display::{SimDisplay, SimKey};
+use tiny_screen::{Colors, Mono};
+
+pub use display::{SimDisplay, SimKey, SimTouch};
 pub use drive::SimDrive;
 pub use input::{SimInput, SimPower};
 pub use network::SimNetwork;
@@ -117,9 +119,26 @@ pub fn key_file(state: &Path) -> PathBuf {
     state.join("sim-key")
 }
 
+/// Each line that somebody writes there is a finger on the screen: `120 200` for a place, `up`, or `lost`.
+pub fn touch_file(state: &Path) -> PathBuf {
+    state.join("sim-touch")
+}
+
+/// Opens the simulated screen with colours, with this size.
+pub fn color_display(state: &Path, width: u16, height: u16) -> io::Result<SimDisplay<Colors>> {
+    let dark = Colors::new(width, height);
+    SimDisplay::new(&display_file(state), &display_log(state), dark)
+}
+
+/// Opens the simulated touch screen.
+pub fn touch(state: &Path) -> io::Result<SimTouch> {
+    SimTouch::new(&touch_file(state))
+}
+
 /// Opens the simulated tiny screen, with this size.
-pub fn display(state: &Path, width: u16, height: u16) -> io::Result<SimDisplay> {
-    SimDisplay::new(&display_file(state), &display_log(state), width, height)
+pub fn display(state: &Path, width: u16, height: u16) -> io::Result<SimDisplay<Mono>> {
+    let dark = Mono::new(width, height);
+    SimDisplay::new(&display_file(state), &display_log(state), dark)
 }
 
 /// Opens the simulated button on the device.

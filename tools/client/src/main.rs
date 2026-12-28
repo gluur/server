@@ -553,6 +553,14 @@ fn main() -> ExitCode {
         println!("FAIL  {e}");
         return ExitCode::FAILURE;
     }
+    if let [name, width, height, pipe] = &args[..]
+        && name == "touch"
+        && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
+    {
+        let Err(e) = glass::touch(width, height, pipe.as_ref());
+        println!("FAIL  {e}");
+        return ExitCode::FAILURE;
+    }
     if let [name, program, args @ ..] = &args[..]
         && name == "old-kernel"
     {

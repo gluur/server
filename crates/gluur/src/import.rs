@@ -238,6 +238,7 @@ struct Wanted {
     wireless: Option<Wireless>,
     country: Option<String>,
     screen: Option<Dark>,
+    screen_keys: Option<bool>,
 }
 
 impl Wanted {
@@ -249,6 +250,7 @@ impl Wanted {
             && self.wireless.is_none()
             && self.country.is_none()
             && self.screen.is_none()
+            && self.screen_keys.is_none()
     }
 }
 
@@ -316,7 +318,8 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
     }
     if let Some(mut p) = part("screen")? {
         wanted.screen = p.dark("off_after")?;
-        if wanted.screen.is_none() {
+        wanted.screen_keys = p.switch("power_buttons")?.map(|(_, on)| on);
+        if wanted.screen.is_none() && wanted.screen_keys.is_none() {
             return p.missing("off_after");
         }
         p.end()?;
@@ -881,6 +884,17 @@ impl Import<'_> {
                 0 => "The screen on the device stays on. A picture that stays for a long time burns into it.".into(),
                 1 => "The screen on the device turns off after 1 minute.".into(),
                 n => format!("The screen on the device turns off after {n} minutes."),
+            });
+        }
+
+        if let Some(on) = wanted.screen_keys {
+            let file = self.state.join("web").join(web::SCREEN_KEYS);
+            let data = web::keys_text(on).as_bytes().to_vec();
+            add(file, data, 0o600, role(Role::Web));
+            report.push(if on {
+                "Anybody at the device can press the buttons of the computer on its touch screen, if it has one.".into()
+            } else {
+                "The touch screen on the device has no buttons for the computer.".into()
             });
         }
 

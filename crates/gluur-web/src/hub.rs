@@ -217,6 +217,8 @@ pub enum ToHub {
         page: PageId,
         event: ToInput,
     },
+    /// Somebody at the touch screen of the device wants this, and may. Nobody needs control for it.
+    PressHere(Press),
     /// The same for the power buttons.
     Press {
         page: PageId,
@@ -748,6 +750,13 @@ impl Hub {
                 if self.desk.borrow().heard
                     && !self.input.as_mut().is_some_and(|i| i.refuses(&press, now))
                 {
+                    self.pass_on(press);
+                }
+            }
+            ToHub::PressHere(press) => {
+                // No page has to know this role, because none is involved.
+                let press = ToInput::Press(press);
+                if !self.input.as_mut().is_some_and(|i| i.refuses(&press, now)) {
                     self.pass_on(press);
                 }
             }
