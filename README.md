@@ -89,7 +89,7 @@ No HDMI HAT, capture stick, or power button has been tested with the Raspberry P
 > [!CAUTION]
 > Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
 
-For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. For the NanoKVM boards, there is no ready-made image or installation guide yet. To list all commands and options, run `cargo run -p gluur -- --help`.
+For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. For a NanoKVM that already runs Gluur, there are signed [update files](https://gluur.github.io/updates/). For a first installation, [build the SD card image](https://github.com/gluur/gluur/blob/main/BUILDING.md) and follow the page of your [device](https://gluur.github.io/docs/hardware/). To list all commands and options, run `cargo run -p gluur -- --help`.
 
 ## Connecting an AI agent
 
