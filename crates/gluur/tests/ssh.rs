@@ -464,6 +464,30 @@ async fn a_damaged_or_missing_file_means_locked_until_the_next_login() {
     }
 }
 
+/// Whoever repairs the file with the users may need `root` for it.
+#[tokio::test]
+async fn root_stays_when_the_users_cannot_be_read() {
+    let mut d = Device::new();
+    d.server.owner().await;
+    d.root_is(Some(PASSWORD));
+    let (root, file) = (d.root(), d.path("web/auth.toml"));
+    let users = fs::read(&file).unwrap();
+    d.server.kill();
+    fs::write(&file, "damaged").unwrap();
+    d.restart();
+    d.server
+        .output
+        .wait("web: the settings of this device cannot be read");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(d.root(), root);
+    d.server.kill();
+    fs::write(&file, users).unwrap();
+    d.restart();
+    let mut c = d.server.client();
+    assert_eq!(c.login(PASSWORD).await.0, StatusCode::OK);
+    assert_eq!(d.root(), root);
+}
+
 #[tokio::test]
 async fn an_image_with_a_key_has_ssh_on_without_a_password() {
     // The key of the owner, and one that is built into the image.

@@ -25,7 +25,7 @@ the hash 86. A file is replaced in one step: written beside the old one, synced,
 
 ## Who does what
 
-The web role hears passwords and has no other rights. It makes the hash, and can send exactly six messages: SSH on, SSH off, root has this hash, root has no password, these keys are new, this key goes.
+The web role hears passwords and has no other rights. It makes the hash, and can send exactly seven messages: SSH on, SSH off, root has this hash, root has no password, these keys are new, this key goes, and the settings for the clock (`time.md`).
 The starting process runs as root. It checks the form, writes the file, starts the program and says how it went. The password itself never leaves the web role. Neither
 it nor the hash is in the log, on a command line or in an environment.
 

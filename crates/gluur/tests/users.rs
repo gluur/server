@@ -53,6 +53,8 @@ const TABLE: &[Row] = &[
     ("post", "/api/network", Ok(&["settings"])),
     ("post", "/api/network/scan", Ok(&["settings"])),
     ("post", "/api/network/keep", Ok(&["settings"])),
+    ("get", "/api/time", Ok(&["settings"])),
+    ("post", "/api/time", Ok(&["settings"])),
     ("get", "/api/screen", Ok(&["settings"])),
     ("post", "/api/screen", Ok(&["settings"])),
     // Only for who has everything, so none of the permissions alone is enough.

@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{
@@ -23,6 +23,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD_NO_PAD;
 use futures_util::StreamExt;
+use gluur_core::clock;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -373,6 +374,7 @@ const ASSETS: &[Asset] = assets! {
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
+    "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
     "/peek.js" "peek.js" "text/javascript; charset=utf-8",
@@ -460,6 +462,8 @@ api! {
     post "/api/network" SETTINGS => new_network;
     post "/api/network/scan" SETTINGS => scan_network;
     post "/api/network/keep" SETTINGS => keep_network;
+    get "/api/time" SETTINGS => show_time;
+    post "/api/time" SETTINGS => new_time;
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
     // Whoever has SSH and the password of root can do everything.
@@ -914,8 +918,7 @@ async fn version(State(app): State<Arc<App>>, who: SignedIn) -> Response {
         "possible": i.possible,
         "damaged": i.damaged,
         "board": u.board,
-        // Until somebody opens the page, and it connects.
-        "trial": u.is_on_trial(),
+        "new": u.is_new(),
         "system": name(i.system),
         "system_before": name(i.system_before),
         "system_failed": name(i.system_failed.map(|f| f.version)),
@@ -1045,6 +1048,67 @@ async fn new_screen(
         ),
     });
     Ok(Json(json!({})).into_response())
+}
+
+/// The clock of the device, and who sets it.
+fn time_of(app: &App) -> Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_millis() as u64;
+    let state = app.system.state();
+    let Some((s, how)) = state.as_ref().and_then(|s| Some((s, s.time.as_ref()?))) else {
+        return json!({ "now": now, "possible": false });
+    };
+    json!({
+        "now": now,
+        "possible": true,
+        "automatic": s.clock.automatic,
+        "servers": s.clock.servers(),
+        "default": [clock::DEFAULT],
+        "state": how.step.word(),
+        "checked": how.checked,
+        "server": how.server,
+    })
+}
+
+async fn show_time(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(time_of(&app)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTime {
+    automatic: bool,
+    /// Empty: the default.
+    servers: Vec<String>,
+}
+
+async fn new_time(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<NewTime>,
+) -> Result<Response, Refusal> {
+    // Without a word from the system nobody would hear that it does not know these settings.
+    if app.system.state().is_none_or(|s| s.time.is_none()) {
+        return Err(Refusal(StatusCode::CONFLICT, "no-time", None));
+    }
+    let settings = clock::Settings::new(b.automatic, &b.servers);
+    let settings = settings.ok_or(Refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "time-server",
+        None,
+    ))?;
+    // It goes on when the browser does not wait for it.
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log("changes who sets the clock");
+        turn.ask(gluur_core::system::Change::Clock(settings))
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(time_of(&app)).into_response())
 }
 
 fn no_ssh() -> Refusal {

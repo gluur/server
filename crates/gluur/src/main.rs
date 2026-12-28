@@ -50,6 +50,8 @@ Usage: gluur run --board <name> --state <folder> [options]
             comet-poe, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS; normally 127.0.0.1:8443. [::]:8443 is every address of the device, IPv6 and IPv4
+  --http-port  plain HTTP on this port only leads to the page over HTTPS. `off`: no such port. Normally it is 80 if the page is on 443, and
+            otherwise there is none. When another program has the port, the server runs without it
   --webrtc-port  the UDP port of the picture, 1024 or higher. A firewall must let it through too. Normally it is the number of --listen, or
             8443 if that is below 1024: browsers ignore lower ones
   --fps     pictures per second, at most, and
@@ -83,11 +85,13 @@ Usage: gluur run --board <name> --state <folder> [options]
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
-  --system-settings <folder> `ssh` (`on` or `off`) and `root-password` (a hash, or `!`) are there, for the system. With it administrators can turn
+  --system-settings <folder> `ssh` (`on` or `off`), `root-password` (a hash, or `!`) and `time` are there, for the system. With it administrators can turn
                              SSH on and off in the browser, and root gets the password of the first administrator
   --system-changed <program> runs after each change there and at the start, without arguments, as root. It applies the files, gives 0 if
                              that worked, and ends within 30 seconds. Only for a system that asks for both options
   --system-keys <file>       keys for root that are built into the system. SSH is on if they are there and nobody has chosen
+  --time-file <file>         the system writes there how it goes with the clock; normally /run/gluur-time. Without the file the clock
+                             cannot be set up in the browser. See notes/time.md
   --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -95,7 +99,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --versions <folder>        keep installed updates there, and allow to install them; needs a Linux file system. Normally there are no updates
 
   For tests:
-  --trial-time <seconds>     how long somebody has to open the page of a new version; normally 600
+  --trial-time <seconds>     how long a new version may take until its page is there; normally 180
   --card <device>            nanokvm-*: the card with the two systems; normally /dev/mmcblk0
   --systems <folder>         sim: the folder with a simulated card that has two systems; `gluur-peep card make` makes one
   --network-trial <seconds>  how long somebody has to confirm new network settings; normally 300
@@ -122,7 +126,7 @@ without the special rights of root, and sees only the folder of the versions. Fo
 not run, as open files. The one that looks for updates, when that is on, is 8107 and runs only for that moment.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
-system has to do itself is in the folder of --system-out afterwards: ssh, root-password, hostname and authorized_keys. With `--root-password off`
+system has to do itself is in the folder of --system-out afterwards: ssh, root-password, time, hostname and authorized_keys. With `--root-password off`
 the administrator's password is not for root, and that file is not written. When gluur.toml has a mistake and
 there is no user, nobody can do the setup until it is right or gone. `--unreadable` says that the partition is there but cannot be mounted;
 that closes the setup too. `hash-password` reads a password
@@ -133,15 +137,17 @@ and prints what can stand in gluur.toml instead of it.
 released. No other program may use the screen then.
 ";
 
-/// What the system around the server has for SSH.
+/// What the system around the server has for SSH and the clock.
 #[derive(Debug, Clone)]
 pub struct Around {
-    /// The files `ssh` and `root-password`.
+    /// The files `ssh`, `root-password` and `time`.
     pub folder: PathBuf,
     /// Applies them.
     pub program: PathBuf,
     /// Keys for `root` that are built into the image.
     pub keys: Option<PathBuf>,
+    /// There it says how it goes with the clock.
+    pub time: PathBuf,
 }
 
 /// What the command line asks for.
@@ -150,6 +156,8 @@ pub struct Options {
     pub board: String,
     pub state: PathBuf,
     pub listen: SocketAddr,
+    /// The port for plain HTTP, which only leads to the page.
+    pub http_port: Option<u16>,
     /// The UDP port for WebRTC, if it is given.
     pub rtc_port: Option<u16>,
     /// For the start, until somebody chooses.
@@ -252,7 +260,7 @@ fn built_in_keys() -> Result<Vec<PublicKey>, String> {
 fn options(args: &[String]) -> Result<Options, String> {
     let (mut board, mut state) = (None, None);
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8443));
-    let mut rtc_port = None;
+    let (mut rtc_port, mut http_port) = (None, None);
     let given = args.to_vec();
     let (mut fps, mut kbps, mut every) = (None, None, None);
     let (mut engine, mut groups, mut filter, mut video) = (true, true, true, true);
@@ -271,6 +279,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut info = Info::default();
     let mut size = None;
     let (mut system_settings, mut system_changed, mut system_keys) = (None, None, None);
+    let mut time_file = PathBuf::from("/run/gluur-time");
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -281,6 +290,12 @@ fn options(args: &[String]) -> Result<Options, String> {
                 listen = value
                     .parse()
                     .map_err(|_| format!("{value} is not an address with a port"))?
+            }
+            "--http-port" => {
+                http_port = Some(match value.as_str() {
+                    "off" => None,
+                    _ => Some(number(name, value, 0, 65535)? as u16),
+                })
             }
             "--webrtc-port" => {
                 let port = value.parse().ok();
@@ -358,6 +373,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--system-settings" => system_settings = Some(PathBuf::from(value)),
             "--system-changed" => system_changed = Some(PathBuf::from(value)),
             "--system-keys" => system_keys = Some(PathBuf::from(value)),
+            "--time-file" => time_file = PathBuf::from(value),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -419,6 +435,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                 folder,
                 program,
                 keys: system_keys,
+                time: time_file,
             })
         }
         _ => {
@@ -445,6 +462,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         board,
         state: state.ok_or("--state is missing")?,
         listen,
+        http_port: http_port.unwrap_or((listen.port() == 443).then_some(80)),
         rtc_port,
         rate,
         size,
@@ -667,12 +685,23 @@ mod tests {
         let parse = |s: &str| options(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
         let o = parse("--board sim --state /tmp/x --listen [::1]:1").unwrap();
         assert_eq!(o.listen, "[::1]:1".parse().unwrap());
+        for (more, port) in [
+            ("", None),
+            ("--listen [::]:443", Some(80)),
+            ("--listen [::]:443 --http-port off", None),
+            ("--http-port 8080", Some(8080)),
+        ] {
+            let o = parse(&format!("--board sim --state /tmp/x {more}")).unwrap();
+            assert_eq!(o.http_port, port, "{more}");
+        }
         for bad in [
             "",
             "--board sim",
             "--board x --state y",
             "--board sim --state",
             "--board sim --state x --listen 1",
+            "--board sim --state x --http-port x",
+            "--board sim --state x --http-port 65536",
             "--board sim --state x --webrtc-port 443",
             "--board sim --state x --webrtc-port 1023",
             "--board sim --state x --webrtc-port 0",

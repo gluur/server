@@ -649,16 +649,25 @@ fn fit(password: &str) -> Result<(), Denied> {
 }
 
 impl Auth {
-    pub fn load(state: &Path, cost: Cost, system: bool, offered: Rights) -> io::Result<Self> {
+    /// `lost`: the storage for the data of the device is missing. Then nobody can say that there was no user.
+    pub fn load(
+        state: &Path,
+        cost: Cost,
+        system: bool,
+        offered: Rights,
+        lost: bool,
+    ) -> io::Result<Self> {
         let file = state.join("auth.toml");
+        let mut closed = Closed::load(state);
         let (mut saved, old) = match std::fs::read_to_string(&file) {
-            Ok(s) => {
-                let read = AuthFile::read(&s);
-                let (f, old) = read.ok_or_else(|| io::Error::other("auth.toml is damaged"))?;
-                (Some(f), old)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !lost => (None, false),
+            read => match read.ok().and_then(|s| AuthFile::read(&s)) {
+                Some((f, old)) => (Some(f), old),
+                None => {
+                    closed = Some(Closed::Lost);
+                    (None, false)
+                }
+            },
         };
         // The file can come from another board. Nobody becomes an administrator by that.
         for u in saved.iter_mut().flat_map(|f| &mut f.users) {
@@ -690,7 +699,7 @@ impl Auth {
             system,
             offered,
             root_changes: watch::Sender::new(()),
-            closed: Closed::load(state),
+            closed,
             cost,
             inner: Mutex::new(Inner {
                 saved,
@@ -824,6 +833,10 @@ impl Auth {
 
     /// What the system must do, when `root` has the password with this mark now. `None`: all is as it should be.
     pub fn root_step(&self, has: Option<Mark>) -> Option<SystemChange> {
+        // Nobody knows whose password it is, and somebody may need it to repair the file with the users.
+        if self.closed == Some(Closed::Lost) {
+            return None;
+        }
         let mut inner = self.inner();
         let mark = inner.saved.as_ref().and_then(AuthFile::mark);
         if mark.is_some() && has == mark {
@@ -1750,7 +1763,7 @@ mod tests {
     }
 
     async fn ready(dir: &Dir) -> (Auth, String) {
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         let cookie = a.setup(IP, "Test", FIRST, PASSWORD.into()).await.unwrap();
         (a, cookie)
     }
@@ -1758,7 +1771,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_visitor_is_the_owner_and_only_that_one() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         assert_eq!(
             a.login(IP, "", "", PASSWORD.into(), None).await,
             Err(Denied::State)
@@ -1776,7 +1789,7 @@ mod tests {
         assert!(!a.needs_setup());
 
         // After a restart the password is still there and nobody can do the setup again.
-        let b = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let b = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         assert!(!b.needs_setup());
         assert!(b.session(&cookie).is_none(), "sessions end with a restart");
         assert!(b.login(IP, "", "", PASSWORD.into(), None).await.is_ok());
@@ -1785,7 +1798,7 @@ mod tests {
     #[tokio::test]
     async fn two_setups_at_once_give_one_owner() {
         let dir = Dir::new();
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         let (x, y) = tokio::join!(
             a.setup(IP, "", "one", "first password".into()),
             a.setup(OTHER, "", "two", "second password".into())
@@ -1793,13 +1806,36 @@ mod tests {
         assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1);
     }
 
-    #[test]
-    fn a_damaged_file_does_not_open_the_setup() {
+    #[tokio::test]
+    async fn a_damaged_file_does_not_open_the_setup() {
         let dir = Dir::new();
         for text in ["password = 3", "", "\0\0\0"] {
             std::fs::write(dir.0.join("auth.toml"), text).unwrap();
-            assert!(Auth::load(&dir.0, CHEAP, false, Rights::ALL).is_err());
+            let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
+            assert_eq!(a.closed(), Some(Closed::Lost));
+            assert!(a.setup(IP, "", "me", PASSWORD.into()).await.is_err());
+            let still = std::fs::read_to_string(dir.0.join("auth.toml")).unwrap();
+            assert_eq!(still, text, "somebody may still repair it");
         }
+        // It cannot be read at all, or its place is missing.
+        std::fs::remove_file(dir.0.join("auth.toml")).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, true).unwrap();
+        assert_eq!(a.closed(), Some(Closed::Lost));
+        std::fs::create_dir(dir.0.join("auth.toml")).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
+        assert_eq!(a.closed(), Some(Closed::Lost));
+    }
+
+    /// The power went while the first user was written. Nobody has seen that it worked, so the device is still new.
+    #[tokio::test]
+    async fn a_power_cut_during_the_first_setup_leaves_it_open() {
+        let dir = Dir::new();
+        for text in ["", "[[users]]\nname = \"m"] {
+            std::fs::write(dir.0.join("auth.new"), text).unwrap();
+            let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
+            assert!(a.needs_setup() && a.closed().is_none());
+        }
+        ready(&dir).await;
     }
 
     #[tokio::test]
@@ -1944,7 +1980,7 @@ mod tests {
         assert!(!a.has_passkeys(&Site::new("other.example.org").unwrap()));
 
         // They are still there after a restart and with a new password.
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         let first = a.login(IP, "", "", PASSWORD.into(), None).await.unwrap();
         let me = a.session(&first).unwrap();
         let new = a.change_password(IP, "", &me, PASSWORD.into(), "a new password".into());
@@ -2009,7 +2045,7 @@ mod tests {
             let mut ids = Vec::new();
             // The second time it is a new file already.
             for _ in 0..2 {
-                let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+                let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
                 assert!(!a.needs_setup());
                 assert_ne!(std::fs::read_to_string(&path).unwrap(), text);
                 // The version before can still read it.
@@ -2160,7 +2196,7 @@ mod tests {
         a.change_user(IP, &admin, &id, change).await.unwrap();
         assert!(a.session(&c).is_none());
         // Also after a restart.
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         let r = a
             .login(IP, "", "one more", "a new password".into(), None)
             .await;
@@ -2212,7 +2248,7 @@ mod tests {
             memory_kib: 8 * 1024,
             passes: 2,
         };
-        let a = Auth::load(&dir.0, cost, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, cost, false, Rights::ALL, false).unwrap();
         let bad = ["", " ", "a\nb", "a\"b", &"x".repeat(33)[..]];
         for name in bad {
             let r = a.setup(IP, "", name, PASSWORD.into()).await;
@@ -2337,7 +2373,7 @@ mod tests {
         // Also after a restart it does not work again, and neither does a recovery code.
         let used = login(&a, PASSWORD, Some(&recovery[0].to_lowercase())).await;
         assert_eq!(used, Ok(()));
-        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL).unwrap();
+        let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();
         for c in [&code, &recovery[0]] {
             assert_eq!(login(&a, PASSWORD, Some(c)).await, Err(Denied::WrongCode));
         }

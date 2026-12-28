@@ -1,8 +1,9 @@
-//! What the system around the server does for it: SSH, its keys, and the password of `root` for that.
+//! What the system around the server does for it: SSH, its keys, the password of `root` for that, and the clock.
 //!
-//! The web role can ask for exactly six things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly seven things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
+use crate::clock;
 use crate::ssh::{self, Key};
 
 /// How often the hash of the password of `root` is repeated, at least and at most. More would only keep the device busy at each login.
@@ -88,6 +89,8 @@ pub enum Change {
     Add(Vec<Key>),
     /// This key is no longer for SSH.
     Remove(Key),
+    /// Who sets the clock.
+    Clock(clock::Settings),
 }
 
 /// What is there, for the web role.
@@ -106,6 +109,9 @@ pub struct State {
     pub root: Option<Mark>,
     /// The system did what it was told last.
     pub works: bool,
+    /// Who sets the clock, and how that goes. `None`: the system does not say it, so perhaps it does not know these settings.
+    pub clock: clock::Settings,
+    pub time: Option<clock::Status>,
 }
 
 impl State {
@@ -125,6 +131,11 @@ impl State {
         let flags = flags.iter().rev().fold(0, |all, f| all << 1 | u8::from(*f));
         let mut data = vec![self.done, flags];
         data.extend(self.root.iter().flat_map(Mark::bytes));
+        let time = self.time.as_ref().map(clock::Status::text);
+        for text in [self.clock.text(), time.unwrap_or_default()] {
+            data.extend((text.len() as u16).to_le_bytes());
+            data.extend(text.as_bytes());
+        }
         data.extend(ssh::lines(&self.keys).as_bytes());
         data
     }
@@ -133,13 +144,25 @@ impl State {
         let [done, flags @ 0..32, rest @ ..] = data else {
             return None;
         };
-        let (root, keys) = if flags & 16 != 0 {
-            let (mark, keys) = rest.split_at_checked(SALT)?;
-            (Some(Mark::new(mark)?), keys)
+        let (root, rest) = if flags & 16 != 0 {
+            let (mark, rest) = rest.split_at_checked(SALT)?;
+            (Some(Mark::new(mark)?), rest)
         } else {
             (None, rest)
         };
-        let keys = ssh::read_stored(std::str::from_utf8(keys).ok()?).ok()?;
+        let text = |from: &mut &[u8]| {
+            let (size, rest) = from.split_first_chunk()?;
+            let (text, rest) = rest.split_at_checked(u16::from_le_bytes(*size).into())?;
+            *from = rest;
+            String::from_utf8(text.to_vec()).ok()
+        };
+        let mut rest = rest;
+        let clock = clock::Settings::read(&text(&mut rest)?)?;
+        let time = match &text(&mut rest)?[..] {
+            "" => None,
+            t => Some(clock::Status::read(t)?),
+        };
+        let keys = ssh::read_stored(std::str::from_utf8(rest).ok()?).ok()?;
         Some(State {
             done: *done,
             ssh: flags & 1 != 0,
@@ -148,6 +171,8 @@ impl State {
             works: flags & 4 != 0,
             built_in: flags & 8 != 0,
             root,
+            clock,
+            time,
         })
     }
 }

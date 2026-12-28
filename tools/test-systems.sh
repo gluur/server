@@ -43,7 +43,7 @@ says() { n=0; until grep -q "$1" /up.txt || [ $n = 90 ]; do sleep 1; n=$((n + 1)
     if [ $n -lt 90 ]; then echo "ok    it says: $1"; else echo "FAIL  it does not say: $1"; cat /up.txt; fi; }
 A=127.0.0.1:8443
 server() { /t/gluur run --board nanokvm-cube --video off --state /state/s --versions /state/v --update-key "$(cat /t/update.pub)" \
-    --system-version /now/etc/version --system-stays /run/stays --restart-with /t/restart --listen $A "$@" >/up.txt 2>&1 & says 'web: listening'; }
+    --system-version /now/etc/version --system-stays /run/stays --restart-with /t/restart --listen $A "$@" >/up.txt 2>&1 & says "${ready:-web: listening}"; }
 api() { /t/gluur-peep $A api GET /api/update; }
 version() { api | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
 has() { if api | grep "$1" >/dev/null; then echo "ok    it has $1"; else echo "FAIL  it does not have $1"; api; fi; }
@@ -60,16 +60,17 @@ case $(get gluur.system) in a) now=2 other=7;; b) now=7 other=2;; esac
 mount -o ro -t ext4 $D$now /now; mount -t ext4 ${D}8 /state; cd /state
 case $step in
 update)
-    server; has '"system":"1.0.0"'; has '"trial":false'
+    server; has '"system":"1.0.0"'; has '"new":false'
     /t/gluur-peep $A update /t/system.update
     sleep 100; echo "FAIL  no restart"; cat /up.txt;;
 trial)
-    server; has '"system":"1.1.0"'; has '"trial":true'; is "the guard waits" "$(ls /run)" ""
+    is "the guard waits" "$(ls /run)" ""
     reads() { set -- $(cat /sys/block/mmcblk0/mmcblk0p2/stat /sys/block/mmcblk0/mmcblk0p7/stat /sys/block/mmcblk0/mmcblk0p8/stat /sys/block/mmcblk0/stat | awk '{ print $1 }'); echo $(($4 - $1 - $2 - $3)); }
-    sleep 1; before=$(reads)
-    /t/gluur-peep $A visit "$(version)"; says 'this system works and stays'; sleep 1
+    before=$(reads)
+    # Nobody comes, and there is no network.
+    server; says 'this system works and stays'; sleep 1
     after=$(reads); if [ $((after - before)) -ge 3 ]; then echo "ok    the mark was read from the card, $((after - before)) times"; else echo "FAIL  the mark came from the memory: $before, $after"; fi
-    is "the guard knows it" "$(cat /run/stays)" stays; has '"trial":false';;
+    is "the guard knows it" "$(cat /run/stays)" stays; has '"system":"1.1.0"'; has '"new":true';;
 other)
     before=$(dd if=/dev/mmcblk0 bs=512 skip=98304 count=1025 2>/dev/null | md5sum)
     server; has '"system":"1.0.0"'; has '"system_unchosen":true'; has '"system_failed":"1.1.0"'; has '"why":"later"'
@@ -82,7 +83,9 @@ other)
     /t/gluur-peep $A update /t/system.update
     sleep 100; echo "FAIL  no restart"; cat /up.txt;;
 unused)
-    server --trial-time 10; says 'nobody used the new system in time'; sleep 30; echo "FAIL  no restart"; cat /up.txt;;
+    # Another program has the port, so the server cannot get ready.
+    nc -l -p 8443 >/dev/null & sleep 1
+    ready='the web role ended'; server --trial-time 20; says 'the new system was not ready in time'; sleep 30; echo "FAIL  no restart"; cat /up.txt;;
 back)
     server; has '"system":"1.0.0"'; has '"system_failed":"1.1.0"'; has '"why":"unused"'; has '"system_unchosen":false';;
 older)

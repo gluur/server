@@ -19,8 +19,9 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button. It turns off after a time that you choose.
 - **Updates:** the page tells you about a new version. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
+- **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
 
-The server uses HTTPS only. Each part of it runs as a separate process with only the rights it needs.
+The server uses HTTPS only. Plain HTTP on port 80 only leads there. Each part of it runs as a separate process with only the rights it needs.
 
 ## Open video stack
 
