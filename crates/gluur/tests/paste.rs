@@ -18,7 +18,9 @@ async fn paste(page: &mut Page, id: u32, text: &str) {
 /// The keys that went down.
 fn downs(server: &Server) -> Vec<String> {
     let typed = server.typed().into_iter();
-    typed.filter(|l| l.starts_with("keyboard") && l.len() > 11).collect()
+    typed
+        .filter(|l| l.starts_with("keyboard") && l.len() > 11)
+        .collect()
 }
 
 /// How the text ended, and how many were done.
@@ -43,6 +45,8 @@ async fn begins(page: &mut Page) {
 
 /// Nothing comes any more, and nothing is down.
 async fn is_quiet(server: &Server) -> usize {
+    // The page can hear of the end before the last line is in the record.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let count = downs(server).len();
     a_moment().await;
     assert_eq!(downs(server).len(), count, "it goes on");
@@ -59,7 +63,9 @@ async fn a_text_arrives_complete_and_the_page_hears_how_far_it_is() {
     has_control(&mut page).await;
     paste(&mut page, 7, "Hi, 5%\n\t").await;
     assert_eq!(end(&mut page, 7).await, ("done".into(), 8));
-    let keys = ["02 0b", "00 0c", "00 36", "00 2c", "00 22", "02 22", "00 28", "00 2b"];
+    let keys = [
+        "02 0b", "00 0c", "00 36", "00 2c", "00 22", "02 22", "00 28", "00 2b",
+    ];
     let keys = keys.map(|k| format!("keyboard {k}"));
     assert_eq!(downs(&server), keys);
     // Each key goes up again before the next one.
@@ -186,8 +192,13 @@ async fn a_computer_that_does_not_listen_gets_no_text_with_a_hole() {
     begins(&mut page).await;
     signal(&server, "input", Signal::KILL);
     assert_eq!(end(&mut page, 5).await.0, "lost");
+    // The next one begins a new record.
+    eventually("the next input role", || {
+        (!server.record().contains("keyboard 00 04")).then_some(())
+    });
+    hears(&mut page, "it is ready", |v| v["ready"] == true).await;
     a_moment().await;
-    assert!(!server.record().contains("keyboard 00 05"));
+    assert_eq!(downs(&server), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -211,7 +222,10 @@ async fn only_who_may_type_and_only_what_has_a_key() {
     let count = downs(&server).len();
     let rights = ["watch", "power", "drive", "settings"];
     let anna = user(&mut c, "Anna", &rights).await;
-    for m in [json!({ "type": "paste", "id": 1, "text": "a" }), json!({ "type": "stop" })] {
+    for m in [
+        json!({ "type": "paste", "id": 1, "text": "a" }),
+        json!({ "type": "stop" }),
+    ] {
         let mut page = anna.page().await;
         ask(&mut page, json!({ "type": "control" })).await;
         has_control(&mut page).await;

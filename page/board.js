@@ -141,12 +141,16 @@ export class Board {
     this.put();
   }
 
-  /** Nothing of it stays down. */
-  letGo() {
+  /** No key stays down. Modifiers do, because the other side of the keyboard has keys for them too. */
+  letUp() {
     for (const b of this.element.querySelectorAll(".down")) {
       b.classList.remove("down");
       this.input.screenKey(b.getAttribute("data-key") ?? "", false);
     }
+  }
+
+  letGo() {
+    this.letUp();
     if (this.input.latched) this.input.latch(this.input.latched);
   }
 
@@ -171,7 +175,7 @@ export class Board {
   }
 
   draw() {
-    this.letGo();
+    this.letUp();
     const parts = this.small.matches ? [SMALL[this.side]] : [MAIN, MORE];
     get("board-keys", HTMLElement).replaceChildren(...parts.map((rows) => {
       const part = document.createElement("div");

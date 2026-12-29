@@ -38,7 +38,8 @@ impl InputSink for SimInput {
             let mut state = [0; 3];
             let light = self.computer.read_at(&mut state, 0).is_ok() && state == *b"nap";
             if light && matches!(event, ToInput::Keyboard { .. }) {
-                self.computer.write_all_at(b"on ", 0)?;
+                self.computer.rewind()?;
+                self.computer.write_all(b"on ")?;
             }
             return Ok(());
         }

@@ -1472,8 +1472,10 @@ async fn the_bar_fits_and_every_button_has_a_name() {
         }
         names.push("Settings");
         // The browser tells the page of the new width a moment later.
-        t.until(&format!("{bar}.every((b) => b.word === {words} && (b.title === '') === {words})"))
-            .await;
+        t.until(&format!(
+            "{bar}.every((b) => b.word === {words} && (b.title === '') === {words})"
+        ))
+        .await;
         let all = t.js(bar).await;
         let all = all.as_array().unwrap();
         let said: Vec<_> = all.iter().map(|b| b["name"].as_str().unwrap()).collect();
@@ -1556,9 +1558,12 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     t.click("#board-open").await;
     t.until(&format!("{there} && {focus}")).await;
     t.picture("board-wide").await;
+    // What is held is repeated each second, and that is no other key.
     let keyboard = || {
-        let typed = server.typed().into_iter();
-        typed.filter(|l| l.starts_with("keyboard")).collect::<Vec<_>>()
+        let mut all = server.typed();
+        all.retain(|l| l.starts_with("keyboard"));
+        all.dedup();
+        all
     };
     let last = |n: usize, wanted: &[&str]| {
         eventually(&format!("{wanted:?} after {n}: {:?}", keyboard()), || {
@@ -1569,7 +1574,15 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
 
     t.click(&key("KeyA")).await;
     t.click(&key("Digit5")).await;
-    last(0, &["keyboard 00 04", "keyboard 00", "keyboard 00 22", "keyboard 00"]);
+    last(
+        0,
+        &[
+            "keyboard 00 04",
+            "keyboard 00",
+            "keyboard 00 22",
+            "keyboard 00",
+        ],
+    );
     assert_eq!(t.js(focus).await, true);
     // A modifier is down until the next key goes up. The mouse may move meanwhile.
     t.click(&key("ControlLeft")).await;
@@ -1577,7 +1590,16 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     t.click(&key("ShiftLeft")).await;
     t.picture("board-latched").await;
     t.click(&key("KeyC")).await;
-    last(4, &["keyboard 01", "keyboard 03", "keyboard 03 06", "keyboard 03", "keyboard 00"]);
+    last(
+        4,
+        &[
+            "keyboard 01",
+            "keyboard 03",
+            "keyboard 03 06",
+            "keyboard 03",
+            "keyboard 00",
+        ],
+    );
     // Alone, as for the start menu.
     t.click(&key("MetaLeft")).await;
     t.click(&key("MetaLeft")).await;
@@ -1590,15 +1612,34 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     last(11, &["keyboard 10", "keyboard 00"]);
 
     // Every key exists in the table, and each arrives once.
-    let codes = t.js("[...document.querySelectorAll('#board [data-key]')].map((b) => b.dataset.key)").await;
-    let codes: Vec<_> = codes.as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_owned()).collect();
+    let codes = t
+        .js("[...document.querySelectorAll('#board [data-key]')].map((b) => b.dataset.key)")
+        .await;
+    let codes: Vec<_> = codes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(codes.len(), 86);
     let before = keyboard().len();
     let all = "for (const b of document.querySelectorAll('#board [data-key]')) { b.click(); if (b.ariaPressed) b.click(); }";
     t.js(all).await;
-    eventually("all keys", || (keyboard().len() == before + 2 * 86).then_some(()));
-    let mut seen = keyboard()[before..].iter().step_by(2).cloned().collect::<Vec<_>>();
-    assert!(keyboard()[before..].iter().skip(1).step_by(2).all(|l| l == "keyboard 00"));
+    eventually("all keys", || {
+        (keyboard().len() == before + 2 * 86).then_some(())
+    });
+    let mut seen = keyboard()[before..]
+        .iter()
+        .step_by(2)
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(
+        keyboard()[before..]
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .all(|l| l == "keyboard 00")
+    );
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), 86);
@@ -1608,7 +1649,10 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     let handle = "(() => { const b = document.querySelector('#board-title').getBoundingClientRect(); return [b.left + 5, b.top + 5]; })()";
     let p = t.js(place).await;
     assert_eq!(p[3], 0, "it begins at the lower edge: {p}");
-    assert!((p[0].as_i64().unwrap() - p[2].as_i64().unwrap()).abs() <= 1, "{p}");
+    assert!(
+        (p[0].as_i64().unwrap() - p[2].as_i64().unwrap()).abs() <= 1,
+        "{p}"
+    );
     for (dx, dy, edges) in [
         (-1000, -100, [true, false, false, false]),
         (2000, -2000, [false, true, true, false]),
@@ -1619,12 +1663,20 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
         (-2000, 0, [true, false, false, true]),
     ] {
         let from = t.js(handle).await;
-        let to = json!([from[0].as_f64().unwrap() + f64::from(dx), from[1].as_f64().unwrap() + f64::from(dy)]);
+        let to = json!([
+            from[0].as_f64().unwrap() + f64::from(dx),
+            from[1].as_f64().unwrap() + f64::from(dy)
+        ]);
         t.mouse("mousePressed", &from, 1).await;
         t.mouse("mouseMoved", &to, 1).await;
         t.mouse("mouseReleased", &to, 0).await;
         let p = t.js(place).await;
-        let at: Vec<_> = p.as_array().unwrap().iter().map(|n| n.as_i64().unwrap()).collect();
+        let at: Vec<_> = p
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_i64().unwrap())
+            .collect();
         assert!(at.iter().all(|n| *n >= 0), "it sticks out: {p}");
         assert_eq!(at.iter().map(|n| *n == 0).collect::<Vec<_>>(), edges, "{p}");
         if edges == [false; 4] {
@@ -1661,7 +1713,11 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     });
     t.click("#take-control").await;
     t.until(there).await;
-    assert_eq!(t.js("document.querySelectorAll('#board .down, #board [aria-pressed=true]').length").await, 0);
+    assert_eq!(
+        t.js("document.querySelectorAll('#board .down, #board [aria-pressed=true]').length")
+            .await,
+        0
+    );
 
     // A key that is down there does not stop a pasted text.
     t.click(&key("ShiftLeft")).await;
@@ -1673,23 +1729,33 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     // The place is still known after the page was loaded again.
     t.call("Page.reload", json!({})).await;
     t.sees("1280 \u{d7} 720").await;
-    t.until("!document.querySelector('#keys-open')?.disabled").await;
+    t.until("!document.querySelector('#keys-open')?.disabled")
+        .await;
     assert_eq!(t.js(there).await, false);
     t.click("#keys-open").await;
     t.click("#board-open").await;
-    t.until(&format!("{place}[0] === 32 && {place}[3] === 32")).await;
+    t.until(&format!("{place}[0] === 32 && {place}[3] === 32"))
+        .await;
 
     // On a phone it has two sides. Each key is large enough to hit.
     for (width, height) in [(360, 740), (320, 568), (740, 360)] {
         t.size(width, height, true).await;
-        t.until("document.querySelector('#board').getBoundingClientRect().right <= innerWidth").await;
+        t.until("document.querySelector('#board').getBoundingClientRect().right <= innerWidth")
+            .await;
         t.fits(width).await;
         t.picture(&format!("board-phone-{width}")).await;
         let p = t.js(place).await;
-        assert!(p.as_array().unwrap().iter().all(|n| n.as_i64().unwrap() >= 0), "{width}: {p}");
+        assert!(
+            p.as_array()
+                .unwrap()
+                .iter()
+                .all(|n| n.as_i64().unwrap() >= 0),
+            "{width}: {p}"
+        );
     }
     t.size(360, 740, true).await;
-    t.until("document.querySelectorAll('#board [data-key]').length < 60").await;
+    t.until("document.querySelectorAll('#board [data-key]').length < 60")
+        .await;
     let small = "[...document.querySelectorAll('#board [data-key]')].filter((b) => { const r = b.getBoundingClientRect(); return r.width < 28 || r.height < 44; }).length";
     assert_eq!(t.js(small).await, 0);
     t.click(&key("ControlLeft")).await;
@@ -1744,7 +1810,7 @@ async fn a_person_pastes_a_text() {
 
     // Every character of a US keyboard, and exactly these.
     let all: String = (' '..='~').chain(['\t', '\n']).collect();
-    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i)).size) no.push(i); return [0x3000 - no.length, without('a\u201c\u{1f600}\u{1f600}').get('\u{1f600}')]; })";
+    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i)).size) no.push(i); return [0x3000 - no.length, without('a\u{201c}\u{1f600}\u{1f600}').get('\u{1f600}')]; })";
     assert_eq!(t.js(same).await, json!([97, 2]));
     paste(&mut t, &all).await;
     t.until(can).await;
@@ -1753,13 +1819,18 @@ async fn a_person_pastes_a_text() {
     t.sees("97 characters typed.").await;
     let downs = || {
         let typed = server.typed();
-        let keys = typed.iter().filter(|l| l.starts_with("keyboard") && l.len() > 11);
+        let keys = typed
+            .iter()
+            .filter(|l| l.starts_with("keyboard") && l.len() > 11);
         keys.cloned().collect::<Vec<_>>()
     };
     let first = downs();
     assert_eq!(first.len(), 97);
     assert_eq!(first[95..], ["keyboard 00 2b", "keyboard 00 28"]);
-    assert_eq!(t.js("document.querySelector('#paste-text').value").await, "");
+    assert_eq!(
+        t.js("document.querySelector('#paste-text').value").await,
+        ""
+    );
 
     // Nothing is typed as long as something has no key, and nothing goes away by itself.
     paste(&mut t, "caf\u{e9} \u{e9}\u{20ac}\u{201c}\u{a0}\u{200b}ls\n").await;
@@ -1808,14 +1879,16 @@ async fn a_person_pastes_a_text() {
     assert_eq!(downs().len(), count);
     assert!(server.record().ends_with("release\n"));
     assert_eq!(
-        t.js("document.querySelector('#paste-text').value.length").await,
+        t.js("document.querySelector('#paste-text').value.length")
+            .await,
         6800
     );
     paste_everywhere(&mut t, "stopped").await;
 
     // Closing the panel stops it too, and the text is gone. The next one is not mistaken for it.
     t.click("#paste-type").await;
-    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.until("document.querySelector('#paste-bar').value > 0")
+        .await;
     t.js("{ const p = document.querySelector('#paste'); p.hidePopover(); p.showPopover(); const f = document.querySelector('#paste-text'); window.left = f.value; f.value = 'zz'; f.dispatchEvent(new Event('input')); document.querySelector('#paste-form').requestSubmit(); }").await;
     t.sees("2 characters typed.").await;
     assert_eq!(t.js("window.left").await, "");
@@ -1827,11 +1900,14 @@ async fn a_person_pastes_a_text() {
     // A key of the person goes to the computer only when the panel is closed, by Esc or a click beside it.
     t.js(long).await;
     t.click("#paste-type").await;
-    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.until("document.querySelector('#paste-bar').value > 0")
+        .await;
     t.key("keyDown", "Escape", "Escape", 0).await;
     t.key("keyUp", "Escape", "Escape", 0).await;
-    t.until(&format!("!{open} && document.activeElement === document.querySelector('#stage')"))
-        .await;
+    t.until(&format!(
+        "!{open} && document.activeElement === document.querySelector('#stage')"
+    ))
+    .await;
     let count = downs().len();
     common::a_moment().await;
     assert_eq!(downs().len(), count);
@@ -1840,7 +1916,8 @@ async fn a_person_pastes_a_text() {
     t.click("#paste-open").await;
     t.js(long).await;
     t.click("#paste-type").await;
-    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.until("document.querySelector('#paste-bar').value > 0")
+        .await;
     let mut page = c.page().await;
     common::ask(&mut page, json!({ "type": "control" })).await;
     t.sees("because this page does not control the computer now")
@@ -1848,13 +1925,15 @@ async fn a_person_pastes_a_text() {
     assert_eq!(t.js(can).await, false);
     common::ask(&mut page, json!({ "type": "control" })).await;
     t.click("#take-control").await;
-    t.until("!document.querySelector('#paste-open').disabled").await;
+    t.until("!document.querySelector('#paste-open').disabled")
+        .await;
 
     // The connection goes away.
     t.click("#paste-open").await;
     t.js(long).await;
     t.click("#paste-type").await;
-    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.until("document.querySelector('#paste-bar').value > 0")
+        .await;
     common::signal(&server, "web", rustix::process::Signal::KILL);
     t.sees("because the connection was lost").await;
     let log = server.output.text();

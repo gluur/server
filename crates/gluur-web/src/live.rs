@@ -19,8 +19,8 @@ use tokio::time::{Instant, interval, sleep_until, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
-use crate::keys::Key;
 use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub, Who};
+use crate::keys::Key;
 use crate::rights::{Need, Rights};
 use crate::typing::{self, End};
 
@@ -516,7 +516,7 @@ pub async fn run(
                     tokio::select! {
                         biased;
                         // Whoever stopped it has also released everything.
-                        Ok(why) = stops.wait_for(|(n, _)| *n != number) => break why.1,
+                        Ok(why) = async { stops.wait_for(|(n, _)| *n != number).await.map(|s| s.1) } => break why,
                         end = &mut work => {
                             if end != End::Done {
                                 let event = ToInput::Release;

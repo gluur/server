@@ -127,16 +127,7 @@ pub async fn paste(app: &App, page: PageId, keys: &[Key], typed: &AtomicUsize) -
             let _ = timeout(WAKE, desk.wait_for(|d| d.usb != Some(Usb::Asleep))).await;
         }
         let done = |n| typed.store(n, Ordering::Relaxed);
-        press(
-            &app.hub,
-            page,
-            keys,
-            Duration::ZERO,
-            TOGETHER,
-            still,
-            done,
-        )
-        .await?;
+        press(&app.hub, page, keys, Duration::ZERO, TOGETHER, still, done).await?;
         sleep(LOOK).await;
         still()
     };
@@ -155,7 +146,9 @@ mod tests {
     #[test]
     fn a_text_is_typed_completely_or_not_at_all() {
         assert_eq!(keys("aB\n\t").map(|k| k.len()), Some(4));
-        for bad in ["", "a\u{e9}", "\r\n", "\u{20ac}", "\u{201c}", "a\u{a0}b", "\0"] {
+        for bad in [
+            "", "a\u{e9}", "\r\n", "\u{20ac}", "\u{201c}", "a\u{a0}b", "\0",
+        ] {
             assert_eq!(keys(bad), None, "{bad:?}");
         }
         assert!(keys(&"a".repeat(PASTE_MAX)).is_some());
