@@ -150,6 +150,7 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
 .grid.four { grid-template-columns: repeat(4, 1fr); }
 .grid button { padding: 0 .25rem; font-size: .9375rem; }
+#caps-on { margin: -.5rem 0 1rem; font-size: .9375rem; }
 #paste p { font-size: .9375rem; }
 #paste p.hint { font-size: .875rem; }
 #paste label { display: block; margin: .75rem 0 .25rem; font-size: .9375rem; }

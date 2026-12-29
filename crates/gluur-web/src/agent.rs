@@ -43,6 +43,9 @@ type Size = (u32, u32);
 const TAKEN: &str = "Somebody else controls the computer now, so nothing was sent. Ask the person before you use take_control.";
 const ASLEEP: &str = "Keyboard and mouse do not work at the moment. Try again in some seconds.";
 const LOST: &str = "Keyboard and mouse stopped working meanwhile, so a part may not have arrived. Take a screenshot before you go on.";
+const CAPS: &str = "Caps Lock is on, and the computer does not switch it off, so nothing was typed. Press `capslock` with press_keys and look at the status.";
+const CAPS_CAME: &str =
+    "Caps Lock went on meanwhile, so the rest was not typed. Take a screenshot before you go on.";
 const ENDED: &str =
     "This token no longer works, its user may do less now, or no programs may come in any more.";
 
@@ -370,6 +373,26 @@ impl Agent {
         let page = self.hands().await?;
         let still = || self.still(page);
         typing::press(&self.app.hub, page, keys, hold, REPORTS / 2, still, |_| {}).await
+    }
+
+    /// Types a text, with Caps Lock off. `false`: this computer does not say whether it is on.
+    pub async fn text(&self, keys: &[Key]) -> Result<bool, Problem> {
+        let page = self.hands().await?;
+        let off = typing::caps_off(&self.app, page).await;
+        self.still(page)?;
+        let _off = off.ok_or(CAPS)?;
+        let caps = || self.app.desk.borrow().caps();
+        let known = caps().is_some();
+        let still = || -> Result<(), Problem> {
+            self.still(page)?;
+            if caps() == Some(true) {
+                return Err(CAPS_CAME.into());
+            }
+            Ok(())
+        };
+        let (hub, zero) = (&self.app.hub, Duration::ZERO);
+        typing::press(hub, page, keys, zero, REPORTS / 2, still, |_| {}).await?;
+        Ok(known)
     }
 
     fn mouse(at: (u16, u16), buttons: u8, wheel: i8) -> ToInput {

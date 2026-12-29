@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD as BASE64;
@@ -968,4 +968,37 @@ async fn a_new_password_removes_the_tokens_of_this_user_unless_they_shall_stay()
     let list = c.call("GET", "/api/tokens", None).await.1;
     assert_eq!(list["tokens"], json!([]));
     assert_eq!(hers.status().await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_program_types_with_caps_lock_off() {
+    let (server, _c, p) = begin().await;
+    p.does("press_keys", json!({ "keys": ["capslock"] })).await;
+    let state = async |wanted: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let s: Value = serde_json::from_str(&p.does("status", json!({})).await).unwrap();
+            if s["caps_lock"] == wanted {
+                return;
+            }
+            assert!(Instant::now() < end, "{s}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    state("on").await;
+    let before = server.typed().len();
+    p.does("type_text", json!({ "text": "a" })).await;
+    state("on").await;
+    let keys = ["39", "04", "39"].map(|k| [format!("keyboard 00 {k}"), "keyboard 00".into()]);
+    assert_eq!(server.typed()[before..], keys.concat());
+    server.lights("bad");
+    let says = p.fails("type_text", json!({ "text": "a" })).await;
+    assert!(says.contains("nothing was typed"), "{says}");
+    server.lights("no ");
+    state("the computer has not said it").await;
+    let says = p.does("type_text", json!({ "text": "a" })).await;
+    assert!(
+        says.contains("does not say whether Caps Lock is on"),
+        "{says}"
+    );
 }

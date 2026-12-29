@@ -8,11 +8,12 @@ use std::time::Duration;
 use gluur_core::input::ToInput;
 use gluur_core::power::Usb;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use crate::App;
-use crate::hub::{PageId, ToHub};
+use crate::hub::{CAPS, PageId, ToHub};
 use crate::keys::Key;
 use crate::layouts::{self, Strokes};
 
@@ -77,6 +78,47 @@ pub async fn press<E: From<Ending>>(
     still()
 }
 
+/// Caps Lock is off, or nobody knows. When this goes, also in the middle of a text, it is as it was before.
+pub struct CapsOff {
+    hub: mpsc::Sender<ToHub>,
+    page: PageId,
+}
+
+impl Drop for CapsOff {
+    fn drop(&mut self) {
+        let m = ToHub::CapsBack { page: self.page };
+        if let Err(TrySendError::Full(m)) = self.hub.try_send(m) {
+            let hub = self.hub.clone();
+            tokio::spawn(async move { hub.send(m).await });
+        }
+    }
+}
+
+/// Switches Caps Lock off for a text. What it does to a letter depends on the layout: in French also digits change, so another Shift would not
+/// do. `None`: it is on, and the computer does not say that it went off.
+pub async fn caps_off(app: &App, page: PageId) -> Option<CapsOff> {
+    let off = CapsOff {
+        hub: app.hub.clone(),
+        page,
+    };
+    let mut desk = app.desk.clone();
+    // The first time it may still go on again after the text before.
+    for _ in 0..2 {
+        let (seen, saw) = oneshot::channel();
+        app.hub.send(ToHub::CapsOff { page, seen }).await.ok()?;
+        // Without control there is no answer, and nothing is typed either.
+        let _ = saw.await;
+        let settled = timeout(CAPS, desk.wait_for(|d| d.caps_to.is_none())).await;
+        if !matches!(settled, Ok(Ok(_))) {
+            return None;
+        }
+        if app.desk.borrow().caps() != Some(true) {
+            return Some(off);
+        }
+    }
+    None
+}
+
 /// How a pasted text ended.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +136,8 @@ pub enum End {
     Usb,
     /// The computer slept.
     Asleep,
+    /// Caps Lock is on and does not go off, or somebody else switched it on.
+    Caps,
 }
 
 impl From<Ending> for End {
@@ -135,6 +179,15 @@ pub async fn paste(app: &App, page: PageId, keys: &[Strokes], typed: &AtomicUsiz
             let mut desk = app.desk.clone();
             let _ = timeout(WAKE, desk.wait_for(|d| d.usb != Some(Usb::Asleep))).await;
         }
+        still()?;
+        let off = caps_off(app, page).await;
+        still()?;
+        let _off = off.ok_or(End::Caps)?;
+        let still = || {
+            still()?;
+            let on = app.desk.borrow().caps() == Some(true);
+            if on { Err(End::Caps) } else { Ok(()) }
+        };
         let done = |n| typed.store(n, Ordering::Relaxed);
         press(&app.hub, page, keys, Duration::ZERO, TOGETHER, still, done).await?;
         sleep(LOOK).await;

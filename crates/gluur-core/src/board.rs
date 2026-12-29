@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::input::ToInput;
 use crate::media::Image;
 use crate::net::{Link, Settings, Station};
-use crate::power::{Button, Computer, Press, Usb};
+use crate::power::{Button, Computer, Locks, Press, Usb};
 use crate::sizes::Next;
 use crate::video::{Picture, Rate, Signal};
 
@@ -94,6 +94,11 @@ pub trait InputSink {
 
     /// `None`: the computer sees no keyboard and mouse.
     fn usb(&self) -> Option<Usb>;
+
+    /// What the lights of the keyboard show. `None`: nobody knows.
+    fn locks(&self) -> Option<Locks> {
+        None
+    }
 }
 
 /// A drive that the attached computer sees, with a CD or USB disk that it can only read. It has a process of its own, so it may wait.

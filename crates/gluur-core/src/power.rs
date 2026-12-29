@@ -182,6 +182,26 @@ impl PowerState {
     }
 }
 
+/// What the lights of our keyboard show: the computer sends them, HID Usage Tables, 11. It decides alone what is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Locks {
+    pub num: bool,
+    pub caps: bool,
+    pub scroll: bool,
+}
+
+impl Locks {
+    /// From the report of the computer. The other bits are for lights that nobody needs here.
+    pub fn from_lights(b: u8) -> Self {
+        let [num, caps, scroll] = [1, 2, 4].map(|bit| b & bit != 0);
+        Locks { num, caps, scroll }
+    }
+
+    pub fn lights(self) -> u8 {
+        u8::from(self.num) | u8::from(self.caps) << 1 | u8::from(self.scroll) << 2
+    }
+}
+
 /// From the input role to the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromInput {
@@ -189,6 +209,8 @@ pub enum FromInput {
     Power(Option<PowerState>),
     /// `None`: there is no USB device for the computer.
     Usb(Option<Usb>),
+    /// `None`: the computer has not said it since it was connected, and maybe never will.
+    Locks(Option<Locks>),
 }
 
 impl Message for FromInput {
@@ -205,6 +227,9 @@ impl Message for FromInput {
                     Some(Usb::Ready) => 3,
                 };
                 return out.extend_from_slice(&[3, u]);
+            }
+            FromInput::Locks(l) => {
+                return out.extend_from_slice(&[4, l.map_or(8, Locks::lights)]);
             }
         };
         let Some(s) = state else {
@@ -249,6 +274,11 @@ impl Message for FromInput {
                 3 => Some(Usb::Ready),
                 _ => return Err(Bad::Value("usb")),
             })),
+            4 => match f.u8()? {
+                b @ 0..8 => Ok(FromInput::Locks(Some(Locks::from_lights(b)))),
+                8 => Ok(FromInput::Locks(None)),
+                _ => Err(Bad::Value("lights")),
+            },
             k => Err(Bad::Kind(k)),
         }
     }

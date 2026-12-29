@@ -68,7 +68,13 @@ what was not is at the end.
   can get the accent.
 - The page shows each character without a key, and types nothing until the person has removed them. The server checks it again and ends the
   connection when a page sends such a text.
-- The server sees neither the layout of the computer nor Caps Lock, so the page says what must be set. With another layout other characters appear, and nobody hears of it.
+- The server does not see the layout of the computer, so the page says what must be set. With another layout other characters appear, and nobody hears of it.
+- Caps Lock is switched off before a text and on again afterwards, also after "Stop", a key of the person, or when the page goes. Another Shift for each letter would not do:
+  what Caps Lock does depends on the layout. The text waits up to a second until the computer says that it is off. When it does not say so, nothing is typed.
+  When Caps Lock goes on in the middle, for example at the keyboard of the computer itself, the text ends.
+- The computer says what is on through the lights of the keyboard: a report of one byte, which it sends when something changes. Until the first one, after a new connection
+  and after a new start of the server, nobody knows it. Then the text is typed, and the page says that Caps Lock must be off. A computer that sends the lights over the control
+  endpoint (`SET_REPORT`) is refused by the kernel, because our keyboard has an endpoint for them, so there it stays unknown.
 - It stops with "Stop", with a key of the person, when the panel or the page closes, when the connection, the login or control is gone, and when the computer or the input role
   no longer listens. Then everything is released, and what waits for the computer is thrown away. The number of characters that the page shows can be 4 too low.
 - A computer that sleeps loses the first keys, so the text would have a hole. A Shift key wakes it first. When that takes more than a second, nothing is typed: then

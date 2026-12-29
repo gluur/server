@@ -332,7 +332,7 @@ const TOOLS: &[Tool] = &[
         reads: false,
         destroys: true,
         about: "Types a text as on a US keyboard, where the cursor is now. The computer must be set to a US keyboard too, or other signs appear. \
-                A line break is the Enter key.",
+                A line break is the Enter key. Caps Lock is switched off for the text and on again afterwards.",
         properties: || {
             json!({ "text": { "type": "string", "minLength": 1, "maxLength": TEXT_MAX,
                 "description": "Only letters without accents, digits, signs of a US keyboard, tabs and line breaks." } })
@@ -762,7 +762,11 @@ async fn work(agent: &Agent, tool: &Tool, arguments: Value) -> Result<Vec<Value>
                 })
             };
             let keys: Vec<Key> = written.chars().map(key).collect::<Result<_, _>>()?;
-            agent.press(&keys, Duration::ZERO).await?;
+            if !agent.text(&keys).await? {
+                return Ok(text(format!(
+                    "{DONE} This computer does not say whether Caps Lock is on, so look at the letters."
+                )));
+            }
         }
         "press_keys" => {
             let k: Keys = read(arguments)?;
@@ -908,6 +912,12 @@ fn status(agent: &Agent) -> Value {
         }
         Some(Usb::Asleep) => "the computer sleeps; a key wakes it",
         Some(Usb::Ready) => "ready",
+    }
+    .into();
+    s["caps_lock"] = match desk.caps() {
+        None => "the computer has not said it",
+        Some(true) => "on",
+        Some(false) => "off",
     }
     .into();
     if !agent.who.offered.has(Rights::POWER) {

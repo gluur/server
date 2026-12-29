@@ -4,7 +4,7 @@
 //! the device that the kernel names there, and nothing is typed before all input devices are taken.
 
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -91,6 +91,35 @@ impl Computer {
 
     pub fn inputs(&self) -> Vec<String> {
         self.below("class/input", "event")
+    }
+
+    /// Lights Caps Lock on the keyboard of the server, as a computer does that has switched it on or off. The kernel sends it only when it
+    /// is another state than before.
+    pub fn caps(&self, on: bool) -> std::io::Result<()> {
+        // From linux/input-event-codes.h: EV_LED, LED_CAPSL, and the end of an event.
+        const LED: u16 = 0x11;
+        const CAPS: u16 = 1;
+        for name in self.inputs() {
+            let has = self
+                .sys
+                .join("class/input")
+                .join(&name)
+                .join("device/capabilities/led");
+            if text(has).is_none_or(|t| t == "0") {
+                continue;
+            }
+            let node = format!("/dev/input/{name}");
+            self.open("class/input", &name, &node, false)?;
+            let mut events = [0; 48];
+            events[16..18].copy_from_slice(&LED.to_le_bytes());
+            events[18..20].copy_from_slice(&CAPS.to_le_bytes());
+            events[20] = on.into();
+            return OpenOptions::new()
+                .write(true)
+                .open(node)?
+                .write_all(&events);
+        }
+        Err(std::io::Error::other("no keyboard with lights"))
     }
 
     /// Our disk or CD drive.

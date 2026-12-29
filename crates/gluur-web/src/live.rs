@@ -200,6 +200,14 @@ impl Other {
     }
 }
 
+/// What is on, as the lights of a keyboard show it.
+#[derive(Serialize)]
+struct Lights {
+    num: bool,
+    caps: bool,
+    scroll: bool,
+}
+
 #[derive(Serialize)]
 struct Drive {
     /// The name of the image.
@@ -283,6 +291,8 @@ enum ToPage {
         power: Option<Power>,
         /// `null`: the computer sees no keyboard and mouse.
         usb: Option<&'static str>,
+        /// `None`: the computer has not said it.
+        locks: Option<Lights>,
         /// `None`: no virtual drive.
         drive: Option<Drive>,
         /// `None`: nobody can choose the quality of the video.
@@ -355,6 +365,11 @@ fn desk(d: &Desk, page: PageId, sees: &SignedIn, version: &str) -> Message {
             Usb::Unplugged => "unplugged",
             Usb::Asleep => "asleep",
             Usb::Ready => "ready",
+        }),
+        locks: d.locks.map(|l| Lights {
+            num: l.num,
+            caps: l.caps,
+            scroll: l.scroll,
         }),
         drive: d.drive.as_ref().map(|d| Drive {
             inserted: d.inserted.as_ref().map(|(i, _)| i.name().to_owned()),
@@ -542,6 +557,8 @@ pub async fn run(
                 stop.send_modify(|s| *s = (s.0.wrapping_add(1), why));
                 let event = ToInput::Release;
                 let _ = app.hub.send(ToHub::Input { page, event }).await;
+                // Before a key of the person.
+                let _ = app.hub.send(ToHub::CapsBack { page }).await;
             }
         };
         let receive = async {

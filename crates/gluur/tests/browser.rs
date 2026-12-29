@@ -1630,7 +1630,7 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
         .collect();
     assert_eq!(codes.len(), 86);
     let before = keyboard().len();
-    let all = "for (const b of document.querySelectorAll('#board [data-key]')) { b.click(); if (b.ariaPressed) b.click(); }";
+    let all = "for (const b of document.querySelectorAll('#board [data-key]')) { b.click(); if (/^(Control|Shift|Alt|Meta)/.test(b.dataset.key)) b.click(); }";
     t.js(all).await;
     eventually("all keys", || {
         (keyboard().len() == before + 2 * 86).then_some(())
@@ -1721,7 +1721,7 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     t.click("#take-control").await;
     t.until(there).await;
     assert_eq!(
-        t.js("document.querySelectorAll('#board .down, #board [aria-pressed=true]').length")
+        t.js("document.querySelectorAll('#board .down, #board [aria-pressed=true]:not([data-key$=Lock])').length")
             .await,
         0
     );
@@ -1730,8 +1730,46 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     t.click(&key("ShiftLeft")).await;
     t.open_paste().await;
     t.write("#paste-text", "ab").await;
+    // All keys were pressed above, so Caps Lock is on, and the page shows what the computer says.
+    let lock = |on: bool| {
+        format!(
+            "document.querySelector('#board [data-key=CapsLock]').ariaPressed === '{on}' && document.querySelector('#caps-on').hidden === {}",
+            !on
+        )
+    };
+    t.until(&lock(true)).await;
+    t.sees("Caps Lock is on: Gluur switches it off while it types.")
+        .await;
+    t.picture("caps-paste").await;
+    let count = keyboard().len();
     t.click("#paste-type").await;
     t.sees("2 characters typed.").await;
+    last(
+        count,
+        &[
+            "keyboard 00 39",
+            "keyboard 00",
+            "keyboard 00 04",
+            "keyboard 00",
+            "keyboard 00 05",
+            "keyboard 00",
+            "keyboard 00 39",
+            "keyboard 00",
+        ],
+    );
+    t.until(&lock(true)).await;
+    t.click("#paste-back").await;
+    t.sees("Caps Lock is on.").await;
+    t.picture("caps-keys").await;
+    t.click("#keys-open").await;
+    t.click(&key("CapsLock")).await;
+    t.until(&lock(false)).await;
+    let hint = "document.querySelector('#paste-hint').innerText";
+    t.open_paste().await;
+    assert!(!t.js(hint).await.as_str().unwrap().contains("Caps Lock"));
+    server.lights("no ");
+    t.until(&format!("{hint}.includes('and Caps Lock must be off') && document.querySelector('#board [data-key=CapsLock]').ariaPressed === null")).await;
+    server.lights("yes");
     t.js("document.querySelector('#paste').hidePopover()").await;
     // The place is still known after the page was loaded again.
     t.call("Page.reload", json!({})).await;
@@ -1835,6 +1873,12 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
         t.fits(390).await;
         // Each key of the wide one is on one of the two sides, but for five that a phone has no room for.
         let mut seen = Vec::new();
+        if t.js("document.querySelector('#board [data-key=KeyA]') === null")
+            .await
+            == true
+        {
+            t.click(&key("side")).await;
+        }
         for side in ["letters", "signs"] {
             assert_eq!(t.js(good).await, json!([]), "{id} {side}");
             t.picture(&format!("board-{id}-phone-{side}")).await;

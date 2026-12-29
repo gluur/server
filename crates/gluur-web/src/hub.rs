@@ -13,7 +13,7 @@ use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
-use gluur_core::power::{Computer, FromInput, PowerState, Press, Usb};
+use gluur_core::power::{Computer, FromInput, Locks, PowerState, Press, Usb};
 use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
@@ -58,6 +58,11 @@ const QUIET: Duration = Duration::from_millis(500);
 
 pub type PageId = u64;
 
+/// The number of this key, HID Usage Tables, 10.
+const CAPS_LOCK: u8 = 0x39;
+/// So long it can take until the computer says that Caps Lock changed.
+pub const CAPS: Duration = Duration::from_secs(1);
+
 /// What the pages show about the screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Screen {
@@ -88,6 +93,10 @@ pub struct Desk {
     pub light: Option<Computer>,
     /// `None`: the computer sees no keyboard and mouse.
     pub usb: Option<Usb>,
+    /// `None`: the computer has not said it.
+    pub locks: Option<Locks>,
+    /// We pressed Caps Lock, and it is not like this yet.
+    pub caps_to: Option<bool>,
     /// `None`: there is no virtual drive.
     pub drive: Option<DriveState>,
     /// `None`: nobody can choose it.
@@ -98,6 +107,10 @@ impl Desk {
     /// What the page with control sends now reaches the computer.
     pub fn works(&self) -> bool {
         self.ready && self.heard
+    }
+
+    pub fn caps(&self) -> Option<bool> {
+        self.locks.map(|l| l.caps)
     }
 }
 
@@ -217,6 +230,15 @@ pub enum ToHub {
     Heard {
         page: PageId,
         role: u32,
+    },
+    /// Caps Lock goes off for a text, if it is on. The answer says that this was looked at; then see [`Desk::caps_to`].
+    CapsOff {
+        page: PageId,
+        seen: oneshot::Sender<()>,
+    },
+    /// The text ended: Caps Lock is as it was before. When the page goes or loses control, that comes by itself.
+    CapsBack {
+        page: PageId,
     },
     /// Keys or mouse. They count only from the page that has control.
     Input {
@@ -423,6 +445,10 @@ pub struct Hub {
     drive: Option<UnixStream>,
     /// What the page with control holds down.
     held: Held,
+    /// We switched Caps Lock off for a text, and must switch it on again.
+    owes_caps: bool,
+    /// When we last pressed it.
+    pressed_caps: Option<Instant>,
     /// The socket is full; wait until it takes packets again.
     blocked: bool,
     wanted: Wanted,
@@ -472,6 +498,8 @@ impl Hub {
             video: None,
             input: None,
             drive: None,
+            owes_caps: false,
+            pressed_caps: None,
             held: Held::default(),
             blocked: false,
             wanted: Wanted::No,
@@ -733,6 +761,8 @@ impl Hub {
             | ToHub::Insert { page, .. }
             | ToHub::Eject { page, .. }
             | ToHub::Quality { page, .. }
+            | ToHub::CapsOff { page, .. }
+            | ToHub::CapsBack { page }
                 if self.controller() != Some(page) => {}
             ToHub::Input { .. } if !self.desk.borrow().heard => {}
             ToHub::Input { event, .. } => {
@@ -742,6 +772,19 @@ impl Hub {
                 self.held.note(&event, now);
                 self.pass_on(event);
             }
+            ToHub::CapsOff { seen, .. } => {
+                // It will not come any more.
+                if self.pressed_caps.is_none_or(|t| now > t + CAPS) {
+                    self.show_desk(|d| d.caps_to = None);
+                }
+                let d = self.desk.borrow().clone();
+                if d.heard && d.caps_to.is_none() && d.caps() == Some(true) {
+                    self.owes_caps = true;
+                    self.press_caps(false);
+                }
+                let _ = seen.send(());
+            }
+            ToHub::CapsBack { .. } => self.caps_back(),
             ToHub::Press { page, press } => {
                 if let Some(p) = self.pages.get(&page) {
                     p.log(&format!("asks for a {press:?} press"));
@@ -813,6 +856,7 @@ impl Hub {
                 });
                 // A new role has nothing down. The page repeats what is still held.
                 self.held = Held::default();
+                self.owes_caps = false;
                 self.show_desk(|d| {
                     d.role = d.role.wrapping_add(1);
                     (d.ready, d.heard) = (false, false);
@@ -875,6 +919,7 @@ impl Hub {
     /// Whoever had control before leaves nothing down.
     fn give_control(&mut self, page: Option<PageId>) {
         self.release();
+        self.caps_back();
         let heard = self.has_heard(page);
         let who = page.and_then(|p| self.pages.get(&p)).map(|p| p.who.clone());
         self.show_desk(|d| (d.controller, d.heard, d.who) = (page, heard, who));
@@ -914,6 +959,25 @@ impl Hub {
         self.pass_on(ToInput::Release);
     }
 
+    /// Nothing else must be down.
+    fn press_caps(&mut self, to: bool) {
+        for keys in [[CAPS_LOCK, 0, 0, 0, 0, 0], [0; 6]] {
+            self.pass_on(ToInput::Keyboard { modifiers: 0, keys });
+        }
+        self.pressed_caps = Some(Instant::now());
+        self.show_desk(|d| d.caps_to = Some(to));
+    }
+
+    /// Only when the computer says that it is off. Otherwise this would do the opposite.
+    fn caps_back(&mut self) {
+        let owes = std::mem::take(&mut self.owes_caps);
+        if owes && self.desk.borrow().caps() == Some(false) {
+            self.press_caps(true);
+        } else {
+            self.show_desk(|d| d.caps_to = d.caps_to.filter(|to| *to));
+        }
+    }
+
     fn pass_on(&mut self, m: ToInput) {
         let Some(i) = &mut self.input else { return };
         let first = i.owes_release && m != ToInput::Release;
@@ -941,7 +1005,10 @@ impl Hub {
     }
 
     fn no_input(&self) {
-        self.show_desk(|d| (d.ready, d.power, d.usb) = (false, None, None));
+        self.show_desk(|d| {
+            (d.ready, d.power, d.usb) = (false, None, None);
+            (d.locks, d.caps_to) = (None, None);
+        });
     }
 
     fn tell_drive(&mut self, m: &ToDrive, file: Option<&File>) {
@@ -989,6 +1056,10 @@ impl Hub {
                         self.show_desk(|d| (d.ready, d.power, d.light) = (ready, p, light));
                     }
                     Ok(Some(FromInput::Usb(u))) => self.show_desk(|d| d.usb = u),
+                    Ok(Some(FromInput::Locks(l))) => self.show_desk(|d| {
+                        d.locks = l;
+                        d.caps_to = d.caps_to.filter(|to| d.caps() == Some(!to));
+                    }),
                     Ok(None) => return,
                     Err(e) => {
                         crate::log(&format!("the input role sent something wrong: {e}"));

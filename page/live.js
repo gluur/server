@@ -16,11 +16,12 @@ const MEANWHILE = 1000;
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean, button: boolean, reset: boolean }} Power */
 /** @typedef {{ program: boolean, own: boolean, name?: string, token?: string }} Who as far as this user may know */
-/** @typedef {"done" | "stopped" | "keys" | "control" | "lost" | "usb" | "asleep" | "connection"} End how a pasted text ended */
-/** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
+/** @typedef {"done" | "stopped" | "keys" | "control" | "lost" | "usb" | "asleep" | "caps" | "connection"} End how a pasted text ended */
+/** @typedef {{ num: boolean, caps: boolean, scroll: boolean }} Locks what is on, as the lights of a keyboard show it; `null`: the computer has not said it */
+/** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, locks: Locks | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, who: null, ready: false, power: null, usb: null, drive: null, quality: null };
+const NOBODY = { mine: false, taken: false, who: null, ready: false, power: null, usb: null, locks: null, drive: null, quality: null };
 
 export class Live {
   /**

@@ -101,6 +101,7 @@ function ended(end) {
     lost: `${far}, because keyboard and mouse stopped working. ${look}`,
     usb: `${none}, because the computer does not see the keyboard. It is off, or the USB cable is not connected.`,
     asleep: `${none}, because the computer slept. It may be waking up now. ${look}`,
+    caps: done ? `${far}, because Caps Lock went on. ${look}` : `${none}, because Caps Lock is on and the computer does not switch it off.`,
     connection: `${far}, because the connection was lost. ${look}`,
   }[end];
   all = 0;
@@ -122,9 +123,12 @@ export function setPaste(l, r) {
   };
 }
 
-/** Whether keyboard and mouse work and belong to this page. @param {boolean} now */
-export function followPaste(now) {
+/** Whether keyboard and mouse work and belong to this page, and Caps Lock if the computer says it. @param {boolean} now @param {boolean} [caps] */
+export function followPaste(now, caps) {
   works = now;
+  get("paste-caps-ask", HTMLElement).hidden = caps !== undefined;
+  // While it types it is off.
+  if (!all) get("paste-caps-on", HTMLElement).hidden = !caps;
   check();
 }
 

@@ -48,7 +48,8 @@ If there are no such tools, the server is not connected yet: see [Connect](#conn
 ### Text comes out wrong
 
 The computer believes that it has another keyboard. Type `` @"#\|~yz- `` in a harmless place and compare. Then change the keyboard of the computer to US English for the time of the work
-(on a Linux console `loadkeys us`), or avoid the wrong letters. Letters with accents and other alphabets cannot be typed at all. Also look whether Caps Lock is on.
+(on a Linux console `loadkeys us`), or avoid the wrong letters. Letters with accents and other alphabets cannot be typed at all. Caps Lock is switched off for each
+text. When `status` says that the computer has not told whether it is on, look for it on the screen.
 
 ### Long texts
 

@@ -8,7 +8,7 @@ use std::time::Instant;
 use gluur_core::board::{InputSink, PowerButtons};
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
-use gluur_core::power::{Button, Computer, Usb};
+use gluur_core::power::{Button, Computer, Locks, Usb};
 
 /// Records all input and passes it on to the simulated screen.
 pub struct SimInput {
@@ -16,6 +16,12 @@ pub struct SimInput {
     socket: UnixDatagram,
     screen: PathBuf,
     computer: File,
+    /// How it treats Num, Caps and Scroll Lock, see [`crate::lights_file`].
+    lights: File,
+    /// These are on now.
+    on: u8,
+    /// The keys that are down.
+    down: [u8; 6],
 }
 
 impl SimInput {
@@ -27,7 +33,15 @@ impl SimInput {
             socket,
             screen,
             computer: open_computer(computer)?,
+            lights: open_computer(&computer.with_file_name("sim-lights"))?,
+            on: 0,
+            down: [0; 6],
         })
+    }
+
+    fn lights_are(&self, word: &[u8; 3]) -> bool {
+        let mut w = [0; 3];
+        self.lights.read_at(&mut w, 0).is_ok() && w == *word
     }
 }
 
@@ -45,6 +59,13 @@ impl InputSink for SimInput {
         }
         match event {
             ToInput::Keyboard { modifiers, keys } => {
+                for (key, light) in [(0x53, 1), (0x39, 2), (0x47, 4)] {
+                    if keys.contains(&key) && !self.down.contains(&key) && !self.lights_are(b"bad")
+                    {
+                        self.on ^= light;
+                    }
+                }
+                self.down = *keys;
                 write!(self.record, "keyboard {modifiers:02x}")?;
                 for k in keys.iter().filter(|k| **k != 0) {
                     write!(self.record, " {k:02x}")?;
@@ -85,6 +106,11 @@ impl InputSink for SimInput {
             b"nap" | b"zzz" => Usb::Asleep,
             _ => Usb::Ready,
         })
+    }
+
+    fn locks(&self) -> Option<Locks> {
+        let says = !self.lights_are(b"no ") && self.usb() != Some(Usb::Unplugged);
+        says.then(|| Locks::from_lights(self.on))
     }
 }
 

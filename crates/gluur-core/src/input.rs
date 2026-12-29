@@ -179,7 +179,7 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::power::{Busy, Computer, FromInput, PowerState, Usb};
+    use crate::power::{Busy, Computer, FromInput, Locks, PowerState, Usb};
     use crate::random::Random;
 
     fn read(bytes: &[u8]) -> Result<ToInput, Bad> {
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn random_bytes_do_no_harm() {
         survives::<ToInput>(4);
-        survives::<FromInput>(3);
+        survives::<FromInput>(4);
         let mut random = Random::new(3);
         for _ in 0..300_000 {
             let bytes = random.nearly(5, 10);
@@ -252,6 +252,8 @@ mod tests {
         for usb in [Usb::Unplugged, Usb::Asleep, Usb::Ready] {
             all.push(FromInput::Usb(Some(usb)));
         }
+        all.push(FromInput::Locks(None));
+        all.extend((0..8).map(|b| FromInput::Locks(Some(Locks::from_lights(b)))));
         for computer in [
             Computer::Unknown,
             Computer::On,

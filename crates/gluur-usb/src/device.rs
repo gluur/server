@@ -324,14 +324,16 @@ impl Node for HidFile {
         self.0.write(report).map(|_| ())
     }
 
-    fn drain(&mut self) {
-        let mut lights = [0; 64];
+    fn lights(&mut self) -> Option<u8> {
+        let (mut report, mut last) = ([0; 64], None);
         // At most as many as the kernel keeps, so that this ends.
         for _ in 0..8 {
-            if !matches!(self.0.read(&mut lights), Ok(1..)) {
-                return;
+            match self.0.read(&mut report) {
+                Ok(1..) => last = Some(report[0]),
+                _ => break,
             }
         }
+        last
     }
 }
 

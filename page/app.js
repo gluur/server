@@ -431,7 +431,7 @@ function sayWho(who) {
 
 /** @param {import("./live.js").Control} control */
 function showControl(control) {
-  const { mine, taken, who, ready, power, usb, drive: inDrive, quality } = control;
+  const { mine, taken, who, ready, power, usb, locks, drive: inDrive, quality } = control;
   showQuality(quality, mine);
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
@@ -450,8 +450,9 @@ function showControl(control) {
   take.hidden = mine;
   take.textContent = taken && who?.program ? "Take control back" : "Take control";
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
-  board.follow(works && may("input") && Boolean(usb));
-  followPaste(works && may("input") && Boolean(usb));
+  board.follow(works && may("input") && Boolean(usb), locks);
+  followPaste(works && may("input") && Boolean(usb), locks?.caps);
+  get("caps-on", HTMLElement).hidden = !locks?.caps;
   for (const id of ["keyboard", "keys-open", "paste-back", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
   for (const id of ["keyboard", "keys-open", "paste-back"]) get(id, HTMLButtonElement).hidden = !usb;
   const usbTexts = {

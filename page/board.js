@@ -118,6 +118,8 @@ export class Board {
       if (e.key === "Escape") stage.focus();
     });
     list.addEventListener("change", () => { if (mouse) stage.focus(); });
+    /** @type {import("./live.js").Locks | null} */
+    this.locks = null;
     input.onlatch = () => this.showLatched();
     this.draw();
 
@@ -164,9 +166,14 @@ export class Board {
     this.show();
   }
 
-  /** Whether keys arrive. Without that it is away, and comes back with it. @param {boolean} works */
-  follow(works) {
+  /**
+   * Whether keys arrive. Without that it is away, and comes back with it. The computer alone knows what is locked.
+   * @param {boolean} works @param {import("./live.js").Locks | null} locks
+   */
+  follow(works, locks) {
     this.works = works;
+    this.locks = locks;
+    this.showLatched();
     this.show();
   }
 
@@ -294,8 +301,12 @@ export class Board {
 
   showLatched() {
     for (const b of this.element.querySelectorAll("[data-key]")) {
-      const bit = MODIFIERS[b.getAttribute("data-key") ?? ""];
+      const code = b.getAttribute("data-key") ?? "";
+      const bit = MODIFIERS[code];
+      const lock = { CapsLock: this.locks?.caps, ScrollLock: this.locks?.scroll }[code];
       if (bit) b.setAttribute("aria-pressed", String((this.input.latched & bit) !== 0));
+      else if (lock === undefined) b.removeAttribute("aria-pressed");
+      else b.setAttribute("aria-pressed", String(lock));
     }
   }
 }

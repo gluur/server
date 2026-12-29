@@ -783,6 +783,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut presser = Presser::default();
     let mut told = None;
     let mut told_usb = None;
+    let mut told_locks = None;
     loop {
         let now = Instant::now();
         let next = [
@@ -803,7 +804,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         }
         let new = link.as_mut().is_some_and(|l| std::mem::take(&mut l.new));
         if new {
-            (told, told_usb) = (None, None);
+            (told, told_usb, told_locks) = (None, None, None);
         }
         // Without the web role nobody can let go of a key any more. A press of the power button goes on: it ends by itself, and a
         // long press that is cut off would be a short one, which means something else.
@@ -854,6 +855,14 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         if told_usb != Some(usb) {
             told_usb = Some(usb);
             if !tell(&l.socket, &FromInput::Usb(usb)) {
+                link = None;
+                continue;
+            }
+        }
+        let locks = hands.sink.locks();
+        if told_locks != Some(locks) {
+            told_locks = Some(locks);
+            if !tell(&l.socket, &FromInput::Locks(locks)) {
                 link = None;
             }
         }

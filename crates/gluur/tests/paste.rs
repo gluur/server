@@ -272,3 +272,126 @@ async fn only_who_may_type_and_only_what_has_a_key() {
     }
     assert_eq!(downs(&server).len(), count);
 }
+
+const CAPS: &str = "keyboard 00 39";
+
+/// The person presses the key, and the computer says what is on now.
+async fn caps(page: &mut Page, on: bool) {
+    for k in [0x39, 0] {
+        let key = Message::binary(vec![1, 0, k, 0, 0, 0, 0, 0]);
+        page.send(key).await.unwrap();
+    }
+    hears(page, "Caps Lock", |v| v["locks"]["caps"] == on).await;
+}
+
+#[tokio::test]
+async fn caps_lock_is_off_for_a_text_and_on_again_afterwards() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut page = c.page().await;
+    has_control(&mut page).await;
+    let (a, b, d) = ("keyboard 00 04", "keyboard 00 05", "keyboard 00 07");
+    // It was off, so nobody touches it.
+    paste(&mut page, 1, "ab").await;
+    assert_eq!(end(&mut page, 1).await, ("done".into(), 2));
+    assert_eq!(downs(&server), [a, b]);
+    caps(&mut page, true).await;
+    paste(&mut page, 2, "ab").await;
+    assert_eq!(end(&mut page, 2).await, ("done".into(), 2));
+    // The next one comes before the computer has said that it is on again.
+    paste(&mut page, 3, "a").await;
+    assert_eq!(end(&mut page, 3).await, ("done".into(), 1));
+    hears(&mut page, "it is on again", |v| v["locks"]["caps"] == true).await;
+    let wanted = [a, b, CAPS, CAPS, a, b, CAPS, CAPS, a, CAPS];
+    assert_eq!(downs(&server), wanted);
+
+    // Stopped by the person, and by a key: that one comes after Caps Lock.
+    paste(&mut page, 4, &"b".repeat(5000)).await;
+    begins(&mut page).await;
+    ask(&mut page, json!({ "type": "stop" })).await;
+    assert_eq!(end(&mut page, 4).await.0, "stopped");
+    hears(&mut page, "it is on again", |v| v["locks"]["caps"] == true).await;
+    let now = downs(&server);
+    assert_eq!(now[wanted.len()], CAPS);
+    assert_eq!(now.last().unwrap(), CAPS);
+    paste(&mut page, 5, &"b".repeat(5000)).await;
+    begins(&mut page).await;
+    for k in [7, 0] {
+        let key = Message::binary(vec![1, 0, k, 0, 0, 0, 0, 0]);
+        page.send(key).await.unwrap();
+    }
+    assert_eq!(end(&mut page, 5).await.0, "keys");
+    hears(&mut page, "it is on again", |v| v["locks"]["caps"] == true).await;
+    is_quiet(&server).await;
+    let now = downs(&server);
+    assert_eq!(now[now.len() - 3..], [b, CAPS, d]);
+
+    // The person presses it in the middle. For them it was on all the time, so it goes off.
+    paste(&mut page, 6, &"b".repeat(5000)).await;
+    begins(&mut page).await;
+    for k in [0x39, 0] {
+        let key = Message::binary(vec![1, 0, k, 0, 0, 0, 0, 0]);
+        page.send(key).await.unwrap();
+    }
+    assert_eq!(end(&mut page, 6).await.0, "keys");
+    is_quiet(&server).await;
+    let now = downs(&server);
+    assert_eq!(now[now.len() - 3..], [b, CAPS, CAPS]);
+    caps(&mut page, true).await;
+
+    // Somebody else takes control, and then the page goes.
+    let mut other = other(&server).await.page().await;
+    for leaves in [false, true] {
+        let p = if leaves { &mut other } else { &mut page };
+        paste(p, 7, &"b".repeat(5000)).await;
+        begins(p).await;
+        if leaves {
+            drop(other);
+            break;
+        }
+        ask(&mut other, json!({ "type": "control" })).await;
+        has_control(&mut other).await;
+        assert_eq!(end(&mut page, 7).await.0, "control");
+        hears(&mut other, "it is on again", |v| {
+            v["locks"]["caps"] == true && v["mine"] == true
+        })
+        .await;
+    }
+    hears(&mut page, "it is on again", |v| {
+        v["locks"]["caps"] == true && v["taken"] == false
+    })
+    .await;
+    is_quiet(&server).await;
+    assert_eq!(downs(&server).last().unwrap(), CAPS);
+}
+
+#[tokio::test]
+async fn a_computer_that_does_not_switch_caps_lock_off_gets_no_text() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    caps(&mut page, true).await;
+    server.lights("bad");
+    for id in 1..3 {
+        paste(&mut page, id, "ab").await;
+        assert_eq!(end(&mut page, id).await, ("caps".into(), 0));
+    }
+    is_quiet(&server).await;
+    assert_eq!(downs(&server), [CAPS; 3]);
+    // It listens again.
+    server.lights("yes");
+    paste(&mut page, 3, "ab").await;
+    assert_eq!(end(&mut page, 3).await, ("done".into(), 2));
+    hears(&mut page, "it is on again", |v| v["locks"]["caps"] == true).await;
+
+    // One that never says it: nobody presses a key that was not asked for.
+    server.lights("no ");
+    hears(&mut page, "nobody knows", |v| v["locks"].is_null()).await;
+    let count = downs(&server).len();
+    paste(&mut page, 4, "ab").await;
+    assert_eq!(end(&mut page, 4).await, ("done".into(), 2));
+    assert_eq!(
+        downs(&server)[count..],
+        ["keyboard 00 04", "keyboard 00 05"]
+    );
+}

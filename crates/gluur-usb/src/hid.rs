@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::InputSink;
 use gluur_core::input::ToInput;
-use gluur_core::power::Usb;
+use gluur_core::power::{Locks, Usb};
 
 use crate::reports::Report;
 
@@ -15,8 +15,8 @@ pub trait Node {
     /// Must not wait: `WouldBlock` if the computer did not fetch the last report yet.
     fn write(&mut self, report: &[u8]) -> io::Result<()>;
 
-    /// Takes what the computer sent, so that it does not wait for us.
-    fn drain(&mut self);
+    /// Takes what the computer sent, so that it does not wait for us, and gives the last of it: the lights of the keyboard.
+    fn lights(&mut self) -> Option<u8>;
 }
 
 /// Says what the computer does with the USB device.
@@ -179,6 +179,8 @@ pub struct Hid<N, B> {
     woke: Option<Instant>,
     /// The kernel refused a report although it says that there is a connection. That is so while the computer sets the device up.
     refused: bool,
+    /// What the computer said since it is connected.
+    locks: Option<Locks>,
 }
 
 impl<N: Node, B: Bus> Hid<N, B> {
@@ -193,6 +195,7 @@ impl<N: Node, B: Bus> Hid<N, B> {
             looked: None,
             woke: None,
             refused: false,
+            locks: None,
         }
     }
 
@@ -205,8 +208,14 @@ impl<N: Node, B: Bus> Hid<N, B> {
             return;
         }
         self.looked = Some(now);
-        self.lines().into_iter().for_each(|l| l.node.drain());
+        let [lights, ..] = self.lines().map(|l| l.node.lights());
         let mut usb = self.bus.state();
+        // After this look, so what was read now can be from before. The next computer may say it at once, also while it still refuses reports.
+        if usb == Usb::Unplugged {
+            self.locks = None;
+        } else if let Some(b) = lights {
+            self.locks = Some(Locks::from_lights(b));
+        }
         if self.refused {
             let nothing = Report::NO_KEYS.bytes().0;
             if usb == Usb::Ready && self.keyboard.node.write(&nothing).is_err() {
@@ -295,6 +304,7 @@ impl<N: Node, B: Bus> InputSink for Hid<N, B> {
                 if results.iter().any(Result::is_err) {
                     self.refused = true;
                     self.usb = Usb::Unplugged;
+                    self.locks = None;
                     self.lines().into_iter().for_each(Line::lose);
                 }
             }
@@ -313,6 +323,10 @@ impl<N: Node, B: Bus> InputSink for Hid<N, B> {
 
     fn usb(&self) -> Option<Usb> {
         Some(self.usb)
+    }
+
+    fn locks(&self) -> Option<Locks> {
+        self.locks.filter(|_| self.usb != Usb::Unplugged)
     }
 }
 
@@ -337,6 +351,8 @@ mod tests {
         stock: bool,
         /// It says that there is a connection, and takes nothing.
         refuses: bool,
+        /// What it sent and nobody has read.
+        lights: Vec<u8>,
     }
 
     #[derive(Clone)]
@@ -360,7 +376,12 @@ mod tests {
             c.got[i].push((now, report.to_vec()));
             Ok(())
         }
-        fn drain(&mut self) {}
+        fn lights(&mut self) -> Option<u8> {
+            let mut c = self.0.0.borrow_mut();
+            (self.1 == 0)
+                .then(|| c.lights.drain(..).next_back())
+                .flatten()
+        }
     }
 
     impl Bus for Shared {
@@ -387,6 +408,7 @@ mod tests {
                 woken: 0,
                 stock,
                 refuses: false,
+                lights: Vec::new(),
             })));
             let ends = [0, 1, 2].map(|i| End(c.clone(), i));
             let key_pace = Duration::from_millis(pace);
@@ -608,6 +630,44 @@ mod tests {
             t.run(5 * MS);
             assert_eq!(t.keys(), [6]);
         }
+    }
+
+    #[test]
+    fn the_lights_are_those_of_this_connection() {
+        let mut t = Test::new(false, 0);
+        let caps = |t: &Test| t.hid.locks().map(|l| l.caps);
+        t.key(0x39);
+        t.run(500 * MS);
+        assert_eq!(caps(&t), None, "a computer that never says it");
+        t.c.0.borrow_mut().lights = vec![1, 3, 0x1a];
+        t.run(200 * MS);
+        let last = Locks {
+            num: false,
+            caps: true,
+            scroll: false,
+        };
+        assert_eq!(t.hid.locks(), Some(last));
+        t.set(Usb::Asleep);
+        t.run(500 * MS);
+        assert_eq!(caps(&t), Some(true));
+        // The last word of a computer that is gone does not count for the next one.
+        t.c.0.borrow_mut().lights = vec![0];
+        t.set(Usb::Unplugged);
+        t.run(200 * MS);
+        assert_eq!(caps(&t), None);
+        t.set(Usb::Ready);
+        t.run(500 * MS);
+        assert_eq!(caps(&t), None);
+        // While it sets the device up it may say it before it takes the first report.
+        t.c.0.borrow_mut().refuses = true;
+        t.key(4);
+        t.run(200 * MS);
+        t.c.0.borrow_mut().lights = vec![2];
+        t.run(200 * MS);
+        assert_eq!((t.hid.usb(), caps(&t)), (Some(Usb::Unplugged), None));
+        t.c.0.borrow_mut().refuses = false;
+        t.run(500 * MS);
+        assert_eq!((t.hid.usb(), caps(&t)), (Some(Usb::Ready), Some(true)));
     }
 
     #[test]

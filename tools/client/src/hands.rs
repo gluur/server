@@ -229,6 +229,97 @@ impl Hands {
             .check(left.is_empty(), &format!("nothing else: {left:?}"));
     }
 
+    fn caps(&self, on: bool) {
+        self.computer().caps(on).expect("the light");
+    }
+
+    /// Waits until a text has ended, and says how.
+    async fn text_ends(&mut self) -> String {
+        let wait = async {
+            loop {
+                let m = gluur_client::text(&mut self.page, "typing").await;
+                if let Some(end) = m["end"].as_str() {
+                    return end.to_owned();
+                }
+            }
+        };
+        let end = tokio::time::timeout(PATIENCE, wait).await;
+        end.unwrap_or_else(|_| "it never ended".into())
+    }
+
+    /// The kernel of this computer sends real reports about the lights. What Caps Lock does with letters is not its business here: this test
+    /// has taken the keyboard, so the test is the one that switches it.
+    async fn caps_lock(&mut self) {
+        const CAPS: [Event; 2] = [(KEY, 58, 1), (KEY, 58, 0)];
+        let letters = [(KEY, 30, 1), (KEY, 30, 0), (KEY, 48, 1), (KEY, 48, 0)];
+        println!(
+            "info  what the kernel said by itself: {}",
+            self.last["locks"]
+        );
+        // It says only what is new.
+        self.caps(true);
+        self.hears_now("Caps Lock is on", |v| v["locks"]["caps"] == true)
+            .await;
+        let paste = |id| json!({ "type": "paste", "id": id, "layout": "us", "text": "ab" });
+        self.ask(paste(1)).await;
+        self.sees("Caps Lock is pressed before a text", &CAPS).await;
+        let early = self.events(1, Duration::from_millis(300)).await;
+        self.r.check(
+            early.is_empty(),
+            &format!("nothing is typed before the computer says that it is off: {early:?}"),
+        );
+        self.caps(false);
+        self.sees("then the text comes", &letters).await;
+        self.sees("and Caps Lock again", &CAPS).await;
+        self.caps(true);
+        let end = self.text_ends().await;
+        self.r
+            .check(end == "done", &format!("the text is done: {end}"));
+
+        // A computer that does not listen to this key.
+        self.ask(paste(2)).await;
+        self.sees("Caps Lock is pressed before the next text", &CAPS)
+            .await;
+        let end = self.text_ends().await;
+        let more = self.events(1, Duration::from_millis(300)).await;
+        self.r.check(
+            end == "caps" && more.is_empty(),
+            &format!("it does not go off, so nothing is typed: {end} {more:?}"),
+        );
+        self.caps(false);
+        self.hears("Caps Lock is off", |v| v["locks"]["caps"] == false)
+            .await;
+        self.ask(paste(3)).await;
+        self.sees("without Caps Lock there is only the text", &letters)
+            .await;
+        let end = self.text_ends().await;
+        self.r.check(end == "done", &format!("it is done: {end}"));
+        self.caps(true);
+        self.hears("Caps Lock is on", |v| v["locks"]["caps"] == true)
+            .await;
+    }
+
+    /// A new input role does not know what the computer said before, and a computer says nothing twice.
+    async fn a_computer_that_does_not_say_it(&mut self) {
+        self.hears_now("nobody knows whether Caps Lock is on", |v| {
+            v["usb"] == "ready" && v["locks"].is_null()
+        })
+        .await;
+        self.ask(json!({ "type": "paste", "id": 4, "layout": "us", "text": "ab" }))
+            .await;
+        self.events(9, Duration::from_millis(1500)).await;
+        let end = self.text_ends().await;
+        self.r.check(
+            end == "done",
+            &format!("a text is typed all the same: {end}"),
+        );
+        self.caps(false);
+        self.hears("the computer says that it is off", |v| {
+            v["locks"]["caps"] == false
+        })
+        .await;
+    }
+
     async fn a_role_dies_with_a_key_down(&mut self) {
         self.key(5).await;
         self.sees("a key goes down", &[(KEY, 48, 1)]).await;
@@ -287,8 +378,10 @@ impl Hands {
         let switch = usb.join("authorized");
         *RESTORE.lock().unwrap() = Some(switch.clone());
         std::fs::write(&switch, "0").unwrap();
-        self.hears("the cable is out", |v| v["usb"] == "unplugged")
-            .await;
+        self.hears("the cable is out", |v| {
+            v["usb"] == "unplugged" && v["locks"].is_null()
+        })
+        .await;
         // The computer has no device that could hear this one, and the server must throw it away.
         self.guarded = false;
         self.key(7).await;
@@ -672,7 +765,9 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
         })
         .await;
         h.keyboard_and_mice().await;
+        h.caps_lock().await;
         h.a_role_dies_with_a_key_down().await;
+        h.a_computer_that_does_not_say_it().await;
         h.the_cable().await;
         h.guarded = false;
         h.light().await;

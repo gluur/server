@@ -218,6 +218,11 @@ impl Server {
         std::fs::write(self.dir.0.join("sim/sim-computer"), state).unwrap();
     }
 
+    /// How the simulated computer treats Caps Lock, see `board_sim::lights_file`.
+    pub fn lights(&self, word: &str) {
+        std::fs::write(self.dir.0.join("sim/sim-lights"), word).unwrap();
+    }
+
     /// What the simulated screen does, see `board_sim::screen_file`.
     pub fn screen(&self, kind: &str) {
         std::fs::write(self.dir.0.join("sim/sim-screen"), kind).unwrap();

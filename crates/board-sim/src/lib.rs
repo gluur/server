@@ -40,6 +40,11 @@ pub fn power_file(state: &Path) -> PathBuf {
     state.join("sim-power.log")
 }
 
+/// Without this file the simulated computer says what is on. `no `: it never says it; `bad`: it says it and does not listen to these keys.
+pub fn lights_file(state: &Path) -> PathBuf {
+    state.join("sim-lights")
+}
+
 /// Whether the simulated computer is on: `on ` or `off`.
 fn computer_file(state: &Path) -> PathBuf {
     state.join("sim-computer")
