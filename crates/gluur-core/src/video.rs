@@ -338,6 +338,8 @@ pub enum FromVideo {
     Signal(Signal),
     Picture(Picture),
     Small(Small),
+    /// How many pictures per second the computer sends, or 0.
+    Sent(u16),
 }
 
 impl Message for FromVideo {
@@ -359,6 +361,10 @@ impl Message for FromVideo {
                 out.extend_from_slice(&mode.fps.to_le_bytes());
                 out.extend_from_slice(&s.width.to_le_bytes());
                 out.extend_from_slice(&s.height.to_le_bytes());
+            }
+            FromVideo::Sent(fps) => {
+                out.push(7);
+                out.extend_from_slice(&fps.to_le_bytes());
             }
             FromVideo::Small(s) => {
                 out.push(6);
@@ -415,6 +421,7 @@ impl Message for FromVideo {
             }
             5 => FromVideo::Signal(Signal::Unknown),
             6 => FromVideo::Small(Small::read(f)?),
+            7 => FromVideo::Sent(f.u16()?),
             k => return Err(Bad::Kind(k)),
         })
     }
@@ -484,6 +491,7 @@ mod tests {
     #[test]
     fn round_trip() {
         round(FromVideo::Signal(Signal::None));
+        round(FromVideo::Sent(60));
         round(FromVideo::Signal(Signal::Unknown));
         for (why, size, fps) in [
             (Why::Signal, None, 0),

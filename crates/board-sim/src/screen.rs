@@ -77,7 +77,7 @@ impl Screen {
     pub fn input(&mut self, event: &ToInput) {
         let (width, height) = (self.picture.width, self.picture.height);
         match event {
-            ToInput::Keyboard { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
                 let old = std::mem::replace(&mut self.keys, *keys);
                 self.modifiers = *modifiers;
                 for k in keys.iter().filter(|k| **k != 0 && !old.contains(k)) {

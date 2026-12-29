@@ -67,6 +67,8 @@ pub const CAPS: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Screen {
     pub signal: Signal,
+    /// How many pictures per second the computer sends, or 0. The signal says how many of them we show.
+    pub sent: u16,
     /// There is a signal, but no picture comes.
     pub missing: bool,
     /// The video hardware does not answer; only a restart of the device helps.
@@ -423,7 +425,7 @@ impl InputRole {
             return false;
         };
         match m {
-            ToInput::Keyboard { .. } => *last = now,
+            ToInput::Keyboard { .. } | ToInput::Typed { .. } => *last = now,
             // Nobody wants a press that comes some time later.
             ToInput::Press(_) => {}
             // They say where the mouse is, so nothing is wrong when some are missing.
@@ -1152,6 +1154,9 @@ impl Hub {
                         if !matches!(s, Signal::Active { .. }) {
                             self.small.send_replace(None);
                         }
+                    }
+                    Ok(Some(FromVideo::Sent(fps))) => {
+                        self.show(|screen| screen.sent = fps);
                     }
                     Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
                     // One can still be on its way when nobody wants it any more.

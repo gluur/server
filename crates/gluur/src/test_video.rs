@@ -59,7 +59,7 @@ impl Role {
                 .map_err(|e| io::Error::other(e.to_string()))?
             {
                 Some(FromVideo::Picture(p)) => return Ok(Some(p)),
-                Some(FromVideo::Small(_)) => {}
+                Some(FromVideo::Small(_) | FromVideo::Sent(_)) => {}
                 Some(FromVideo::Signal(s)) => {
                     say!("info  signal: {s:?}");
                     self.signal = s;

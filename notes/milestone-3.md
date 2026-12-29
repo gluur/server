@@ -18,6 +18,12 @@ Keys and mouse buttons are released when: control changes, the page with control
 every second), the web role's link closes or has a bad message, the web role is silent for 5 s, or the input role starts or ends. The input role
 does the last four itself, so they also hold when the web role hangs or was taken over.
 
+**A key that is held is confirmed every 50 ms** since 2026-12-30, and the input role lets go of it 180 ms after the last word about it. A computer repeats a
+key that is down for 250 ms or longer. When the message that it is up was late, because of the network or a busy processor, one touch became
+`foxxxxxxx`. Ctrl, Shift, Alt and Win do not repeat, so they stay down for the 3 s above. After such a pause what waited comes at once, so a key that the
+input role let go of counts again only when it was up, or was confirmed for another 150 ms. What programs and pasted text press is not confirmed, and
+not cut short. On a PicoKVM with new viewers coming all the time, 132 letters: 10 too many before, none after.
+
 Fixed on the way, all from milestone 1:
 
 - A held key was forgotten when the mouse moved, and then stayed down after the page was gone.

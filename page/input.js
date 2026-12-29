@@ -6,6 +6,8 @@ import { KEYS, MODIFIERS, letter } from "./keys.js";
 const MAX = 32767;
 /** Repeat held keys this often. When it stops, the device lets go of them after 3 seconds. */
 const REPEAT = 1000;
+// A key that is down is said again this often. When that stops, the device lets go of it before the attached computer repeats it.
+const BEAT = 50;
 const LONG_PRESS = 500;
 const TAP_MOVES = 10;
 
@@ -68,9 +70,12 @@ export class InputSender {
       this.dx = this.dy = 0;
     });
     setInterval(() => {
-      if (this.down.length || this.modifiers || this.latched) this.report();
+      if (!this.down.length && (this.modifiers || this.latched)) this.report();
       if (this.buttons) this.move();
     }, REPEAT);
+    setInterval(() => {
+      if (this.down.length) this.report();
+    }, BEAT);
   }
 
   async capture() {
@@ -124,7 +129,7 @@ export class InputSender {
   /** @param {number} modifiers @param {number[]} keys */
   keyboard(modifiers, keys) {
     const data = new Uint8Array(8);
-    data[0] = 1;
+    data[0] = 6;
     data[1] = modifiers;
     data.set(keys, 2);
     this.send(data);

@@ -733,6 +733,11 @@ impl VideoSource for Video {
         })
     }
 
+    fn sent(&self) -> u16 {
+        let fps = self.source.map_or(0, |(_, fps)| fps);
+        u16::try_from(fps).unwrap_or(0)
+    }
+
     fn next_picture(&mut self, complete: bool, timeout: Duration) -> io::Result<Option<Picture>> {
         // An input can say that there is no picture, or one that we cannot use. The page says which.
         if !matches!(self.signal(), Signal::Active { .. }) {

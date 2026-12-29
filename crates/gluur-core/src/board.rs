@@ -19,6 +19,11 @@ pub trait VideoSource {
 
     fn signal(&mut self) -> Signal;
 
+    /// How many pictures per second the computer sends, also if we make fewer of them. 0: nobody knows.
+    fn sent(&self) -> u16 {
+        0
+    }
+
     /// The computer seems to use another screen size, and this board has to start again for that. The role then ends in order, and a new one
     /// starts. Asked only while somebody watches, because each start uses the hardware.
     fn start_again(&mut self) -> Option<Next> {

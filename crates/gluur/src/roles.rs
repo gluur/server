@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::{InputSink, Network, PowerButtons, VideoSource, VirtualDrive};
 use gluur_core::handoff::{self, FromVideoRole, ToRole};
-use gluur_core::input::{Held, ToInput};
+use gluur_core::input::{Grip, Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
 use gluur_core::net::ToNet;
@@ -692,7 +692,7 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let (mut watched, mut complete) = (false, false);
     // The screen on the device shows small pictures, so capture goes on for that too.
     let mut small = None;
-    let mut told = None;
+    let (mut told, mut told_sent) = (None, None);
     // The starting process was asked for a new start, and ends us in a moment.
     let mut leaving = false;
     // After an error, wait before the next try, longer each time. Capture goes on: to start and stop it again and again is a risk.
@@ -709,7 +709,7 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
             return Ok(());
         }
         if link.as_mut().is_none_or(|l| std::mem::take(&mut l.new)) {
-            told = None;
+            (told, told_sent) = (None, None);
             if watched || small.is_some() {
                 (watched, small) = (false, None);
                 source.want_small(None);
@@ -759,6 +759,11 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
             told = Some(signal);
             sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
         }
+        let comes = source.sent();
+        if told_sent != Some(comes) && sent.is_ok() {
+            told_sent = Some(comes);
+            sent = link::send(&mut l.socket, &FromVideo::Sent(comes));
+        }
         if (watched || small.is_some()) && sent.is_ok() && Instant::now() >= next_try {
             match source.next_picture(complete, Duration::from_millis(100)) {
                 Ok(Some(p)) => {
@@ -797,6 +802,7 @@ const LOOK: Duration = Duration::from_millis(130);
 fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut link: Option<Link<ToInput>> = None;
     let mut held = Held::default();
+    let mut grip = Grip::default();
     // Something was sent after the last release.
     let mut used = false;
     let mut presser = Presser::default();
@@ -808,6 +814,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         let next = [
             presser.next(now),
             held.since().map(|t| t + SILENCE),
+            grip.next(),
             link.is_some().then(|| now + LOOK),
             hands.sink.next(),
         ];
@@ -829,7 +836,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         // long press that is cut off would be a short one, which means something else.
         // The same for a long text that is still being typed.
         if held.since().is_some_and(|t| now >= t + SILENCE) || (new && used) {
-            (held, used) = (Held::default(), false);
+            (held, used, grip) = (Held::default(), false, Grip::default());
             hands.sink.send(&ToInput::Release, now)?;
         }
         while let Some(m) = next_message(&mut link, "input") {
@@ -846,13 +853,17 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                 (m, _) => {
                     held.note(&m, now);
                     used = m != ToInput::Release;
-                    hands.sink.send(&m, now)?;
+                    hands.sink.send(&grip.pass(m, now), now)?;
                 }
             }
         }
+        // After what came meanwhile.
+        if let Some(m) = grip.late(now) {
+            hands.sink.send(&m, now)?;
+        }
         // The link may just have closed because of a bad message.
         if link.is_none() && used {
-            (held, used) = (Held::default(), false);
+            (held, used, grip) = (Held::default(), false, Grip::default());
             hands.sink.send(&ToInput::Release, now)?;
         }
         hands.sink.work(now)?;

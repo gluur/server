@@ -247,7 +247,7 @@ impl<N: Node, B: Bus> Hid<N, B> {
 impl<N: Node, B: Bus> InputSink for Hid<N, B> {
     fn send(&mut self, event: &ToInput, now: Instant) -> io::Result<()> {
         match *event {
-            ToInput::Keyboard { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
                 self.keyboard.add(Report::Keyboard { modifiers, keys }, now);
             }
             ToInput::Mouse {

@@ -14,13 +14,14 @@ use gluur_core::power::Computer;
 use gluur_core::screen::{
     Dark, Facts, FromScreen, Keys, Main, Seen, Setup, Space, ToScreen, monotonic,
 };
+use gluur_core::video::Signal;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 use crate::App;
 use crate::files;
-use crate::hub::ToHub;
+use crate::hub::{Screen, ToHub};
 use crate::import::{
     SCREEN, SCREEN_KEYS, SCREEN_LIVE, SCREEN_MAIN, SCREEN_TURN, dark_text, keys_text,
 };
@@ -283,6 +284,18 @@ struct Now {
     control: Option<Instant>,
 }
 
+/// The display says what the computer sends, not how many of these pictures somebody chose for the page.
+fn shown(screen: Screen) -> Signal {
+    match screen.signal {
+        Signal::Active { width, height, .. } if screen.sent > 0 => Signal::Active {
+            width,
+            height,
+            fps: screen.sent,
+        },
+        s => s,
+    }
+}
+
 fn now(app: &App) -> Now {
     let setup = match (app.auth.closed(), app.auth.needs_setup()) {
         (Some(_), _) => Setup::Closed,
@@ -295,9 +308,10 @@ fn now(app: &App) -> Now {
         (desk.power, desk.ready)
     };
     let may = app.panel.may_press() && ready;
+    let signal = shown(*app.screen.borrow());
     let seen = Seen {
         setup,
-        signal: app.screen.borrow().signal,
+        signal,
         computer: power.map_or(Computer::Unknown, |p| p.computer),
         viewers: used.viewers,
         control: None,
@@ -486,6 +500,26 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_display_says_what_the_computer_sends() {
+        let active = |fps| Signal::Active {
+            width: 1920,
+            height: 1080,
+            fps,
+        };
+        let on = |signal, sent| {
+            shown(Screen {
+                signal,
+                sent,
+                ..Screen::default()
+            })
+        };
+        assert_eq!(on(active(30), 60), active(60));
+        // Not every board knows it.
+        assert_eq!(on(active(30), 0), active(30));
+        assert_eq!(on(Signal::None, 60), Signal::None);
+    }
 
     #[test]
     fn the_time_is_remembered_and_junk_is_no_choice() {

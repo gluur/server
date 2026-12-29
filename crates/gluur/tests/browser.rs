@@ -842,7 +842,7 @@ async fn a_modifier_that_nobody_holds_is_released() {
     let altgr = "import('/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
     assert_eq!(
         t.js(altgr).await,
-        json!(["1 64 0", "1 64 20", "1 64 0", "1 0 0"])
+        json!(["6 64 0", "6 64 20", "6 64 0", "6 0 0"])
     );
     // Closing a window with the keyboard or by its button gives the keys back to the computer.
     for close in ["Escape", "button"] {

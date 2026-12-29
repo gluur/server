@@ -8,6 +8,7 @@ mod choices;
 #[allow(unsafe_code)]
 mod glass;
 mod hands;
+mod keys;
 mod moving;
 mod old_kernel;
 mod poor;
@@ -42,6 +43,8 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> sizes <size,size,...> [folder]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
        gluur-peep <address:port> fetch <system or server> <version>
+       gluur-peep <address:port> keys <lines> <ms between two confirmations of a key>
+       gluur-peep <address:port> keys-look <seconds>
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep card make <folder> <version> <gluur program>
        gluur-peep card start <folder>
@@ -70,6 +73,9 @@ files for an update of the system. After `start` the program of the system that 
 
 With `viewers` so many people look one after another, each until the first picture. With `busy` new connections keep the web role at work,
 4 at once if no number is given.
+
+With `keys` it types <lines> lines through the page, and `keys-look` watches for a while meanwhile. What arrived has to be read on the attached computer.
+A confirmation every 1000 ms or more is that of the pages up to 0.1.0-rc.6.
 
 With `choices` it changes the quality of the video from each choice to each other one, while one viewer watches and then three. Then it
 makes many changes in a row.
@@ -545,6 +551,20 @@ fn main() -> ExitCode {
                 _ => poor::run(address, time).await,
             }
         }));
+    }
+    if let [address, what, lines, beat] = &args[..]
+        && what == "keys"
+        && let (Ok(address), Ok(lines @ 1..=100), Ok(beat @ 10..=5000)) =
+            (address.parse(), lines.parse(), beat.parse())
+    {
+        let beat = Duration::from_millis(beat);
+        return end(runtime().block_on(keys::run(address, lines, beat)));
+    }
+    if let [address, what, time] = &args[..]
+        && what == "keys-look"
+        && let (Ok(address), Ok(time @ 3..=600)) = (address.parse(), time.parse())
+    {
+        return end(runtime().block_on(keys::look(address, Duration::from_secs(time))));
     }
     if let [name, bus, address, folder] = &args[..]
         && name == "glass"
