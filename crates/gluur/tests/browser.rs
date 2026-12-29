@@ -2826,6 +2826,19 @@ async fn a_person_chooses_who_sets_the_clock() {
     t.fits(360).await;
     t.picture("phone-time-servers").await;
     t.size(1280, 800, false).await;
+    t.until("document.querySelector('#time-dhcp').checked")
+        .await;
+    t.click("#time-dhcp").await;
+    t.click("#time-save").await;
+    t.sees("Saved.").await;
+    assert_eq!(d.read("system/time-dhcp").as_deref(), Some("off\n"));
+    t.click("#time-dhcp").await;
+    std::fs::write(
+        d.path("gluur-time"),
+        "state synced\nchecked 1798400000\nserver browser\n",
+    )
+    .unwrap();
+    t.sees("The time is from your browser, set on").await;
     t.click("#time-default").await;
     t.click("#time-automatic").await;
     t.click("#time-save").await;
@@ -2849,6 +2862,38 @@ async fn a_person_chooses_who_sets_the_clock() {
     t.sees("The system of the device sets the clock. It cannot be changed here.")
         .await;
     t.no_errors(&["422 (Unprocessable Entity)"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_opens_the_card_as_a_usb_drive() {
+    let d =
+        Device::prepared(|dir| std::fs::write(dir.join("gluur-usb-drive"), "minutes 5\n").unwrap());
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.until("document.querySelector('#usb-drive-minutes').value === '5'")
+        .await;
+    t.js("const s = document.querySelector('#usb-drive-minutes'); s.value = '15'; s.dispatchEvent(new Event('change'))").await;
+    common::eventually("the time", || {
+        d.read("system/usb-drive-minutes").filter(|m| m == "15\n")
+    });
+    t.click("#usb-drive summary").await;
+    t.sees("Nothing is erased.").await;
+    everywhere(&mut t, "#usb-drive", "usb-drive").await;
+    t.write("#usb-drive-password", "not my password").await;
+    t.click("#usb-drive-form button.main").await;
+    t.sees("The password is not right.").await;
+    assert!(d.read("opened").is_none());
+    t.js("document.querySelector('#usb-drive-password').value = ''")
+        .await;
+    t.write("#usb-drive-password", PASSWORD).await;
+    t.click("#usb-drive-form button.main").await;
+    t.sees("The device restarts as a USB drive").await;
+    t.picture("usb-drive-restart-light").await;
+    common::eventually("the wish", || d.read("opened"));
+    t.no_errors(&["403 (Forbidden)"]);
 }
 
 /// The section of the settings, on a screen and on a phone, light and dark.
