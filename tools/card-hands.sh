@@ -17,7 +17,7 @@
 #   letters <ms>   6: 40 known lines, with this time between reports. An empty text field must be open on the computer
 #   end            takes the USB device away
 #
-# USB_ID must be set for the steps with USB, for example USB_ID=1234:abcd. There is no default. Steps that press buttons need BUTTONS=free.
+# USB_ID must be set for the steps with USB, for example USB_ID=1234:abcd. Without it there is no USB device. Steps that press buttons need BUTTONS=free.
 # Without that the server gets no lines, so that nothing touches them.
 # On a PCIe card the steps with USB also need USB_ON_CARD=free: the computer in which the card sits must not get any input.
 # `letters` types Enter too, and needs TEXT_FIELD=open. BOARD is nanokvm-pcie if not set. The video hardware is left alone unless VIDEO=on.
@@ -63,7 +63,7 @@ server() {
     # A folder that is not there: then the server says that there are no buttons.
     [ "$BUTTONS" = free ] && at=${LINES_AT:-} || at=$here/no-lines
     : >"$log"
-    ./gluur run --board "$board" --video "${VIDEO:-off}" --state "$state" --listen 0.0.0.0:8443 ${USB_ID:+--usb-id "$USB_ID"} ${at:+--buttons-at "$at"} --key-pace "${pace:-${PACE:-5}}" >"$log" 2>&1 &
+    ./gluur run --board "$board" --video "${VIDEO:-off}" --state "$state" --listen 0.0.0.0:8443 --usb-id "${USB_ID:-none}" ${at:+--buttons-at "$at"} --key-pace "${pace:-${PACE:-5}}" >"$log" 2>&1 &
     pid=$!
     echo $pid >server.pid
     tries=0

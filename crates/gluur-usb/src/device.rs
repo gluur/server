@@ -12,11 +12,20 @@ use rustix::fs::OFlags;
 use crate::hid::{Bus, Hid, Node, Tuning};
 use crate::reports;
 
-/// Vendor and product number. There is no default: nobody has decided yet which ones we may use.
+/// Vendor and product number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Id {
     pub vendor: u16,
     pub product: u16,
+}
+
+impl Default for Id {
+    fn default() -> Self {
+        Id {
+            vendor: 0x1d6b,
+            product: 0x0104,
+        }
+    }
 }
 
 impl FromStr for Id {

@@ -113,7 +113,7 @@ serve() {
     # shellcheck disable=SC2086
     # Now, and not a moment later by the server in the background: otherwise the lines of the last server count for this one.
     : >"$log"
-    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 $lines --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
+    ./gluur run --board "$board" --state "$state" --listen 0.0.0.0:8443 --usb-id none $lines --filter "$filter" ${STEPS:+--steps "$STEPS"} "$@" >"$log" 2>&1 &
     pid=$!
     tries=0
     while ! grep -q '^web: listening' "$log" && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done

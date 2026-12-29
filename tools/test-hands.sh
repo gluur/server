@@ -50,22 +50,21 @@ says() { if grep -q "$1" server.txt; then echo "ok    it says: $1"; else echo "F
 gadget() { ls /sys/kernel/config/usb_gadget; }
 
 echo "== a device on which the lines mean something else"
-down; echo alpha >/lines/hw; server; ready 'web: listening'; sleep 3
+down; echo alpha >/lines/hw; server --usb-id none; ready 'web: listening'; sleep 3
 is "the lines stay as they are" "$(levels)" "1 1 "
 says 'no power buttons: the device says it is "alpha"'
-echo "== without numbers there is no USB device"
-says 'usb-id is missing'
+echo "== no USB device for who wants none"
 is "no device" "$(gadget)" ""
 stop
 echo "== a board without power control, although the lines are there"
-down; echo beta >/lines/hw; ./gluur run --board nanokvm-lite --buttons-at /lines --state /t/lite --listen 127.0.0.1:8443 >server.txt 2>&1 & echo $! >server.pid; ready 'web: listening'; sleep 3
+down; echo beta >/lines/hw; ./gluur run --board nanokvm-lite --buttons-at /lines --state /t/lite --listen 127.0.0.1:8443 --usb-id none >server.txt 2>&1 & echo $! >server.pid; ready 'web: listening'; sleep 3
 is "the lines stay as they are" "$(levels)" "1 1 "
 is "no process has opened one" "$(ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c 'gpio\|i2c')" 0
 is "no process for a display" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'role [s]creen')" 0
 is "it does not speak of them" "$(grep -c 'button\|display' server.txt)" 0
 stop
 echo "== a line that is not set up"
-echo pcie >/lines/hw; mv /lines/gpio505 /lines/away; server; ready 'web: listening'; sleep 3
+echo pcie >/lines/hw; mv /lines/gpio505 /lines/away; server --usb-id none; ready 'web: listening'; sleep 3
 is "the other one stays as it is" "$(cat /lines/gpio503/value)" 1
 says 'line 505 is not set up'
 stop; mv /lines/away /lines/gpio505
@@ -85,8 +84,7 @@ if mkdir $G/functions/hid.3 && ! mkdir $G/functions/hid.4 2>/dev/null; then echo
 stop; rmdir $G/functions/hid.*; rm $G/configs/c.1/mass_storage.0; rmdir $G/configs/c.1 $G/functions/mass_storage.0 $G
 
 echo "== everything"
-# These numbers are for this machine only.
-down; rm -rf state; server --usb-id 1d6b:0104; ready 'web: listening'; sleep 3
+down; rm -rf state; server; ready 'web: listening'; sleep 3
 is "both buttons are up after the start" "$(levels)" "0 0 "
 ./gluur-peep 127.0.0.1:8443 hands /lines all 1d6b:0104 || cat server.txt
 grep -v 'video\|encoder' server.txt | tail -n 40

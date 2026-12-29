@@ -137,7 +137,6 @@ The automatic tests cover all of these with simulated parts.
 These limits are known:
 
 - The largest screen size is 1920 × 1080. With a size that does not work, such as 1366 × 768 on the NanoKVM boards, the page says what to change. See [screen sizes](notes/sizes.md).
-- The project has no USB vendor and product number of its own yet. The images for the NanoKVM set one that many devices share. Elsewhere, the computer sees no keyboard, mouse, or drive without `--usb-id`.
 
 ## Project structure
 

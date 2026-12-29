@@ -74,7 +74,6 @@ The computer connects to the USB-C connector of the Raspberry Pi 4, which must w
 1. In `/boot/firmware/config.txt`, add the line `dtoverlay=dwc2,dr_mode=peripheral`, and delete a line `otg_mode=1`.
 2. Load the module `libcomposite` at each start. The Debian package does that.
 3. Restart the Raspberry Pi.
-4. Add `--usb-id VENDOR:PRODUCT` with numbers that you may use. The project has none of its own yet.
 
 If the port is not ready, the log says what is missing. The same connector is the power supply, so you need a cable or adapter that takes the power from somewhere else. Nobody has tried this on a real Raspberry Pi yet.
 

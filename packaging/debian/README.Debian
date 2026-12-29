@@ -120,9 +120,8 @@ This was not tried with a real display yet.
 What does not work with this package
 ------------------------------------
 
-- Keyboard, mouse and drive, until you do both:
-  - add "--usb-id VENDOR:PRODUCT" with numbers that you may use. Gluur has none of its own yet.
-  - make the USB port a device: add the line dtoverlay=dwc2,dr_mode=peripheral to /boot/firmware/config.txt, delete a line otg_mode=1, and restart.
+- Keyboard, mouse and drive, until you make the USB port a device: add the line dtoverlay=dwc2,dr_mode=peripheral to
+  /boot/firmware/config.txt, delete a line otg_mode=1, and restart.
   This was never tested on a real port. On a Raspberry Pi 4 it is the USB-C connector, which is also the power supply. A PiKVM has another one for it.
 - Updates and network settings in the page. Install a newer package, and use the tools of your system.
 

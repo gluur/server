@@ -58,8 +58,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --fps     pictures per second, at most, and
   --kbps    size of the video. With one of these, or --complete-every, nobody can choose the quality in the browser. Normally somebody can,
             and it begins with 30 pictures and 3000 kbit per second
-  --usb-id <vendor:product>  the numbers of our USB device, for example 1234:abcd. Without them the computer sees no keyboard, mouse and
-            drive. There is no default: use only numbers that you may use
+  --usb-id <vendor:product>  other numbers for our USB device than 1d6b:0104. With `none` the computer sees no keyboard, mouse and drive
   --images <folder>          keep the images for the virtual drive there instead of in the state folder; needs root and a Linux file system
   --key-pace <ms>            time from one key report to the next; normally 5
   --large-cd                 `on` if this kernel shows CD images above 2.3 GB completely; normally off
@@ -181,6 +180,7 @@ pub struct Options {
     /// Use the crypto engine and grouped sending, where they are there.
     pub engine: bool,
     pub groups: bool,
+    /// `None`: the computer gets no USB device.
     pub usb: Option<gluur_usb::Id>,
     pub images: Option<PathBuf>,
     /// From the starting process: that folder cannot be used.
@@ -278,7 +278,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut steps, mut trial, mut only) = (None, None, None);
     let (mut atx_board, mut serial_line) = (false, None);
     let (mut usb, mut images, mut key_pace, mut large_cd, mut buttons_at) =
-        (None, None, 5, false, None);
+        (Some(gluur_usb::Id::default()), None, 5, false, None);
     let (mut pins, mut gpio_chip) = (board_gpio::Pins::default(), None);
     let (mut model_file, mut name_file) = (None, None);
     let (mut display, mut screen_minute) = (screen::Wanted::default(), gluur_screen::MINUTE);
@@ -322,9 +322,10 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--video" => video = switch(name, value)?,
             "--engine" => engine = switch(name, value)?,
             "--filter" => filter = switch(name, value)?,
+            "--usb-id" if value == "none" => usb = None,
             "--usb-id" => {
                 let id = value.parse().map_err(|()| {
-                    format!("{name} must be two numbers of four hexadecimal digits, like 1234:abcd")
+                    format!("{name} must be `none`, or two numbers of four hexadecimal digits, like 1234:abcd")
                 })?;
                 usb = Some(id);
             }
@@ -717,6 +718,14 @@ mod tests {
         ] {
             let o = parse(&format!("--board sim --state /tmp/x {more}")).unwrap();
             assert_eq!(o.http_port, port, "{more}");
+        }
+        for (more, id) in [
+            ("", Some((0x1d6b, 0x0104))),
+            ("--usb-id 1234:abcd", Some((0x1234, 0xabcd))),
+            ("--usb-id none", None),
+        ] {
+            let o = parse(&format!("--board sim --state /tmp/x {more}")).unwrap();
+            assert_eq!(o.usb.map(|i| (i.vendor, i.product)), id, "{more}");
         }
         for bad in [
             "",

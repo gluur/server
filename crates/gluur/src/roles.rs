@@ -539,7 +539,7 @@ fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
     };
     let hid = match options.usb {
         Some(_) => gluur_usb::open_hid(tuning),
-        // The starting process has said that already.
+        // As the owner wants it.
         None => {
             return Ok(Hands {
                 sink: Box::new(Nothing),

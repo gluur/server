@@ -340,14 +340,10 @@ fn prepare(options: &Options) -> io::Result<Images> {
         return Ok(result);
     }
     let help = options.hardware().usb_help();
-    if !help.is_empty() && !gluur_usb::has_port() {
-        gluur_core::log!("start: the computer gets no keyboard, mouse and drive: {help}");
-    }
     let device = match options.usb {
-        None => {
-            gluur_core::log!(
-                "start: no keyboard, mouse and drive for the computer, because --usb-id is missing"
-            );
+        None => None,
+        Some(_) if !help.is_empty() && !gluur_usb::has_port() => {
+            gluur_core::log!("start: the computer gets no keyboard, mouse and drive: {help}");
             None
         }
         Some(id) => {

@@ -3,7 +3,7 @@
 For the PCIe card. Put `gluur` and `card-live.sh` in one folder on the card's ext4 partition; `gluur-watch` runs on another computer (`pc/gluur-watch`, x86-64). As root,
 with the other server stopped.
 
-**No USB device is made.** The script never passes `--usb-id`, and without that the server defines none. It also gets no lines for the power buttons (`--buttons-at` with a
+**No USB device is made.** The script passes `--usb-id none`. It also gets no lines for the power buttons (`--buttons-at` with a
 folder that is not there), so nothing touches lines 503 and 505. Do not use `card-hands.sh` here.
 
 What is new in the server:
