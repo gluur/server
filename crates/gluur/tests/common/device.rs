@@ -36,6 +36,19 @@ if [ -e "$d/gluur-hostname" ]; then
     fi
     if [ -e "$d/announce" ]; then cat "$d/announce"; else echo "$n.local"; fi >"$d/gluur-name.new" && mv "$d/gluur-name.new" "$d/gluur-name"
 fi
+# The USB drive and the time of a browser, like the one of the image. Both are wishes that it removes.
+if [ -e "$d/gluur-usb-drive" ] && [ -e "$d/system/usb-drive-minutes" ]; then
+    echo "minutes $(cat "$d/system/usb-drive-minutes")" >"$d/gluur-usb-drive"
+fi
+if [ -e "$d/system/usb-drive-now" ]; then
+    cp "$d/system/usb-drive-now" "$d/opened"
+    rm "$d/system/usb-drive-now"
+fi
+if [ -e "$d/system/clock" ]; then
+    cp "$d/system/clock" "$d/clock-taken"
+    rm "$d/system/clock"
+    printf 'state off\nchecked %s\nserver browser\n' "$(cat "$d/clock-taken")" >"$d/gluur-time"
+fi
 exit 0
 "#;
 
@@ -68,6 +81,8 @@ impl Device {
             // The same.
             "--time-file".into(),
             text("gluur-time"),
+            "--usb-drive-file".into(),
+            text("gluur-usb-drive"),
             "--card-says".into(),
             text("gluur-data"),
             "--hostname-file".into(),

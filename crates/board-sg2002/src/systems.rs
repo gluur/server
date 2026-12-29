@@ -430,9 +430,9 @@ mod tests {
             f.unwrap().write_all_at(data, MARKS[copy] * SECTOR).unwrap();
         }
 
-        fn get(&self, copy: usize) -> Option<mark::Copy> {
+        fn get(&self, copy: usize) -> Option<(u32, Mark)> {
             let f = File::open(self.0.join("mmcblk0")).unwrap();
-            mark::read(&read_copy(&f, copy).unwrap())
+            mark::read(&read_copy(&f, copy).unwrap()).map(|c| (c.0, c.1))
         }
 
         fn script(&self, text: &str) {
@@ -555,7 +555,7 @@ mod tests {
         s.set_mark(all[0]).unwrap();
         assert_eq!((f.get(0), f.get(1)), (Some((3, all[2])), Some((4, all[0]))));
         // At the largest number.
-        f.put(0, &mark::text(u32::MAX, all[3]));
+        f.put(0, &mark::text(u32::MAX, all[3], None));
         assert_eq!(s.mark().unwrap(), all[3]);
         s.set_mark(all[2]).unwrap();
         assert_eq!((f.get(0), f.get(1)), (Some((2, all[2])), Some((1, all[2]))));

@@ -14,6 +14,7 @@ use crate::screen::Place;
 use crate::sizes::{Next, Size};
 use crate::ssh;
 use crate::system::{self, Change, RootHash};
+use crate::usb_drive;
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
@@ -238,7 +239,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
         FromWeb::Back => data.push(5),
         FromWeb::BackSystem => data.push(6),
         FromWeb::Look => data.push(7),
-        FromWeb::Acme => data.push(19),
+        FromWeb::Acme => data.push(21),
         FromWeb::Fetch(what) => {
             data.push(15);
             data.extend(what.as_bytes());
@@ -259,9 +260,15 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.extend(key.line().as_bytes());
         }
         FromWeb::System(Change::Clock(settings)) => {
-            data.push(14);
+            data.extend([14, u8::from(settings.dhcp)]);
             data.extend(settings.text().as_bytes());
         }
+        FromWeb::System(Change::Now(seconds)) => {
+            data.push(18);
+            data.extend(seconds.to_le_bytes());
+        }
+        FromWeb::System(Change::DriveMinutes(minutes)) => data.extend([19, *minutes]),
+        FromWeb::System(Change::DriveOpen) => data.push(20),
         FromWeb::System(Change::Card(wish)) => {
             data.push(16);
             data.extend(wish.text().as_bytes());
@@ -270,7 +277,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(17);
             data.extend(name.as_ref().map_or("", |n| n.name()).as_bytes());
         }
-        FromWeb::System(Change::Reset { images }) => data.extend([18, u8::from(*images)]),
+        FromWeb::System(Change::Reset { images }) => data.extend([22, u8::from(*images)]),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -352,7 +359,7 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
         [5] => Ok(Some(FromWeb::Back)),
         [6] => Ok(Some(FromWeb::BackSystem)),
         [7] => Ok(Some(FromWeb::Look)),
-        [19] => Ok(Some(FromWeb::Acme)),
+        [21] => Ok(Some(FromWeb::Acme)),
         [8] => Ok(Some(FromWeb::System(Change::SshOn))),
         [9] => Ok(Some(FromWeb::System(Change::SshOff))),
         [10, hash @ ..] => {
@@ -378,22 +385,32 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
                 _ => Err(bad()),
             }
         }
-        [14, settings @ ..] => {
+        [14, dhcp @ 0..=1, settings @ ..] => {
             let settings = std::str::from_utf8(settings).ok();
-            let settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
+            let mut settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
+            settings.dhcp = *dhcp == 1;
             Ok(Some(FromWeb::System(Change::Clock(settings))))
         }
         [16, wish @ ..] => {
             let wish = std::str::from_utf8(wish).ok().and_then(card::Wish::read);
             Ok(Some(FromWeb::System(Change::Card(wish.ok_or_else(bad)?))))
         }
+        [18, seconds @ ..] => {
+            let seconds = seconds.try_into().map_err(|_| bad())?;
+            let now = Change::Now(u64::from_le_bytes(seconds));
+            Ok(Some(FromWeb::System(now)))
+        }
+        [19, m] if usb_drive::MINUTES.contains(m) => {
+            Ok(Some(FromWeb::System(Change::DriveMinutes(*m))))
+        }
+        [20] => Ok(Some(FromWeb::System(Change::DriveOpen))),
         [17] => Ok(Some(FromWeb::System(Change::Name(None)))),
         [17, name @ ..] => {
             let name = std::str::from_utf8(name).ok().and_then(Hostname::new);
             let name = name.ok_or_else(bad)?;
             Ok(Some(FromWeb::System(Change::Name(Some(name)))))
         }
-        [18, images @ 0..=1] => Ok(Some(FromWeb::System(Change::Reset {
+        [22, images @ 0..=1] => Ok(Some(FromWeb::System(Change::Reset {
             images: *images == 1,
         }))),
         _ => Err(bad()),
@@ -502,7 +519,14 @@ mod tests {
                 root: mark.filter(|_| n & 8 != 0),
                 built_in: n & 16 != 0,
                 keys: if n & 32 != 0 { keys.clone() } else { vec![] },
-                clock: clock::Settings::new(n & 1 != 0, &servers[..usize::from(n) % 5]).unwrap(),
+                clock: {
+                    let automatic = n & 1 != 0;
+                    let servers = &servers[..usize::from(n) % 5];
+                    let mut clock = clock::Settings::new(automatic, servers).unwrap();
+                    clock.dhcp = n & 2 != 0;
+                    clock
+                },
+                drive: (n & 32 != 0).then_some([0, 1, 5, 15, 60][usize::from(n % 5)]),
                 time: clock::Status::read("state synced\nchecked 5\nserver a\n")
                     .filter(|_| n & 2 != 0),
                 card: card::Status::read("on=card\ncard=used\nid=0123456789\nunseen=3\n")
@@ -556,6 +580,14 @@ mod tests {
             FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
             FromWeb::System(Change::Remove(key.clone())),
             FromWeb::System(Change::Clock(clock::Settings::default())),
+            FromWeb::System(Change::Clock({
+                let mut off = clock::Settings::default();
+                off.dhcp = false;
+                off
+            })),
+            FromWeb::System(Change::Now(1_800_000_000)),
+            FromWeb::System(Change::DriveMinutes(15)),
+            FromWeb::System(Change::DriveOpen),
             FromWeb::System(Change::Card(card::Wish::Restart)),
             FromWeb::System(Change::Card(card::Wish::Erase(
                 card::Id::read("0123456789").unwrap(),

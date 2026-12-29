@@ -17,7 +17,8 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Updates:** the page tells you about a new version, and one button installs it. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
-- **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
+- **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the memory card as a drive](notes/usb-drive.md), on devices that can do it.
+- **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it. A device without a right clock can take the time from the browser of an administrator.
 - **Certificate:** the device makes its own, takes one that you upload, or gets one from [your own ACME server](notes/acme.md) and renews it.
 - **Factory reset:** administrators can [erase all settings](notes/reset.md), if the system around the server supports it.
 

@@ -22,6 +22,7 @@ import { openSettings, route, setSettings } from "./settings.js";
 import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
 import { saveHostname, showHostname } from "./hostname.js";
 import { eraseSettings, showReset } from "./reset.js";
+import { openUsbDrive, setDriveRestart, showUsbDrive } from "./usb-drive.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -613,6 +614,7 @@ function loadSettings() {
   if (may("users")) listUsers();
   else showSsh(false);
   showHostname(isAdministrator());
+  showUsbDrive(isAdministrator());
   showReset(isAdministrator());
   closeUser();
   openUpdate("");
@@ -824,19 +826,23 @@ onSubmit(get("acme", HTMLFormElement), () => sendAcme(value("acme-password")));
 onSubmit(get("certificate-reset", HTMLFormElement), async () =>
   newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));
 
-/** Another version or another system starts. @param {string} title @param {string} text @param {boolean} system */
-async function restarting(title, text, system) {
+/** Another version or another system starts. @param {string} title @param {string} text @param {boolean} system @param {boolean} [long] as long as it takes */
+async function restarting(title, text, system, long = false) {
   get("restart-title", HTMLElement).textContent = title;
   get("restart-text", HTMLElement).textContent = text;
   get("restart-bar", HTMLElement).hidden = false;
   get("restart-button", HTMLElement).hidden = true;
   show(restart);
   // The other version has another page too.
-  if (await restarted(system)) return location.reload();
-  get("restart-title", HTMLElement).textContent = "The device does not answer yet";
-  get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take a few minutes and one more restart. Another version can also have another certificate: then load this page again, and your browser asks about it.";
-  get("restart-bar", HTMLElement).hidden = true;
-  get("restart-button", HTMLElement).hidden = false;
+  while (!(await restarted(system))) {
+    if (long) continue;
+    get("restart-title", HTMLElement).textContent = "The device does not answer yet";
+    get("restart-text", HTMLElement).textContent = "If what is new does not work, the old one comes back by itself. That can take a few minutes and one more restart. Another version can also have another certificate: then load this page again, and your browser asks about it.";
+    get("restart-bar", HTMLElement).hidden = true;
+    get("restart-button", HTMLElement).hidden = false;
+    return;
+  }
+  location.reload();
 }
 get("restart-button", HTMLButtonElement).addEventListener("click", () => location.reload());
 
@@ -880,6 +886,9 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
 get("news-install", HTMLButtonElement).addEventListener("click", () => installNew());
 get("news-server", HTMLButtonElement).addEventListener("click", () => installNew(true));
 setRestart(startsNew);
+setDriveRestart(async (until) => {
+  restarting("The device restarts as a USB drive\u2026", `This page is away ${until}. Then it loads again by itself.`, true, true);
+});
 setCardRestart(() => restarting("The device restarts\u2026", "That takes about a minute, and the computer keeps running.", true));
 get("news-later", HTMLButtonElement).addEventListener("click", () => {
   later();
@@ -922,6 +931,7 @@ onSubmit(get("hostname-form", HTMLFormElement), async () => {
   if (said === null) showCertificate();
   return said;
 });
+onSubmit(get("usb-drive-form", HTMLFormElement), () => openUsbDrive(value("usb-drive-password")));
 onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
 onSubmit(get("ssh-off", HTMLFormElement), sshOff);
 onSubmit(get("ssh-key", HTMLFormElement), () => sshAddKeys(value("ssh-key-password")));

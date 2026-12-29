@@ -28,6 +28,7 @@ use gluur_core::clock;
 use gluur_core::hostname::Hostname;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
+use gluur_core::usb_drive;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -410,6 +411,7 @@ const ASSETS: &[Asset] = assets! {
     "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
     "/reset.js" "reset.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
+    "/usb-drive.js" "usb-drive.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
     "/peek.js" "peek.js" "text/javascript; charset=utf-8",
@@ -502,6 +504,9 @@ api! {
     post "/api/network/keep" SETTINGS => keep_network;
     get "/api/time" SETTINGS => show_time;
     post "/api/time" SETTINGS => new_time;
+    get "/api/usb-drive" ADMINISTRATOR => show_drive;
+    post "/api/usb-drive" ADMINISTRATOR => new_drive_time;
+    post "/api/usb-drive/open" ADMINISTRATOR => open_drive;
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
     // Whoever has SSH and the password of root can do everything.
@@ -600,11 +605,16 @@ async fn setup(
     State(app): State<Arc<App>>,
     ends: Ends,
     Browser(browser): Browser,
+    headers: HeaderMap,
     Given(b): Given<Setup>,
 ) -> Result<Response, Refusal> {
+    let ahead = browser_ahead(&headers);
     let (ip, name) = (ends.remote.ip(), b.name.as_deref().unwrap_or(FIRST));
     let c = app.auth.setup(ip, &browser, name, b.password).await?;
     crate::log(&format!("the setup is done, from {}", ip.to_canonical()));
+    if let Some(who) = app.auth.session(&c) {
+        take_time(&app, &who, ahead);
+    }
     // The user is there now, so a problem with this must not look like one with the setup. The page of the updates shows what is so.
     if b.look
         && let Err(e) = app.look.set(true)
@@ -632,8 +642,10 @@ async fn login(
     State(app): State<Arc<App>>,
     ends: Ends,
     Browser(browser): Browser,
+    headers: HeaderMap,
     Given(b): Given<Login>,
 ) -> Result<Response, Refusal> {
+    let ahead = browser_ahead(&headers);
     let ip = ends.remote.ip().to_canonical();
     let code = b.code.as_deref();
     let result = app.auth.login(ip, &browser, &b.name, b.password, code);
@@ -642,6 +654,7 @@ async fn login(
             if let Some(who) = app.auth.session(&c) {
                 who.log(&format!("logs in from {ip}"));
                 app.panel.login();
+                take_time(&app, &who, ahead);
             }
             Ok(with_cookie(&c, true))
         }
@@ -904,14 +917,17 @@ async fn passkey_login(
     site: Site,
     ends: Ends,
     Browser(browser): Browser,
+    headers: HeaderMap,
     Given(b): Given<Answer>,
 ) -> Result<Response, Refusal> {
+    let ahead = browser_ahead(&headers);
     let ip = ends.remote.ip().to_canonical();
     let result = app.auth.passkey_login(ip, &browser, &b, &site);
     match result.as_ref().ok().and_then(|c| app.auth.session(c)) {
         Some(who) => {
             who.log(&format!("logs in with a passkey from {ip}"));
             app.panel.login();
+            take_time(&app, &who, ahead);
         }
         None => crate::log(&format!("refused a passkey from {ip}")),
     }
@@ -1225,6 +1241,7 @@ fn time_of(app: &App) -> Value {
         "possible": true,
         "automatic": s.clock.automatic,
         "servers": s.clock.servers(),
+        "dhcp": s.clock.dhcp,
         "default": [clock::DEFAULT],
         "state": how.step.word(),
         "checked": how.checked,
@@ -1242,6 +1259,9 @@ struct NewTime {
     automatic: bool,
     /// Empty: the default.
     servers: Vec<String>,
+    /// Without it, as it was.
+    #[serde(default)]
+    dhcp: Option<bool>,
 }
 
 async fn new_time(
@@ -1250,15 +1270,15 @@ async fn new_time(
     Given(b): Given<NewTime>,
 ) -> Result<Response, Refusal> {
     // Without a word from the system nobody would hear that it does not know these settings.
-    if app.system.state().is_none_or(|s| s.time.is_none()) {
-        return Err(Refusal(StatusCode::CONFLICT, "no-time", None));
-    }
+    let before = app.system.state().filter(|s| s.time.is_some());
+    let before = before.ok_or(Refusal(StatusCode::CONFLICT, "no-time", None))?;
     let settings = clock::Settings::new(b.automatic, &b.servers);
-    let settings = settings.ok_or(Refusal(
+    let mut settings = settings.ok_or(Refusal(
         StatusCode::UNPROCESSABLE_ENTITY,
         "time-server",
         None,
     ))?;
+    settings.dhcp = b.dhcp.unwrap_or(before.clock.dhcp);
     // It goes on when the browser does not wait for it.
     let a = app.clone();
     let work = async move {
@@ -1271,6 +1291,133 @@ async fn new_time(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(time_of(&app)).into_response())
+}
+
+/// The browser says its time at a login, in milliseconds since 1970.
+const NOW: &str = "x-gluur-now";
+/// So far apart the clocks may be, in milliseconds.
+const CLOCKS_APART: i64 = 60_000;
+
+fn millis() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_millis() as i64
+}
+
+/// So much later it is in the browser than here. Taken before the password is checked, because that takes a moment.
+fn browser_ahead(headers: &HeaderMap) -> Option<i64> {
+    let theirs: i64 = headers.get(NOW)?.to_str().ok()?.parse().ok()?;
+    theirs.checked_sub(millis()).filter(|_| theirs > 0)
+}
+
+/// An administrator logged in: the system gets the time of the browser, unless a time server has set the clock.
+fn take_time(app: &Arc<App>, who: &SignedIn, ahead: Option<i64>) {
+    let apart = ahead.filter(|a| a.unsigned_abs() > CLOCKS_APART.unsigned_abs());
+    let (Some(ahead), true) = (apart, who.may(ADMINISTRATOR)) else {
+        return;
+    };
+    // Without a word from the system nobody knows about the clock. `browser` is what it says about a time that came from here.
+    let status = app.system.state().and_then(|s| s.time);
+    let right =
+        |t: &clock::Status| t.step == clock::Step::Synced && t.server.as_deref() != Some("browser");
+    if status.as_ref().is_none_or(right) {
+        return;
+    }
+    let Ok(seconds) = u64::try_from((millis().saturating_add(ahead)) / 1000) else {
+        return;
+    };
+    let a = app.clone();
+    // The login does not wait for the system.
+    tokio::spawn(async move {
+        let mut turn = a.system.turn().await;
+        let _ = turn.ask(gluur_core::system::Change::Now(seconds)).await;
+    });
+}
+
+/// The card as a USB drive for the computer at the USB port.
+fn drive_of(app: &App) -> Value {
+    match app.system.state().and_then(|s| s.drive) {
+        Some(minutes) => json!({ "possible": true, "minutes": minutes }),
+        None => json!({ "possible": false }),
+    }
+}
+
+fn no_drive() -> Refusal {
+    Refusal(StatusCode::CONFLICT, "no-drive", None)
+}
+
+async fn show_drive(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(drive_of(&app)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DriveTime {
+    minutes: u8,
+}
+
+async fn new_drive_time(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<DriveTime>,
+) -> Result<Response, Refusal> {
+    app.system
+        .state()
+        .and_then(|s| s.drive)
+        .ok_or_else(no_drive)?;
+    if !usb_drive::MINUTES.contains(&b.minutes) {
+        return Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "form", None));
+    }
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log("changes when an unused USB drive closes");
+        turn.ask(gluur_core::system::Change::DriveMinutes(b.minutes))
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    // The system may say it a moment later.
+    Ok(Json(json!({ "possible": true, "minutes": b.minutes })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenDrive {
+    password: String,
+}
+
+async fn open_drive(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<OpenDrive>,
+) -> Result<Response, Refusal> {
+    app.system
+        .state()
+        .and_then(|s| s.drive)
+        .ok_or_else(no_drive)?;
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    // The system would not do it then, and only its log would say so.
+    if app.updates.is_busy() {
+        let why = if app.updates.is_new() {
+            "trial"
+        } else {
+            "busy"
+        };
+        return Err(Refusal(StatusCode::CONFLICT, why, None));
+    }
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log("restarts the device with the card as a USB drive");
+        turn.ask(gluur_core::system::Change::DriveOpen)
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(json!({})).into_response())
 }
 
 /// The memory card of a device that starts from other storage.

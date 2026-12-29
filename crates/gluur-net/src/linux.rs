@@ -17,6 +17,9 @@ use crate::radio::{self, Control};
 const PORTS: &str = "/sys/class/net";
 /// The DNS servers, in our folder. `/etc/resolv.conf` of the system must be a link to it, because we may not change files there.
 const DNS: &str = "resolv.conf";
+/// The time servers that the router gave, one address in each line, for the system. Without one there is no file.
+const NTP: &str = "ntp";
+const NTP_MAX: usize = 4;
 /// Our own program under a name that `udhcpc` can start.
 pub const EVENT: &str = "event";
 /// A helper that ended is started again after this time.
@@ -155,6 +158,8 @@ impl Linux {
         }
         let mut c = program("udhcpc");
         // Quick at first and for ever: the cable or the radio may come later.
+        // Option 42, the time servers, is not asked for without `-O`.
+        c.args(["-O", "ntpsrv"]);
         c.args(["-f", "-i", &port, "-t", "3", "-T", "2", "-A", "3", "-s"])
             .arg(self.folder.join(EVENT));
         if let Ok(name) = rustix::system::uname().nodename().to_str()
@@ -368,7 +373,8 @@ pub(crate) fn clear(port: &str, folder: &Path) -> io::Result<()> {
     ip(&["-4", "addr", "flush", "dev", port])?;
     // Usually it is gone with the address.
     let _ = ip(&["-4", "route", "flush", "dev", port]);
-    names(port, folder, &[])
+    names(port, folder, &[])?;
+    times(port, folder, &[])
 }
 
 pub(crate) fn set(port: &str, metric: u32, folder: &Path, to: &Address) -> io::Result<()> {
@@ -402,14 +408,46 @@ pub(crate) fn set(port: &str, metric: u32, folder: &Path, to: &Address) -> io::R
 fn names(port: &str, folder: &Path, dns: &[std::net::Ipv4Addr]) -> io::Result<()> {
     let text: String = dns.iter().map(|d| format!("nameserver {d}\n")).collect();
     fs::write(folder.join(format!("dns-{port}")), text)?;
-    let mut all = String::new();
-    // Those of the cable first.
+    let read = |p: String| fs::read_to_string(folder.join(format!("dns-{p}"))).unwrap_or_default();
+    let all: String = of_ports().into_iter().map(read).collect();
+    fs::write(folder.join(DNS), all)
+}
+
+/// Those of the cable first.
+fn of_ports() -> Vec<String> {
     let mut ports = ports();
     ports.sort_by_key(|p| p.1);
-    for (p, _) in ports {
-        all += &fs::read_to_string(folder.join(format!("dns-{p}"))).unwrap_or_default();
+    ports.into_iter().map(|p| p.0).collect()
+}
+
+/// The same for the time servers.
+pub(crate) fn times(port: &str, folder: &Path, ntp: &[std::net::Ipv4Addr]) -> io::Result<()> {
+    let text: String = ntp.iter().map(|a| format!("{a}\n")).collect();
+    fs::write(folder.join(format!("ntp-{port}")), text)?;
+    publish_times(folder, &of_ports())
+}
+
+/// At most [`NTP_MAX`] in all, each one once. The file is replaced as a whole.
+fn publish_times(folder: &Path, ports: &[String]) -> io::Result<()> {
+    let mut all: Vec<String> = Vec::new();
+    for p in ports {
+        let text = fs::read_to_string(folder.join(format!("ntp-{p}"))).unwrap_or_default();
+        for line in text.lines() {
+            if all.len() < NTP_MAX && !all.iter().any(|a| a == line) {
+                all.push(line.to_owned());
+            }
+        }
     }
-    fs::write(folder.join(DNS), all)
+    let file = folder.join(NTP);
+    if all.is_empty() {
+        return match fs::remove_file(file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let new = folder.join("ntp.new");
+    fs::write(&new, all.join("\n") + "\n")?;
+    fs::rename(new, file)
 }
 
 fn write_private(file: &Path, text: &str) -> io::Result<()> {
@@ -425,6 +463,27 @@ fn write_private(file: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_servers_of_both_connections_are_in_one_file() {
+        let dir = std::env::temp_dir().join(format!("gluur-ntp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ports = ["eth0".to_owned(), "wlan0".to_owned()];
+        let file = || fs::read_to_string(dir.join(NTP)).ok();
+        publish_times(&dir, &ports).unwrap();
+        assert_eq!(file(), None);
+        fs::write(dir.join("ntp-wlan0"), "10.0.0.5\n10.0.0.1\n").unwrap();
+        fs::write(dir.join("ntp-eth0"), "10.0.0.1\n10.0.0.2\n10.0.0.3\n").unwrap();
+        publish_times(&dir, &ports).unwrap();
+        assert_eq!(file().unwrap(), "10.0.0.1\n10.0.0.2\n10.0.0.3\n10.0.0.5\n");
+        assert!(!dir.join("ntp.new").exists());
+        for p in &ports {
+            fs::write(dir.join(format!("ntp-{p}")), "").unwrap();
+        }
+        publish_times(&dir, &ports).unwrap();
+        assert_eq!(file(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn output_of_the_system_is_read() {

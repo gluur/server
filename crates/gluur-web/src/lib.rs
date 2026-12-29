@@ -224,7 +224,7 @@ fn sockets(
 
 /// Names for the first certificate. It follows later ones, see `hostname.rs`.
 fn names() -> Vec<String> {
-    let mut names = vec!["gluur.local".to_owned()];
+    let mut names = vec!["gluur.local".to_owned(), "gluur".to_owned()];
     let host = rustix::system::uname();
     if let Ok(host) = host.nodename().to_str()
         && !host.is_empty()

@@ -30,6 +30,10 @@ async fn erase(c: &mut Client, images: bool, password: &str) -> (StatusCode, Val
 async fn device() -> (Device, Client) {
     let d = Device::prepared(|f| fs::write(f.join("gluur-factory-reset"), "possible\n").unwrap());
     let mut c = d.server.owner().await;
+    // The first administrator brings the password of `root`, and the program runs for that a moment later.
+    common::eventually("the program ran for the password of root", || {
+        d.runs().iter().any(|r| r.contains("$6$")).then_some(())
+    });
     for _ in 0..100 {
         if is_possible(&mut c).await {
             return (d, c);

@@ -150,6 +150,11 @@ impl Updates {
         }
     }
 
+    /// Something is being installed, or what runs is still on trial. A restart of the device would be in the way.
+    pub fn is_busy(&self) -> bool {
+        self.is_new() || self.one.try_lock().is_err()
+    }
+
     /// Goes back to the version before. Everything ends a moment later.
     pub fn back(&self) -> Result<(), Failed> {
         if self.info.before.is_none() {

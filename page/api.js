@@ -14,7 +14,8 @@ export async function call(method, path, body, time = 20000) {
   try {
     const r = await fetch(path, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : {},
+      // The device looks at the time of this computer when somebody logs in: a device without a right clock takes it then.
+      headers: body ? { "Content-Type": "application/json", "X-Gluur-Now": String(Date.now()) } : {},
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
       signal: AbortSignal.timeout(time),
@@ -92,6 +93,7 @@ export function problem(reply, wrong) {
     case "acme-root": return "This is not one root certificate. Choose a PEM file with only that in it.";
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
     case "no-updates": return "This is not possible on this device.";
+    case "no-drive": return "This device cannot open its card as a USB drive.";
     case "no-network": return "The network cannot be changed on this device.";
     case "network": return "These settings cannot work. The address and the router must be in the same network, and the router needs another address.";
     case "time-server": return "Use at most 4 names or addresses, such as pool.ntp.org or 192.0.2.1.";

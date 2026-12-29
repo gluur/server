@@ -17,7 +17,9 @@ use crate::auth::one_home;
 
 /// Connections of strangers, over all addresses.
 const STRANGERS: usize = 40;
-/// Connections of strangers from one address. A browser opens 6.
+/// Connections of strangers from one address. A browser opens 6, and the one that says least is missed least. Behind a proxy or NAT several
+/// people share these, and a few browsers with a stream each still work: once logged in, their connections have places of their own, and an open
+/// page no longer counts. More would let fewer addresses fill all places of strangers.
 const EACH: usize = 8;
 /// Kept for people and programs that are logged in, on top of those.
 const KNOWN: usize = 24;

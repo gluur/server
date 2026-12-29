@@ -7,6 +7,7 @@ const section = get("time", HTMLElement);
 const form = get("time-form", HTMLFormElement);
 const automatic = get("time-automatic", HTMLInputElement);
 const servers = get("time-servers", HTMLTextAreaElement);
+const dhcp = get("time-dhcp", HTMLInputElement);
 const wrong = /** @type {HTMLElement} */ (form.querySelector(".problem"));
 /** How often the page asks the device again, and from which difference the codes for the login fail, in seconds. */
 const AGAIN = 10, APART = 30;
@@ -27,10 +28,13 @@ async function look() {
   ahead = r.data.now - (before + Date.now()) / 2;
   const { state, checked, server } = r.data;
   const last = checked ? ` Last checked on ${say(checked * 1000)}${server ? ` with ${server}` : ""}.` : "";
+  // The system names the browser like a server.
+  const browser = server === "browser";
+  const from = `The time is from your browser${checked ? `, set on ${say(checked * 1000)}` : ""}.`;
   get("time-state", HTMLElement).textContent = {
-    synced: `In step with the time servers.${last}`,
-    waiting: `No answer from the time servers yet.${last}`,
-    off: "Nothing sets the clock.",
+    synced: browser ? from : `In step with the time servers.${last}`,
+    waiting: browser ? `No answer from the time servers yet. ${from}` : `No answer from the time servers yet.${last}`,
+    off: browser ? from : "Nothing sets the clock.",
   }[/** @type {string} */ (state)] ?? "The system of the device sets the clock. It cannot be changed here.";
   const apart = Math.round(Math.abs(ahead) / 1000);
   get("time-apart", HTMLElement).textContent = apart > APART
@@ -54,6 +58,7 @@ export async function showTime(decides) {
   if (now.possible) {
     automatic.checked = now.automatic;
     servers.value = now.servers.join("\n");
+    dhcp.checked = now.dhcp;
     standard = now.default.join("\n");
   }
   wrong.textContent = "";
@@ -78,7 +83,7 @@ form.addEventListener("submit", async (e) => {
   const names = servers.value.split(/[\s,]+/).filter(Boolean);
   wrong.textContent = get("time-saved", HTMLElement).textContent = "";
   button.disabled = true;
-  const r = await call("POST", "/api/time", { automatic: automatic.checked, servers: names }, 90000);
+  const r = await call("POST", "/api/time", { automatic: automatic.checked, servers: names, dhcp: dhcp.checked }, 90000);
   button.disabled = false;
   if (!r.ok) {
     wrong.textContent = r.error === "system"

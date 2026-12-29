@@ -1,17 +1,21 @@
 //! What the system around the server does for it: SSH, its keys, the password of `root` for that, the clock, the name of the device,
 //! the memory card of a device that starts from other storage, and the reset to a new device.
 //!
-//! The web role can ask for exactly ten things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly thirteen things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
 use crate::card;
 use crate::clock;
 use crate::hostname::{Hostname, Naming};
 use crate::ssh::{self, Key};
+use crate::usb_drive;
 
 /// How often the hash of the password of `root` is repeated, at least and at most. More would only keep the device busy at each login.
 pub const ROUNDS_MIN: u32 = 100_000;
 pub const ROUNDS_MAX: u32 = 999_999;
+
+/// Stands for "no USB drive" between the processes.
+const NO_DRIVE: u8 = u8::MAX;
 
 const START: &str = "$6$rounds=";
 const SALT: usize = 16;
@@ -94,6 +98,12 @@ pub enum Change {
     Remove(Key),
     /// Who sets the clock.
     Clock(clock::Settings),
+    /// The time of the browser of an administrator, in seconds since 1970. The system takes it only when no time server set the clock.
+    Now(u64),
+    /// After so many minutes an unused USB drive closes.
+    DriveMinutes(u8),
+    /// The device restarts, and the card is a USB drive.
+    DriveOpen,
     /// What happens with the memory card.
     Card(card::Wish),
     /// How the device is called. `None`: as the system wants.
@@ -126,6 +136,8 @@ pub struct State {
     /// `None`: this device has no memory card beside its storage.
     pub card: Option<card::Status>,
     pub naming: Naming,
+    /// The USB drive: after so many minutes an unused one closes. `None`: this device cannot open the card as one.
+    pub drive: Option<u8>,
     /// The system can erase all settings.
     pub can_reset: bool,
     /// It was asked for that, and restarts in a moment.
@@ -145,6 +157,7 @@ impl State {
             self.works,
             self.built_in,
             self.root.is_some(),
+            self.clock.dhcp,
             self.can_reset,
             self.resets,
         ];
@@ -163,12 +176,13 @@ impl State {
             data.extend((text.len() as u16).to_le_bytes());
             data.extend(text.as_bytes());
         }
+        data.push(self.drive.unwrap_or(NO_DRIVE));
         data.extend(ssh::lines(&self.keys).as_bytes());
         data
     }
 
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
-        let [done, flags @ 0..128, rest @ ..] = data else {
+        let [done, flags, rest @ ..] = data else {
             return None;
         };
         let (root, rest) = if flags & 16 != 0 {
@@ -184,7 +198,8 @@ impl State {
             String::from_utf8(text.to_vec()).ok()
         };
         let mut rest = rest;
-        let clock = clock::Settings::read(&text(&mut rest)?)?;
+        let mut clock = clock::Settings::read(&text(&mut rest)?)?;
+        clock.dhcp = flags & 32 != 0;
         let time = match &text(&mut rest)?[..] {
             "" => None,
             t => Some(clock::Status::read(t)?),
@@ -195,6 +210,11 @@ impl State {
         };
         let names = [text(&mut rest)?, text(&mut rest)?, text(&mut rest)?];
         let naming = Naming::from_texts(names)?;
+        let (drive, rest) = rest.split_first()?;
+        let drive = match *drive {
+            NO_DRIVE => None,
+            m => Some(usb_drive::MINUTES.into_iter().find(|c| *c == m)?),
+        };
         let keys = ssh::read_stored(std::str::from_utf8(rest).ok()?).ok()?;
         Some(State {
             done: *done,
@@ -208,8 +228,9 @@ impl State {
             time,
             card,
             naming,
-            can_reset: flags & 32 != 0,
-            resets: flags & 64 != 0,
+            drive,
+            can_reset: flags & 64 != 0,
+            resets: flags & 128 != 0,
         })
     }
 }
