@@ -1432,6 +1432,110 @@ async fn a_phone_fits_and_touch_works() {
     t.no_errors(&[]);
 }
 
+/// The buttons over the picture have icons. Without room for the words, these are still there for screen readers and the mouse.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn the_bar_fits_and_every_button_has_a_name() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.sees("1280 \u{d7} 720").await;
+    t.until("!document.querySelector('#keys-open').disabled")
+        .await;
+    t.js("document.querySelector('#settings-news').hidden = false")
+        .await;
+    let bar = "(() => [...document.querySelectorAll('.tools button')].filter((b) => b.checkVisibility()).map((b) => {
+        const r = b.getBoundingClientRect(), i = b.querySelector('svg').getBoundingClientRect(), w = b.querySelector('.word').getBoundingClientRect();
+        const inside = i.left >= r.left && i.right <= r.right && i.top >= r.top && i.bottom <= r.bottom && r.right <= innerWidth && r.left >= 0;
+        return { name: b.querySelector('.word').textContent, title: b.title, word: w.width > 2, inside, width: r.width, height: r.height }; }))()";
+    for (width, touch) in [
+        (320, true),
+        (360, true),
+        (390, true),
+        (480, false),
+        (700, false),
+        (820, true),
+        (896, false),
+        (897, false),
+        (1024, true),
+        (1280, false),
+    ] {
+        t.size(width, 760, touch).await;
+        t.fits(width).await;
+        let words = width > 896;
+        let mut names = vec!["Keys", "Power", "Disk"];
+        if touch {
+            names.insert(0, "Keyboard");
+        } else {
+            names.push("Full screen");
+        }
+        names.push("Settings");
+        t.until(&format!("{bar}.every((b) => b.word === {words})"))
+            .await;
+        let all = t.js(bar).await;
+        let all = all.as_array().unwrap();
+        let said: Vec<_> = all.iter().map(|b| b["name"].as_str().unwrap()).collect();
+        assert_eq!(said, names, "{width}");
+        for b in all {
+            assert_eq!(b["inside"], true, "{width} {b}");
+            assert_eq!(
+                b["title"].as_str().unwrap(),
+                if words {
+                    ""
+                } else {
+                    b["name"].as_str().unwrap()
+                }
+            );
+            let (w, h) = (b["width"].as_f64().unwrap(), b["height"].as_f64().unwrap());
+            assert!(
+                w >= 44.0 && h >= if touch { 44.0 } else { 36.0 },
+                "{width} {b}"
+            );
+        }
+        for dark in [false, true] {
+            t.dark(dark).await;
+            let light = if dark { "dark" } else { "light" };
+            t.picture(&format!("bar-{width}-{light}")).await;
+        }
+    }
+
+    // What a screen reader says, with only the icons.
+    t.size(700, 760, false).await;
+    let tree = t.call("Accessibility.getFullAXTree", json!({})).await;
+    let buttons: Vec<_> = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["role"]["value"] == "button" && n["ignored"] != true)
+        .map(|n| n["name"]["value"].as_str().unwrap_or_default())
+        .collect();
+    for name in ["Keys", "Power", "Disk", "Full screen"] {
+        assert!(buttons.contains(&name), "{name} {buttons:?}");
+    }
+    assert!(
+        buttons
+            .iter()
+            .any(|b| b.starts_with("Settings") && b.ends_with(": there is a new version")),
+        "{buttons:?}"
+    );
+
+    // With the keys of the keyboard the frame around the button is there.
+    t.js("document.querySelector('#keys-open').focus({ focusVisible: true })")
+        .await;
+    t.picture("bar-focus").await;
+    t.click("#fullscreen").await;
+    t.until("document.fullscreenElement !== null && document.querySelector('#fullscreen').title === 'Leave full screen'")
+        .await;
+    t.until("document.querySelector('.smaller').checkVisibility() && !document.querySelector('.larger').checkVisibility()")
+        .await;
+    t.picture("bar-leave").await;
+    t.click("#fullscreen").await;
+    t.until("document.fullscreenElement === null && document.querySelector('#fullscreen').title === 'Full screen'")
+        .await;
+    t.no_errors(&[]);
+}
+
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn the_page_shows_only_the_buttons_that_are_connected() {

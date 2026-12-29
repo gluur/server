@@ -319,8 +319,21 @@ get("fullscreen", HTMLButtonElement).addEventListener("click", async () => {
   stage.focus();
 });
 document.addEventListener("fullscreenchange", () => {
-  get("fullscreen", HTMLButtonElement).textContent = document.fullscreenElement ? "Leave full screen" : "Full screen";
+  const word = livePage.querySelector("#fullscreen .word");
+  if (word) word.textContent = document.fullscreenElement ? "Leave full screen" : "Full screen";
+  nameTools();
 });
+
+// Where the bar shows only icons, the mouse finds the words. style.css knows this width too.
+const icons = matchMedia("(max-width: 56rem)");
+function nameTools() {
+  for (const b of livePage.querySelectorAll(".tools button")) {
+    if (icons.matches) b.setAttribute("title", b.querySelector(".word")?.textContent ?? "");
+    else b.removeAttribute("title");
+  }
+}
+icons.addEventListener("change", nameTools);
+nameTools();
 
 // The keyboard of a phone writes into a hidden field.
 get("keyboard", HTMLButtonElement).addEventListener("click", () => typing.focus());
