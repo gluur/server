@@ -1,6 +1,6 @@
-//! The files for the system around the server, `ssh`, `root-password`, `time` and `card`, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password`, `time`, `hostname` and `card`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for eight changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for nine changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use gluur_core::card;
 use gluur_core::clock;
 use gluur_core::handoff::ToRole;
+use gluur_core::hostname::{Hostname, Naming};
 use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, geteuid, kill_process_group};
 
-use crate::{Around, sandbox};
+use crate::{Around, sandbox, screen};
 
 /// Names in the folder.
 pub const SSH: &str = "ssh";
@@ -27,12 +28,13 @@ pub const KEYS: &str = "authorized_keys";
 pub const TIME: &str = "time";
 /// What an administrator wants with the memory card. The system removes it before it begins.
 const CARD: &str = "card";
+pub const HOSTNAME: &str = "hostname";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
 /// So long the program may take.
 const LONGEST: Duration = Duration::from_secs(30);
-/// How often we look what the system says about the clock.
+/// How often we look what the system says about the clock and the name.
 const LOOK: Duration = Duration::from_secs(1);
 
 /// The keys in this file. As for the system, one wrong line makes the whole file count as nothing.
@@ -72,6 +74,11 @@ pub fn time(folder: &Path) -> clock::Settings {
         .unwrap_or_default()
 }
 
+/// The name that somebody chose. A damaged file counts as none, as for the system.
+pub fn hostname(folder: &Path) -> Option<Hostname> {
+    Hostname::read(&small(&folder.join(HOSTNAME))?)
+}
+
 /// `built_in`: a file with keys that the image has.
 fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
     let own = keys(&folder.join(KEYS));
@@ -86,6 +93,10 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
         clock: time(folder),
         time: None,
         card: None,
+        naming: Naming {
+            chosen: hostname(folder),
+            ..Naming::default()
+        },
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -132,6 +143,10 @@ pub struct System {
     /// The same for the memory card, on a device that has one beside its storage.
     card: Option<card::Status>,
     card_file: Option<PathBuf>,
+    /// The same for the name: which one it uses by itself, and which one it announces.
+    names: (Option<Hostname>, String),
+    hostname_file: PathBuf,
+    announced: Option<PathBuf>,
     looked: Instant,
     /// The view of the file system from before we made our own, for the program and what it starts.
     mounts: Option<File>,
@@ -158,6 +173,9 @@ impl System {
             time_file: around.time,
             card: None,
             card_file: around.card,
+            names: Default::default(),
+            hostname_file: around.hostname,
+            announced: around.announced,
             looked: Instant::now(),
             mounts: mounts.transpose()?,
             running: None,
@@ -182,22 +200,26 @@ impl System {
     }
 
     fn state(&self) -> State {
-        State {
-            time: self.time.clone(),
-            card: self.card.clone(),
-            ..state(&self.folder, self.keys.as_deref(), self.done, self.works)
-        }
+        let mut state = state(&self.folder, self.keys.as_deref(), self.done, self.works);
+        state.time = self.time.clone();
+        state.card = self.card.clone();
+        (state.naming.default, state.naming.used) = self.names.clone();
+        state
     }
 
-    /// Returns whether the system says something else about the clock or the card.
+    /// Returns whether the system says something else about the clock, the card or the name.
     fn look(&mut self) -> bool {
         self.looked = Instant::now();
         let text = read(&self.time_file, clock::FILE_MAX as u64);
         let now = text.and_then(|t| clock::Status::read(&t));
         let card = self.card_file.as_ref();
         let card = card.and_then(|f| card::Status::read(&read(f, card::FILE_MAX as u64)?));
-        let new = now != self.time || card != self.card;
-        (self.time, self.card) = (now, card);
+        let default = small(&self.hostname_file).and_then(|t| Naming::default_in(&t));
+        // The role of the screen says in the log when that file cannot be used.
+        let used = self.announced.as_deref().map(screen::announced);
+        let names = (default, used.and_then(Result::ok).unwrap_or_default());
+        let new = now != self.time || card != self.card || names != self.names;
+        (self.time, self.card, self.names) = (now, card, names);
         new
     }
 
@@ -224,6 +246,11 @@ impl System {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => File::open(&self.folder)?.sync_all(),
             }
+        };
+        let gone = |name| match fs::remove_file(self.folder.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(()) => File::open(&self.folder)?.sync_all(),
         };
         let (what, written) = match change {
             Change::SshOn => ("SSH is on", file(SSH, "on\n", 0o644)),
@@ -261,6 +288,13 @@ impl System {
                     (what, Err(io::Error::other("it is another card now")))
                 }
             }
+            Change::Name(name) => (
+                "the name of the device is new",
+                match name {
+                    Some(name) => file(HOSTNAME, &name.text(), 0o644),
+                    None => gone(HOSTNAME),
+                },
+            ),
         };
         let stored = written.is_ok();
         match written {

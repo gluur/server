@@ -90,6 +90,7 @@ export function problem(reply, wrong) {
     case "no-network": return "The network cannot be changed on this device.";
     case "network": return "These settings cannot work. The address and the router must be in the same network, and the router needs another address.";
     case "time-server": return "Use at most 4 names or addresses, such as pool.ntp.org or 192.0.2.1.";
+    case "no-hostname": return "The name cannot be changed on this device.";
     case "radio": return "The device has no Wi-Fi, or it does not work.";
     case "network-now": return "Other new settings are being tried, or it is too late. Look at the network again.";
     case "form": return "This file is not an update for Gluur.";

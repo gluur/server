@@ -8,6 +8,7 @@ pub mod busy;
 pub mod card;
 pub mod clock;
 pub mod handoff;
+pub mod hostname;
 pub mod input;
 pub mod link;
 pub mod mark;

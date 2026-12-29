@@ -417,9 +417,10 @@ impl Board for Sg2002 {
             _ => ((128, 64), 0x3d),
         };
         let mut panel = panel(Controller::Ssd1306, width, height)?;
+        // The Cube was seen on 2026-12-29: upright as it is, with the pages from 0.
         if name == "nanokvm-pcie" {
             // Seen on the card on 2026-12-27: this way the picture is upright, and the pages 0 to 3 are visible. The other way it is upside
-            // down, and they are 4 to 7. Nobody has seen the display of a Cube yet.
+            // down, and they are 4 to 7.
             (panel.upside_down, panel.first_page) = (true, 0);
         }
         Ok(Some(Wiring::Tiny(Tiny {

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use gluur_core::power::Computer;
 use gluur_core::screen::{Dark, Place, Seen, Setup};
 use gluur_core::video::Signal;
 
@@ -15,8 +16,14 @@ pub enum Page {
 
 pub const MINUTE: Duration = Duration::from_secs(60);
 
+/// These displays burn in, so the picture moves a little each time this is over.
+pub(crate) const MOVES: Duration = Duration::from_secs(120);
+
+/// So often in an hour news can turn it on. A computer that turns its picture off and on again all the time must not keep it lit.
+const NEWS: usize = 6;
+
 /// Decides what the screen shows and whether it is on. It uses a clock that never jumps.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Keeper {
     pub(crate) place: Option<Place>,
     /// The port, if a browser needs to know it.
@@ -25,11 +32,20 @@ pub struct Keeper {
     pub(crate) seen: Option<Seen>,
     pub(crate) control: Option<Instant>,
     page: Page,
+    /// The start. The picture moves with the time since then, so that it is at another place after each press too.
+    began: Instant,
     on: bool,
     /// The time runs from here.
     since: Instant,
     dark: Dark,
     minute: Duration,
+    /// News turns it on, because maybe nobody can reach a button.
+    tells: bool,
+    /// When news did that, in the last hour.
+    told: Vec<Instant>,
+    /// Whether there was a picture, and what the computer did, when that was known for the last time.
+    picture: Option<bool>,
+    computer: Computer,
 }
 
 impl Keeper {
@@ -41,16 +57,47 @@ impl Keeper {
             seen: None,
             control: None,
             page: Page::Address,
+            began: now,
             on: true,
             since: now,
             dark: Dark::default(),
             minute: MINUTE,
+            tells: false,
+            told: Vec::new(),
+            picture: None,
+            computer: Computer::Unknown,
         }
     }
 
     /// For tests that cannot wait: this is as long as a minute of the setting.
     pub fn with_minute(self, minute: Duration) -> Self {
         Keeper { minute, ..self }
+    }
+
+    /// Not only control and a new address turn it on, but all news. For screens that nobody can touch.
+    pub fn with_news(self) -> Self {
+        Keeper {
+            tells: true,
+            ..self
+        }
+    }
+
+    /// Turns it on because of news, if that is not too often. The page changes only if it was dark, because somebody may be reading.
+    fn news(&mut self, page: Page, now: Instant) {
+        if !self.tells {
+            return;
+        }
+        self.told.retain(|t| now < *t + 60 * self.minute);
+        // One thing often brings another one, such as a login and a new viewer.
+        let just = self.told.last().is_some_and(|t| now < *t + self.minute);
+        if just || self.told.len() >= NEWS {
+            return;
+        }
+        self.told.push(now);
+        if !self.on {
+            self.page = page;
+        }
+        self.wake(now);
     }
 
     pub fn is_on(&self) -> bool {
@@ -70,6 +117,11 @@ impl Keeper {
     pub fn end(&self) -> Option<Instant> {
         let minutes = u32::from(self.dark.minutes());
         (self.on && minutes > 0).then(|| self.since + minutes * self.minute)
+    }
+
+    /// How often the picture has moved by now.
+    pub(crate) fn moves(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.began).as_secs() / MOVES.as_secs()
     }
 
     /// Since when the time runs.
@@ -109,12 +161,17 @@ impl Keeper {
         self.since = now;
     }
 
-    /// A new address is for a person at the device. That there is none any more is not worth a light.
+    /// A new address is for a person at the device. That there is none any more is only news.
     pub fn place(&mut self, place: Place, now: Instant) {
         self.work(now);
         let old = self.place.as_ref();
         let moved = place.address.is_some() && old.is_some_and(|o| o.address != place.address);
+        let there = |p: &Place| p.address.is_some() || p.v6;
+        let gone = old.is_some_and(there) && !there(&place);
         self.place = Some(place);
+        if gone {
+            self.news(Page::Address, now);
+        }
         if moved {
             self.page = Page::Address;
             self.wake(now);
@@ -144,6 +201,13 @@ impl Keeper {
                 self.wake(now);
             }
         }
+        if let Some(page) = self.what_is_new(old.filter(|_| !first), &seen) {
+            self.news(page, now);
+        }
+        if !first && old.is_some_and(|o| o.wanted != seen.wanted) {
+            self.page = Page::Address;
+            self.wake(now);
+        }
         let taken = !first && old.is_some_and(|o| o.taken != seen.taken);
         if taken && seen.control.is_some() {
             self.page = Page::InUse;
@@ -151,12 +215,37 @@ impl Keeper {
         }
         self.work(now);
     }
+
+    /// The page for what a person at the device may want to know. `old` is `None` if there is nothing to compare with.
+    fn what_is_new(&mut self, old: Option<Seen>, seen: &Seen) -> Option<Page> {
+        let picture = match seen.signal {
+            Signal::Unknown => self.picture,
+            Signal::None => Some(false),
+            Signal::Unusable(_) | Signal::Active { .. } => Some(true),
+        };
+        let computer = match seen.computer {
+            Computer::Unknown => self.computer,
+            c => c,
+        };
+        let known = self.picture.is_some() && self.picture != picture
+            || self.computer != Computer::Unknown && self.computer != computer;
+        (self.picture, self.computer) = (picture, computer);
+        let old = old?;
+        if seen.failed && !old.failed {
+            Some(Page::Address)
+        } else if seen.viewers > old.viewers || old.control.is_some() && seen.control.is_none() {
+            Some(Page::InUse)
+        } else if known {
+            Some(Page::Status)
+        } else {
+            (seen.logins != old.logins).then_some(Page::Address)
+        }
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use gluur_core::power::Computer;
     use gluur_core::screen::Keys;
 
     pub fn nothing() -> Seen {
@@ -170,6 +259,9 @@ pub(crate) mod tests {
             dark: Dark::Five,
             keys: Keys::NONE,
             update: None,
+            failed: false,
+            logins: 0,
+            wanted: 0,
         }
     }
 
@@ -301,6 +393,181 @@ pub(crate) mod tests {
             t + min(15),
         );
         assert!(!k.is_on());
+    }
+
+    /// Each kind of news, on a dark screen: what was before, what is then, and the page for it.
+    fn all_news() -> [(Seen, Seen, Page); 9] {
+        let active = Signal::Active {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+        };
+        let n = nothing();
+        let on = Seen {
+            signal: active,
+            computer: Computer::On,
+            ..n
+        };
+        let with = |computer| Seen { computer, ..n };
+        let used = Seen {
+            control: Some(9),
+            ..n
+        };
+        [
+            (n, Seen { logins: 1, ..n }, Page::Address),
+            (n, Seen { viewers: 1, ..n }, Page::InUse),
+            (used, n, Page::InUse),
+            (n, Seen { failed: true, ..n }, Page::Address),
+            (
+                n,
+                Seen {
+                    signal: active,
+                    ..n
+                },
+                Page::Status,
+            ),
+            (
+                on,
+                Seen {
+                    signal: n.signal,
+                    ..on
+                },
+                Page::Status,
+            ),
+            (with(Computer::Off), with(Computer::On), Page::Status),
+            (with(Computer::On), with(Computer::Off), Page::Status),
+            (with(Computer::On), with(Computer::Blinking), Page::Status),
+        ]
+    }
+
+    #[test]
+    fn news_wakes_a_screen_that_nobody_can_touch() {
+        let t = Instant::now();
+        for (i, (before, then, page)) in all_news().into_iter().enumerate() {
+            for tells in [true, false] {
+                let mut k = Keeper::new(443, t);
+                if tells {
+                    k = k.with_news();
+                }
+                k.seen(before, true, t);
+                k.work(t + min(5));
+                assert!(!k.is_on());
+                k.seen(then, false, t + min(7));
+                assert_eq!(k.is_on(), tells, "news {i}");
+                assert!(!tells || k.page() == page, "news {i}: {:?}", k.page());
+                // It is no news when it is said again.
+                k.work(t + min(12));
+                k.seen(then, false, t + min(13));
+                assert!(!k.is_on());
+                // A new web role says it for the first time, so there is nothing to compare with.
+                let mut k = Keeper::new(443, t).with_news();
+                k.seen(before, true, t);
+                k.work(t + min(5));
+                k.seen(then, true, t + min(7));
+                assert!(!k.is_on());
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_not_known_for_a_moment_is_no_news() {
+        let t = Instant::now();
+        let mut k = Keeper::new(443, t).with_news();
+        let on = Seen {
+            computer: Computer::On,
+            ..nothing()
+        };
+        k.seen(on, true, t);
+        k.work(t + min(5));
+        let unknown = Seen {
+            signal: Signal::Unknown,
+            computer: Computer::Unknown,
+            ..on
+        };
+        k.seen(unknown, false, t + min(6));
+        k.seen(on, false, t + min(7));
+        assert!(!k.is_on());
+        k.seen(unknown, false, t + min(8));
+        let off = Seen {
+            computer: Computer::Off,
+            ..on
+        };
+        k.seen(off, false, t + min(9));
+        assert!(k.is_on());
+    }
+
+    #[test]
+    fn news_without_end_does_not_keep_it_lit() {
+        let t = Instant::now();
+        let mut k = Keeper::new(443, t).with_news();
+        k.seen(nothing(), true, t);
+        k.work(t + min(5));
+        let mut lit = 0;
+        for n in 1..=600 {
+            let now = t + min(5) + n * 6 * SECOND;
+            let viewers = (n % 2) as u8;
+            k.seen(
+                Seen {
+                    viewers,
+                    ..nothing()
+                },
+                false,
+                now,
+            );
+            lit += u32::from(k.is_on());
+        }
+        assert!((50..=120).contains(&lit), "{lit}");
+        // Somebody in the page, control and a new address always can,
+        let wanted = Seen {
+            wanted: 1,
+            ..nothing()
+        };
+        assert!(!k.is_on());
+        k.seen(wanted, false, t + min(65));
+        assert_eq!((k.is_on(), k.page()), (true, Page::Address));
+        // and an hour later news can again.
+        k.work(t + min(75));
+        assert!(!k.is_on());
+        k.seen(
+            Seen {
+                viewers: 1,
+                ..wanted
+            },
+            false,
+            t + min(130),
+        );
+        assert_eq!((k.is_on(), k.page()), (true, Page::InUse));
+    }
+
+    #[test]
+    fn news_does_not_take_a_page_away_from_somebody() {
+        let t = Instant::now();
+        let mut k = Keeper::new(443, t).with_news();
+        k.seen(nothing(), true, t);
+        k.press(t);
+        let seen = Seen {
+            viewers: 1,
+            ..nothing()
+        };
+        k.seen(seen, false, t + min(4));
+        assert_eq!((k.page(), k.end()), (Page::Status, Some(t + min(9))));
+    }
+
+    #[test]
+    fn a_lost_network_is_news() {
+        let t = Instant::now();
+        let mut k = Keeper::new(443, t).with_news();
+        k.place(place(1), t);
+        k.work(t + min(5));
+        let v6 = Place {
+            address: None,
+            v6: true,
+            ..place(1)
+        };
+        k.place(v6.clone(), t + min(6));
+        assert!(!k.is_on());
+        k.place(Place { v6: false, ..v6 }, t + min(7));
+        assert_eq!((k.is_on(), k.page()), (true, Page::Address));
     }
 
     #[test]

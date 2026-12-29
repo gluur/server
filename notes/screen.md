@@ -12,13 +12,37 @@ The role `screen` (user 8106) shows the address, the state, and who is in contro
 
 ## When it is on
 
-It is on for the chosen time after the start, after a press, and after a change that a person at the device needs to see: a new address, or somebody taking control. A new viewer and the end of the setup do not wake it. Off means that the display itself is switched off.
+Off means that the display itself is switched off. These turn it on for the chosen time:
+
+- the start of the device, a press of the button, and "Turn it on now" in the page
+- a new address, and somebody who takes control
+- on the tiny displays, also news: a login, a new viewer, control that ends, a computer that goes on, off or to sleep, a picture that comes or goes, a lost network, and an update that failed
+
+The tiny displays need the news because the button can be out of reach. On the NanoKVM Cube, PWR and RST are buttons of the attached computer, and the server does not see them.
+
+News turns the display on at most 6 times an hour, and once a minute. Otherwise a computer that turns its picture on and off all the time would keep the display lit. What was not known for a moment is no news. The end of the setup is none either.
+
+On a dark display, news shows the page that fits: `Free`, `2 live` or `IN USE` for people, the state for the computer and the picture, and the address for the rest. On a lit one it does not change the page, because somebody may be reading.
+
+For an hour after an update failed, the first page says `UPDATE FAILED` instead of the picture. That is also so after a start, if the last update did not stay.
 
 The first press on a dark display only wakes it. A press on a lit one goes to the next page.
 
-The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who may change settings, and in `gluur.toml` as `[screen] off_after`. With "never", an OLED display burns in: what it always shows stays visible.
+The time is 1, 5, 15, or 60 minutes, or never. It is in the page for people who may change settings, and in `gluur.toml` as `[screen] off_after`. With "never", an OLED display wears out sooner and can burn in, although the picture moves.
 
 The role keeps the time itself, with the monotonic clock, so a changed date does not matter. It needs neither the web nor the network role for the time and the button.
+
+## Burn-in
+
+The tiny displays are OLED. Each lit pixel becomes weaker with time, so a picture that stays leaves a dark shadow in lit areas.
+
+- **Light on black:** the pages have light letters and thin lines on a black ground. No page has a large lit area, because it would wear the display, and on a worn display it is hard to read.
+- **Movement:** every 2 minutes the picture moves by one pixel to the side, and every 6 minutes also up or down. It never loses a part. A page that fills the display has less room to move than one with a short text.
+- **Counted from the start:** a press does not bring the picture back to the same place.
+
+A test draws each page for 12 hours in all sizes: less than a third of the display is lit, and no pixel is lit for more than 80 % of the time.
+
+This does not apply to the touch screens, which are LCDs.
 
 ## Touch screens with colours
 
@@ -50,7 +74,7 @@ The system writes the name into a file and gives the server its path with `--nam
 
 Without the option, without the file, or with something else in it, the display shows only the address. With only an IPv6 address and no name, it says `IPV6 ONLY`.
 
-The page never shows a name of the device. The certificate is made once, at the first start, for `gluur.local`, the host name, and the host name with `.local`. It does not follow later names, because a new one would have another fingerprint, and browsers and programs that trust the old one would warn. For another name, give the server your own certificate.
+The certificate of the device follows this name, see [hostname.md](hostname.md).
 
 ## When something is wrong
 
@@ -85,4 +109,4 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
   | Source | `jetkvm/rv1106-system`, `jetkvm/kvm` | device tree and kernel in Luckfox's system 0.1.10, `LuckfoxTECH/kvm` |
 
   The server takes the size from `/dev/fb0`, and turns a square picture by 180 degrees and another one by 270. `--screen-upside-down on` adds half a turn. The direction of the touch panel is assumed to be that of the glass.
-- **NanoKVM Cube:** nobody has seen a picture on its display yet.
+- **NanoKVM Cube (2026-12-29):** the picture was upright with the settings that the server has for it, 128x64 pixels at address `0x3d`, says the owner. The buttons PWR and RST changed nothing that Linux can read. Nobody has pressed the key `gpio-keys` 431 on one yet.

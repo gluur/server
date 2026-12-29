@@ -228,6 +228,13 @@ legend { font-weight: 600; margin-top: 1rem; padding: 0; }
 #ssh .main + .by-passkey { margin-top: .625rem; }
 .buttons .by-passkey { margin: 0 !important; }
 #ssh-keys { margin-top: 1.5rem; }
+#hostname-change > * + *, #hostname-passkeys > ul { margin-top: .5rem; }
+#hostname-change > label { margin-top: 1rem; }
+/* A whole address on one line, if it fits there. */
+#hostname-address, #hostname-new, #hostname-old, #hostname-link { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+#hostname-change ul { padding-left: 1.25rem; }
+#hostname-change li + li { margin-top: .25rem; }
+#hostname-done p:empty { display: none; }
 .heading h3, .heading h4 { font-size: 1.125rem; }
 .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding-bottom: .625rem; margin-bottom: .625rem; border-bottom: 1px solid var(--soft); }
 .heading button { margin: 0 !important; }
@@ -306,3 +313,4 @@ ul.box { list-style: none; padding: 0; }
 #codes-key { overflow-wrap: anywhere; }
 #token-part { margin-top: 1.5rem; }
 #sessions-problem:empty, #passkeys-problem:empty, #users-problem:empty, #tokens-problem:empty { display: none; }
+#panel-on { margin: .75rem 0 .25rem; }

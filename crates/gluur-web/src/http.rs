@@ -25,6 +25,7 @@ use base64::prelude::BASE64_STANDARD_NO_PAD;
 use futures_util::StreamExt;
 use gluur_core::card;
 use gluur_core::clock;
+use gluur_core::hostname::Hostname;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -49,7 +50,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, live, mcp, system};
+use crate::{App, files, hostname, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 use gluur_update::releases::Wanted;
@@ -400,6 +401,7 @@ const ASSETS: &[Asset] = assets! {
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
+    "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
@@ -493,6 +495,9 @@ api! {
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
     // Whoever has SSH and the password of root can do everything.
+    // Everybody would have to log in at another address. This one asks for the password, so whoever does it can log in there.
+    get "/api/hostname" ADMINISTRATOR => show_hostname;
+    post "/api/hostname" ADMINISTRATOR => new_hostname;
     get "/api/ssh" ADMINISTRATOR => show_ssh;
     post "/api/ssh" ADMINISTRATOR => switch_ssh;
     post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
@@ -624,6 +629,7 @@ async fn login(
         Ok(c) => {
             if let Some(who) = app.auth.session(&c) {
                 who.log(&format!("logs in from {ip}"));
+                app.panel.login();
             }
             Ok(with_cookie(&c, true))
         }
@@ -891,7 +897,10 @@ async fn passkey_login(
     let ip = ends.remote.ip().to_canonical();
     let result = app.auth.passkey_login(ip, &browser, &b, &site);
     match result.as_ref().ok().and_then(|c| app.auth.session(c)) {
-        Some(who) => who.log(&format!("logs in with a passkey from {ip}")),
+        Some(who) => {
+            who.log(&format!("logs in with a passkey from {ip}"));
+            app.panel.login();
+        }
         None => crate::log(&format!("refused a passkey from {ip}")),
     }
     Ok(with_cookie(&result?, true))
@@ -997,6 +1006,7 @@ async fn update(
     let length = headers.get(header::CONTENT_LENGTH);
     let length = length.and_then(|v| v.to_str().ok()?.parse().ok());
     let done = app.updates.install(body, length, who.alive.clone()).await;
+    app.updates.note(&done);
     let (version, system) = match done? {
         Installed::Server(v) => {
             who.log(&format!("installed version {v}, which starts now"));
@@ -1108,6 +1118,9 @@ async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Respons
 struct NewScreen {
     minutes: Option<u8>,
     power_buttons: Option<bool>,
+    /// Turn it on now. There is no way to turn it off.
+    #[serde(default)]
+    on: bool,
 }
 
 async fn new_screen(
@@ -1119,7 +1132,7 @@ async fn new_screen(
         return Err(Refusal(StatusCode::CONFLICT, "no-screen", None));
     }
     let wrong = Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None);
-    if b.minutes.is_none() && b.power_buttons.is_none() {
+    if b.minutes.is_none() && b.power_buttons.is_none() && !b.on {
         return Err(wrong);
     }
     let dark = match b.minutes.map(Dark::from_minutes) {
@@ -1137,6 +1150,10 @@ async fn new_screen(
         } else {
             "removes the power buttons from the screen of the device"
         });
+    }
+    if b.on {
+        app.panel.turn_on();
+        who.log("turns the screen of the device on");
     }
     let Some(dark) = dark else {
         return Ok(Json(json!({})).into_response());
@@ -1235,6 +1252,10 @@ async fn show_card(State(app): State<Arc<App>>, _: SignedIn) -> Response {
     Json(card_of(&app)).into_response()
 }
 
+async fn show_hostname(State(app): State<Arc<App>>, who: SignedIn) -> Response {
+    Json(hostname::show(&app, &who.user)).into_response()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CardWish {
@@ -1272,6 +1293,46 @@ async fn change_card(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(card_of(&app)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewHostname {
+    /// Empty: the one that the device has by itself.
+    name: String,
+    /// A passkey is not enough: it may belong to the name that ends.
+    password: String,
+}
+
+async fn new_hostname(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<NewHostname>,
+) -> Result<Response, Refusal> {
+    if !hostname::is_possible(&app) {
+        return Err(Refusal(StatusCode::CONFLICT, "no-hostname", None));
+    }
+    let name = match &b.name[..] {
+        "" => None,
+        n => Some(Hostname::new(n).ok_or(Refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "hostname",
+            None,
+        ))?),
+    };
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    // It goes on when the browser does not wait for it.
+    let (a, w) = (app.clone(), who.clone());
+    let work = async move {
+        w.log(&match &name {
+            Some(n) => format!("calls the device {}", n.name()),
+            None => "takes the chosen name away from the device".to_owned(),
+        });
+        hostname::change(&a, name).await.map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(hostname::show(&app, &who.user)).into_response())
 }
 
 fn no_ssh() -> Refusal {

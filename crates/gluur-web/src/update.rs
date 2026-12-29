@@ -5,7 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use futures_util::StreamExt;
@@ -30,6 +30,9 @@ const LAST: Duration = Duration::from_secs(300);
 const FETCH: Duration = Duration::from_secs(90);
 /// If we still run so long after an update was installed, it was not started.
 const RESTARTS: Duration = Duration::from_secs(240);
+/// So long the screen of the device says that an update failed.
+const SAID: Duration = Duration::from_secs(3600);
+
 /// How long the note of a try that failed stays.
 const NOTE: Duration = Duration::from_secs(1);
 /// Beside the settings, while an update comes from GitHub. If it is still there after a start, the power was gone in between.
@@ -67,6 +70,8 @@ pub struct Updates {
     used: AtomicBool,
     /// While something is installed: how many percent of it are here.
     pub progress: watch::Sender<Option<u8>>,
+    /// When the last update did not work.
+    failed_at: Mutex<Option<Instant>>,
 }
 
 /// Says that nothing is installed any more, however it ended.
@@ -105,6 +110,7 @@ impl Updates {
             wanted,
             step: Step::Failed("restart"),
         });
+        let came_back = fetch.is_some() || info.failed.is_some() || info.system_failed.is_some();
         Updates {
             source: Mutex::new(None),
             fetch: Mutex::new(fetch),
@@ -116,6 +122,7 @@ impl Updates {
             role: Mutex::new(None),
             used: AtomicBool::new(false),
             progress: watch::channel(None).0,
+            failed_at: Mutex::new(came_back.then(Instant::now)),
         }
     }
 
@@ -181,11 +188,35 @@ impl Updates {
         timeout(START, rx).await.ok()?.ok()
     }
 
+    fn failed(&self, is: bool) {
+        let at = is.then(Instant::now);
+        *self
+            .failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = at;
+    }
+
+    /// For the screen of the device: what became of an update from a browser. When another one is on its way, nothing was tried.
+    pub fn note(&self, done: &Result<Installed, Failed>) {
+        if !matches!(done, Err(Failed::Busy | Failed::Never)) {
+            self.failed(done.is_err());
+        }
+    }
+
+    pub fn failed_lately(&self) -> bool {
+        let at = *self
+            .failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        at.is_some_and(|t| t.elapsed() < SAID)
+    }
+
     fn fetch_now(&self) -> std::sync::MutexGuard<'_, Option<Fetch>> {
         self.fetch.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn step(&self, step: Step) {
+        self.failed(matches!(step, Step::Failed(_)));
         if let Some(f) = &mut *self.fetch_now() {
             f.step = step;
         }

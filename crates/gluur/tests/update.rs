@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use common::{PASSWORD, Server, eventually};
 use gluur_client::Client;
+use gluur_core::power::Computer;
+use gluur_core::screen::{Dark, Keys, Place, Seen, Setup};
+use gluur_core::video::Signal as Input;
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
 use rustix::process::Signal;
@@ -125,6 +128,50 @@ async fn an_update_that_starts_stays_and_there_is_a_way_back() {
             (&json!(version), &json!(before))
         );
     }
+}
+
+/// Somebody at the device should know it too, for a while.
+#[tokio::test]
+async fn the_screen_of_the_device_says_that_an_update_failed() {
+    let d = Device::start("60");
+    let mut c = d.server.owner().await;
+    let shows = |failed| {
+        let seen = Seen {
+            setup: Setup::Done,
+            signal: Input::Active {
+                width: 1280,
+                height: 720,
+                fps: 30,
+            },
+            computer: Computer::On,
+            viewers: 0,
+            control: None,
+            taken: 0,
+            dark: Dark::Five,
+            keys: Keys::NONE,
+            update: None,
+            failed,
+            logins: 0,
+            wanted: 0,
+        };
+        let place = Place {
+            name: String::new(),
+            address: Some([127, 0, 0, 1].into()),
+            v6: false,
+        };
+        let now = Instant::now();
+        let mut k = gluur_screen::Keeper::new(d.server.address.port(), now);
+        k.place(place, now);
+        k.seen(seen, true, now);
+        let wanted = gluur_screen::draw(&k, 128, 64, now).to_png(4);
+        let file = d.server.dir.0.join("sim/sim-display.png");
+        eventually(&format!("the screen, failed: {failed}"), || {
+            (std::fs::read(&file).ok()? == wanted).then_some(())
+        });
+    };
+    shows(false);
+    assert_eq!(install(&mut c, vec![7; 200]).await.1["error"], "form");
+    shows(true);
 }
 
 /// It runs and says nothing. The link that it gets tells it when to end.

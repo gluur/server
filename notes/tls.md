@@ -2,7 +2,7 @@
 
 ## The certificate that the device makes
 
-It has a P-384 key and is signed with SHA-384, and TLS signs with the same key. It is made once and is valid from 2025 to 2049, because the device may not know the time yet.
+It has a P-384 key and is signed with SHA-384, and TLS signs with the same key. It is valid from 2025 to 2049, because the device may not know the time yet. There is a new one only when the device gets another name, see [hostname.md](hostname.md).
 It is in `device-certificate.pem` in the folder of the web role, together with its key, so that a power cut cannot leave two that do not fit.
 
 ### Devices that have an older one

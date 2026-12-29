@@ -32,6 +32,9 @@ const SIM: Seen = Seen {
     dark: Dark::Five,
     keys: Keys::NONE,
     update: None,
+    failed: false,
+    logins: 0,
+    wanted: 0,
 };
 const BOTH: Keys = Keys {
     power: true,
@@ -280,7 +283,10 @@ async fn it_becomes_darker_and_then_dark() {
     // The first touch only wakes it.
     tap(&server);
     shows(&server, "ready", &scene(SIM, 0));
-    assert_eq!(light(&server)[4..6], ["light 80", "on"]);
+    // The picture is there a moment before the light.
+    eventually("lit again", || {
+        (light(&server).get(4..6)? == ["light 80", "on"]).then_some(())
+    });
     // Without the web role it still becomes dark.
     signal(&server, "web", Signal::STOP);
     eventually("dark again", || (light(&server).len() == 8).then_some(()));

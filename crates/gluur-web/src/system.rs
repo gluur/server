@@ -1,4 +1,4 @@
-//! What the system around the server does for it: the clock, SSH, and the password of `root`, which is the one of the first administrator.
+//! What the system around the server does for it: the clock, the name, SSH, and the password of `root`, which is the one of the first administrator.
 //!
 //! `auth.toml` says who that is and which hash `root` should have. The starting process says which one it has. [`keep`] makes both the same, and
 //! when that is not possible, `root` gets no password. So an old password never stays, whatever went wrong in between: a power cut, a full
@@ -79,6 +79,10 @@ impl System {
         self.state.borrow().clone()
     }
 
+    pub fn follow(&self) -> watch::Receiver<Option<State>> {
+        self.state.subscribe()
+    }
+
     pub fn told(&self, state: State) {
         self.state.send_replace(Some(state));
     }
@@ -114,6 +118,7 @@ impl Turn<'_> {
             Change::Clock(settings) => answer.clock == *settings,
             // It takes longer than anybody waits here. The card says how it goes on.
             Change::Card(_) => true,
+            Change::Name(name) => answer.naming.chosen == *name,
         };
         (is && answer.works).then_some(answer).ok_or(Failed)
     }

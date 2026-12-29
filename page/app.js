@@ -17,6 +17,7 @@ import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from "./passkeys.js";
 import { openSettings, route, setSettings } from "./settings.js";
 import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
+import { saveHostname, showHostname } from "./hostname.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -572,6 +573,7 @@ function loadSettings() {
   showTime(may("settings"));
   if (may("users")) listUsers();
   else showSsh(false);
+  showHostname(isAdministrator());
   closeUser();
   openUpdate("");
   if (may("updates")) showVersion();
@@ -858,6 +860,11 @@ onSubmit(get("agents-allow", HTMLFormElement), () => letIn(true, value("agents-p
 onSubmit(get("agents-off", HTMLFormElement), () => letIn(false, ""));
 onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
+onSubmit(get("hostname-form", HTMLFormElement), async () => {
+  const said = await saveHostname(value("hostname-password"));
+  if (said === null) showCertificate();
+  return said;
+});
 onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
 onSubmit(get("ssh-off", HTMLFormElement), sshOff);
 onSubmit(get("ssh-key", HTMLFormElement), () => sshAddKeys(value("ssh-key-password")));
