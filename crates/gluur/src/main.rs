@@ -20,6 +20,7 @@ mod test_capture;
 mod test_crypto;
 mod test_video;
 mod trial;
+mod vitals;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

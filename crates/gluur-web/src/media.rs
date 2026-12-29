@@ -315,6 +315,10 @@ impl Images {
         }
     }
 
+    pub fn place(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.0.to_path_buf())
+    }
+
     fn folder(&self) -> Result<Folder, Problem> {
         self.folder.clone().ok_or(Problem::Missing)
     }

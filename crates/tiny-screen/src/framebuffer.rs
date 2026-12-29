@@ -2,41 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::{Canvas, Colors, Display};
-
-/// How the picture is turned on the glass, clockwise. The same as the numbers 0, 90, 180 and 270 of LVGL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Turn {
-    No,
-    Quarter,
-    Half,
-    ThreeQuarters,
-}
-
-impl Turn {
-    /// The place in the picture for a place on the glass, which has this size.
-    pub fn point(self, (x, y): (i32, i32), (width, height): (i32, i32)) -> (i32, i32) {
-        match self {
-            Turn::No => (x, y),
-            Turn::Quarter => (height - 1 - y, x),
-            Turn::Half => (width - 1 - x, height - 1 - y),
-            Turn::ThreeQuarters => (y, width - 1 - x),
-        }
-    }
-
-    pub fn upside_down(self) -> Self {
-        match self {
-            Turn::No => Turn::Half,
-            Turn::Quarter => Turn::ThreeQuarters,
-            Turn::Half => Turn::No,
-            Turn::ThreeQuarters => Turn::Quarter,
-        }
-    }
-
-    fn swaps(self) -> bool {
-        matches!(self, Turn::Quarter | Turn::ThreeQuarters)
-    }
-}
+use crate::{Canvas, Colors, Display, Turn};
 
 /// A display with colours that Linux drives, through `/dev/fb0`, and its backlight. After [`Self::open`] it only uses open files, so a program
 /// can give up all other rights. It must be the only user of the framebuffer; the console of the kernel is one too.

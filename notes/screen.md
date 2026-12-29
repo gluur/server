@@ -4,7 +4,7 @@ The role `screen` (user 8106) shows the address, the state, and who is in contro
 
 ## What it may do
 
-- It opens one I2C bus and the button, and then gives up its rights. It sees no files, and its filter allows no more devices, connections or programs.
+- It opens one I2C bus and the button, and then gives up its rights. Of files it sees only those in `/proc` and `/sys` that it opened before, for the temperature, the processor, the memory and the network traffic. Its filter allows no more devices, connections or programs.
 - It uses one address on that bus and never searches. The other addresses can belong to chips that must not be touched.
 - The starting process tells it the name and address of the device. The web role tells it counts and states: whether the setup is done, whether there is a picture, how many people watch, and for how long somebody has control. It never gets names of users, passwords, tokens, or codes.
 - The button only wakes the display and changes the page. It has no way to the attached computer.
@@ -46,9 +46,9 @@ This does not apply to the touch screens, which are LCDs.
 
 ## Touch screens with colours
 
-There are ten pages, for pictures with 240 lines and 240 or 300 columns: setup, ready, watched, in use, details (dark and yellow), power, power while a finger holds, no network, and update. The ground is dark with closed eyes when nobody watches, and yellow when somebody does. The eyes blink and look around only while the screen is bright.
+The first page has the face: setup, ready, watched, in use, no network, or update. The next ones show the device itself (temperature, processor, memory), the network traffic, the picture from the computer, the storage, the computer, and what happened last. The last one is the power page, if that is allowed. The pages are for pictures with 240 lines and 240 or 300 columns. The ground is dark when nobody watches, and yellow when somebody does. The eyes are shut only if there is no picture from the computer. The eyes blink and look around only while the screen is bright.
 
-A tap goes from the face to the details, then to the power page if that is allowed, and back. The setup page has a QR code with only the address in it. It has no password or code, and the code is gone after the setup.
+A swipe to the left or a tap goes to the next page, a swipe to the right goes back, and a swipe down goes to the main screen, which is the face without another choice. The bar at the top shows how many pages there are and which one this is. The setup page has a QR code with only the address in it. It has no password or code, and the code is gone after the setup.
 
 The screen becomes darker after a minute and turns off after the time in the settings. The touch that wakes it does nothing else.
 
@@ -61,6 +61,17 @@ The screen becomes darker after a minute and turns off after the time in the set
 - A finger that leaves the button or lets go earlier does nothing. The same is true when the touch screen says that it has lost events, when the setting is turned off, or when the page changes.
 - The role reads all touches before it looks at the time. So a process that was asleep never takes a finger that is gone for one that stays.
 - The web role decides. It checks the setting again and refuses a wish that is older than 1.5 s. The log says "somebody at the device".
+
+## Rotation
+
+An administrator can turn the picture by 90, 180 or 270 degrees in the page. This is for all displays, and touches turn with it. It is not on the device itself, and it is kept in the file `screen-turn` in the state folder.
+
+- On a tiny display that stands on its short side, one page shows everything: the face, the address and the state, one below the other. If it is only 32 pixels wide, it shows the address with one number on each line.
+- On a display with 240x300 pixels, the pages with 240 lines are in the middle.
+
+## Main screen
+
+An administrator can choose in the page which screen comes first. It is there after the start, when somebody wakes the display, and after a swipe down. It is kept in the file `screen-main` in the state folder. A new address, somebody who takes control, and an update still show their own page. A touch screen goes back to the main one when it becomes darker and nobody has control.
 
 ## The name
 

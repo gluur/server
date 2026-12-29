@@ -171,6 +171,9 @@ fn words(k: &Keeper, m: &Mono) -> Words {
 
 /// What the keeper wants to show now, for a display of this size.
 pub fn draw(k: &Keeper, width: u16, height: u16, now: Instant) -> Mono {
+    if height > width {
+        return high(k, width, height, now);
+    }
     let mut m = Mono::new(width, height);
     let l = Layout::new(&m);
     match k.page() {
@@ -181,6 +184,68 @@ pub fn draw(k: &Keeper, width: u16, height: u16, now: Instant) -> Mono {
         Page::InUse => in_use(&mut m, &l, k, now),
     }
     moved(&m, k.moves(now), 5 * l.side)
+}
+
+/// The same for a display that stands on its short side. Everything that it says is there at once, one part below the other.
+fn high(k: &Keeper, width: u16, height: u16, now: Instant) -> Mono {
+    let mut all = Mono::new(width, height);
+    if width < PART.0 {
+        numbers(&mut all, k);
+        return moved(&all, k.moves(now), 2);
+    }
+    let part = |draw: &dyn Fn(&mut Mono, &Layout)| {
+        let mut m = Mono::new(width, PART.1);
+        let l = Layout::new(&m);
+        draw(&mut m, &l);
+        m
+    };
+    let parts = match (k.page(), k.control) {
+        (Page::Setup, _) => vec![part(&|m, l| setup(m, l, k))],
+        (_, Some(_)) => vec![
+            part(&|m, l| in_use(m, l, k, now)),
+            part(&|m, l| address(m, l, k)),
+            part(&|m, l| status(m, l, k)),
+        ],
+        _ => vec![
+            part(&|m, l| eyes(m, l, k)),
+            part(&|m, l| address(m, l, k)),
+            part(&|m, l| status(m, l, k)),
+        ],
+    };
+    let count = parts.len() as i32;
+    let gap = (i32::from(height) - count * i32::from(PART.1)) / (count + 1);
+    for (i, p) in parts.iter().enumerate() {
+        let y = gap + i as i32 * (i32::from(PART.1) + gap);
+        d::stamp(&mut all, 0, y, p, true);
+    }
+    moved(&all, k.moves(now), 4)
+}
+
+/// The smallest page.
+const PART: (u16, u16) = (64, 32);
+
+/// On less than that there is room for one number of the address in each line.
+fn numbers(m: &mut Mono, k: &Keeper) {
+    let address = k.place.as_ref().and_then(|p| p.address);
+    let words: Vec<String> = match address {
+        Some(a) => a.octets().iter().map(|n| n.to_string()).collect(),
+        None if k.place.as_ref().is_some_and(|p| p.v6) => vec!["IPV6".into()],
+        None => vec!["NO".into(), "NET".into()],
+    };
+    let line = m.height() / 4;
+    let top = (m.height() - line * words.len() as i32) / 2;
+    // All of them have the same letters.
+    let longest = words.iter().max_by_key(|w| M2.width(w));
+    let longest = longest.map_or("", |w| w.as_str());
+    let style = Style::first_that_fits(&[M2, M1, S1], longest, m.width() - 2);
+    let above = (line - style.height()) / 2;
+    for (i, w) in words.iter().enumerate() {
+        d::centered(m, top + line * i as i32 + above + 1, style, w, true);
+        if i > 0 && address.is_some() {
+            let y = top + line * i as i32 - 1;
+            d::line(m, (m.width() / 2 - 2, y), (m.width() / 2 + 1, y), true);
+        }
+    }
 }
 
 fn setup(m: &mut Mono, l: &Layout, k: &Keeper) {
@@ -431,6 +496,25 @@ mod tests {
     }
 
     /// Everything as one picture, for a person: `GLUUR_PAGES=/tmp cargo test -p gluur-screen`.
+    /// A display on its short side: all of the address must be there.
+    #[test]
+    fn high_pages_have_the_address_and_fit() {
+        let now = Instant::now();
+        let folder = std::env::var_os("GLUUR_PICTURES").map(std::path::PathBuf::from);
+        for (name, k) in each_page(now) {
+            for (w, h) in [(64, 128), (32, 64)] {
+                let m = draw(&k, w, h, now);
+                assert_eq!((m.width(), m.height()), (w.into(), h.into()));
+                let lit = (0..m.height()).flat_map(|y| (0..m.width()).map(move |x| (x, y)));
+                assert!(lit.filter(|(x, y)| m.get(*x, *y)).count() > 20, "{name}");
+                if let Some(f) = &folder {
+                    let name = name.replace(['/', ' '], "-");
+                    std::fs::write(f.join(format!("high-{w}-{name}.png")), m.to_png(4)).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn all_pages_as_a_picture() {
         let now = Instant::now();

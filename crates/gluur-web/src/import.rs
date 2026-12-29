@@ -24,6 +24,12 @@ pub const SCREEN: &str = "screen";
 /// Whether the touch screen on the device may press the buttons of the attached computer.
 pub const SCREEN_KEYS: &str = "screen-power";
 
+/// How far the picture on that screen is turned, in degrees clockwise.
+pub const SCREEN_TURN: &str = "screen-turn";
+
+/// The page on that screen that comes first.
+pub const SCREEN_MAIN: &str = "screen-main";
+
 /// What is in that file.
 pub fn keys_text(on: bool) -> &'static str {
     if on { "on\n" } else { "off\n" }

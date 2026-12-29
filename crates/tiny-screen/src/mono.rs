@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Canvas, Rect};
+use crate::{Canvas, Rect, Turn};
 
 /// A picture with one bit per pixel. Each byte is a column of 8 pixels with the top one in the lowest bit, and the bytes go from left to
 /// right and then down, as the memory of an SSD1306.
@@ -39,6 +39,19 @@ impl Mono {
     pub fn get(&self, x: i32, y: i32) -> bool {
         self.place(x, y)
             .is_some_and(|(at, bit)| self.bytes[at] & bit != 0)
+    }
+
+    /// The same picture on a glass that is turned.
+    pub fn turned(&self, turn: Turn) -> Self {
+        let (w, h) = turn.size((self.width as u16, self.height as u16));
+        let mut m = Mono::new(w, h);
+        for y in 0..i32::from(h) {
+            for x in 0..i32::from(w) {
+                let (from_x, from_y) = turn.point((x, y), (w.into(), h.into()));
+                m.set(x, y, self.get(from_x, from_y));
+            }
+        }
+        m
     }
 
     pub fn clear(&mut self) {

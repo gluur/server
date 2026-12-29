@@ -4,7 +4,8 @@ use tiny_screen::smooth::{Align, BOLD, Face as Letters, REGULAR, Shape, disc, fi
 use tiny_screen::{Canvas, Colors, Qr, Rect, Rgb};
 
 use crate::Scene;
-use crate::scene::{Face, Mood};
+use crate::diary::POINTS;
+use crate::scene::{DAY_WIDTH, Face, Mood, Sheet};
 use crate::touched::{Key, key_areas};
 
 const INK: Rgb = Rgb(0x16, 0x18, 0x1d);
@@ -14,6 +15,10 @@ const GREY: Rgb = Rgb(0xa9, 0xaf, 0xbb);
 const RED: Rgb = Rgb(0xff, 0x9d, 0x94);
 const LINE: Rgb = Rgb(0x35, 0x3a, 0x44);
 const LINE_ON_YELLOW: Rgb = Rgb(0xc9, 0x9b, 0x10);
+const GREEN: Rgb = Rgb(0x5d, 0xca, 0xa5);
+/// Below a line of a graph.
+const SHADE: Rgb = Rgb(0x57, 0x4a, 0x1c);
+const DARK_ON_YELLOW: Rgb = Rgb(0x57, 0x44, 0x08);
 /// Behind a key that does nothing.
 const EMPTY: Rgb = Rgb(0x1f, 0x22, 0x29);
 const FAINT: Rgb = Rgb(0x5b, 0x62, 0x70);
@@ -183,24 +188,299 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             p.middle(&BOLD, 199., 30., YELLOW, "In use");
             p.middle(&REGULAR, 225., 19., WHITE, time);
         }
-        Scene::Details { lit, name, rows } => {
-            all(&mut c, if *lit { YELLOW } else { INK });
-            let (title, value, label, line) = if *lit {
-                (INK, INK, INK, LINE_ON_YELLOW)
-            } else {
-                (YELLOW, WHITE, GREY, LINE)
-            };
+        Scene::Vitals {
+            face: f,
+            temperature,
+            memory,
+            up,
+            busy,
+        } => {
+            all(&mut c, INK);
+            // Three quarters of a circle, from 20 to 100 degrees.
+            let (x, y, from) = (w * 0.31, 84., 1.5);
+            let gauge = |part: f32| Shape::new().arc(x, y, 58., from, from + 3. * part);
+            stroke(&mut c, &gauge(1.), 12., LINE);
+            if let Some(t) = temperature {
+                let part = (*t as f32 - 20.) / 80.;
+                let color = if f.mood == Mood::Worried { RED } else { YELLOW };
+                stroke(&mut c, &gauge(part.clamp(0.02, 1.)), 12., color);
+            }
+            face(&mut c, *f, (x, 77.), 0.29, YELLOW, INK);
             let mut p = Pen { c: &mut c };
-            p.text((&BOLD, 25., title), (18., 42.), Align::Left, name, w - 36.);
-            for (i, (what, is)) in rows.iter().enumerate() {
-                let y = 88. + 39. * i as f32;
-                p.text((&REGULAR, 20., label), (18., y), Align::Left, what, w);
-                let room = w - 36. - REGULAR.width(20., what) - 12.;
-                p.text((&BOLD, 20., value), (w - 18., y), Align::Right, is, room);
-                if i + 1 < rows.len() {
-                    let y = 101 + 39 * i as i32;
-                    p.c.fill(Rect::new(18, y, i32::from(width) - 36, 1), line);
-                }
+            let t = temperature.map_or("?".into(), |t| t.to_string());
+            p.text((&BOLD, 30., YELLOW), (x, 139.), Align::Middle, &t, 80.);
+            if temperature.is_some() {
+                // The letters have no sign for degrees.
+                let right = x + BOLD.width(30., &t) / 2. + 6.;
+                stroke(p.c, &Shape::new().arc(right, 121., 4., 0., 4.), 2.5, YELLOW);
+            }
+            let (left, room) = (w * 0.64, w * 0.36 - 10.);
+            let label = (&REGULAR, 16., GREY);
+            let value = (&BOLD, 22., WHITE);
+            p.text(label, (left, 36.), Align::Left, "Memory", room);
+            let text = memory.map_or("?".into(), |m| format!("{} MB", m.0));
+            p.text(value, (left, 60.), Align::Left, &text, room);
+            p.text(label, (left, 100.), Align::Left, "Running", room);
+            p.text(value, (left, 124.), Align::Left, up, room);
+            fill(p.c, &Shape::rounded(left, 68., room, 7., 3.5), LINE);
+            if let Some((used, all)) = memory {
+                let part = (*used as f32 / *all as f32).clamp(0.1, 1.);
+                fill(
+                    p.c,
+                    &Shape::rounded(left, 68., room * part, 7., 3.5),
+                    YELLOW,
+                );
+            }
+            let points = busy
+                .iter()
+                .map(|b| f32::from(*b) / 100.)
+                .collect::<Vec<_>>();
+            graph(&mut c, &points, (240., -62.), Some(YELLOW), SHADE);
+            let mut p = Pen { c: &mut c };
+            p.text(
+                (&REGULAR, 16., GREY),
+                (12., 170.),
+                Align::Left,
+                "Processor",
+                w,
+            );
+            let now = busy.last().map_or("?".into(), |b| format!("{b}%"));
+            p.text((&BOLD, 20., WHITE), (w - 12., 170.), Align::Right, &now, w);
+        }
+        Scene::Traffic {
+            out,
+            into,
+            link,
+            sent,
+            address,
+            graphs,
+        } => {
+            all(&mut c, INK);
+            let mut p = Pen { c: &mut c };
+            let mut number = |(n, unit): &(String, &str), way: &str, y: f32, size, color| {
+                p.text((&BOLD, size, color), (12., y), Align::Left, n, 80.);
+                let x = 12. + BOLD.width(size, n) + 6.;
+                let text = format!("{unit} {way}");
+                p.text((&REGULAR, 16., GREY), (x, y), Align::Left, &text, 110.);
+            };
+            number(out, "out", 47., 32., YELLOW);
+            number(into, "in", 197., 21., GREEN);
+            p.text(
+                (&REGULAR, 16., GREY),
+                // On the same line as the number.
+                (w - 12., 47.),
+                Align::Right,
+                link,
+                76.,
+            );
+            p.text(
+                (&REGULAR, 16., GREY),
+                (w - 12., 197.),
+                Align::Right,
+                sent,
+                96.,
+            );
+            let part = |g: &[u16]| g.iter().map(|v| f32::from(*v) / 256.).collect::<Vec<_>>();
+            graph(&mut c, &part(&graphs[0]), (134., -74.), None, YELLOW);
+            graph(&mut c, &part(&graphs[1]), (137., 38.), None, GREEN);
+            c.fill(Rect::new(0, 208, width.into(), 32), LINE);
+            Pen { c: &mut c }.middle(&BOLD, 231., 20., WHITE, address);
+        }
+        Scene::Picture {
+            lit,
+            title,
+            watching,
+            pictures,
+            data,
+        } => {
+            let (back, text, faint) = if *lit {
+                (YELLOW, INK, DARK_ON_YELLOW)
+            } else {
+                (INK, YELLOW, GREY)
+            };
+            all(&mut c, back);
+            // A monitor, with the eyes in it if there is a picture.
+            let m = w / 2.;
+            fill(&mut c, &Shape::rounded(m - 78., 22., 156., 98., 12.), text);
+            fill(&mut c, &Shape::rounded(m - 70., 30., 140., 82., 6.), back);
+            fill(&mut c, &Shape::rounded(m - 12., 118., 24., 14., 0.1), text);
+            fill(&mut c, &Shape::rounded(m - 38., 130., 76., 8., 4.), text);
+            let mood = if *lit { Mood::Awake } else { Mood::Asleep };
+            face(&mut c, Face::still(mood), (m, 78.), 0.36, text, back);
+            let mut p = Pen { c: &mut c };
+            p.middle(&BOLD, 176., 34., text, title);
+            let nobody = pictures.is_empty();
+            let (y, size) = if nobody { (212., 20.) } else { (201., 18.) };
+            p.middle(&BOLD, y, size, faint, watching);
+            p.text(
+                (&REGULAR, 17., faint),
+                (12., 227.),
+                Align::Left,
+                pictures,
+                w / 2.,
+            );
+            p.text(
+                (&REGULAR, 17., faint),
+                (w - 12., 227.),
+                Align::Right,
+                data,
+                w / 2. - 20.,
+            );
+        }
+        Scene::Storage {
+            images,
+            settings,
+            drive,
+        } => {
+            all(&mut c, INK);
+            let both = [("Images", images, YELLOW), ("Settings", settings, GREEN)];
+            for (i, (name, space, color)) in both.into_iter().enumerate() {
+                let (x, y) = (w * (0.27 + 0.46 * i as f32), 72.);
+                let ring = |part: f32| Shape::new().arc(x, y, 42., -1., -1. + 4. * part);
+                stroke(&mut c, &ring(1.), 15., LINE);
+                let mut p = Pen { c: &mut c };
+                let room = w / 2. - 16.;
+                p.text((&BOLD, 18., color), (x, 145.), Align::Middle, name, room);
+                let Some((card, part, free)) = space else {
+                    p.text((&BOLD, 22., GREY), (x, y + 8.), Align::Middle, "?", 60.);
+                    continue;
+                };
+                let filled = (f32::from(*part) / 100.).max(0.01);
+                stroke(p.c, &ring(filled), 15., color);
+                let text = format!("{part}%");
+                p.text((&BOLD, 23., WHITE), (x, y + 8.), Align::Middle, &text, 62.);
+                p.text((&REGULAR, 16., WHITE), (x, 164.), Align::Middle, free, room);
+                let place = match card {
+                    Some(true) => "SD card",
+                    Some(false) => "Built in",
+                    None => "",
+                };
+                p.text((&REGULAR, 16., GREY), (x, 182.), Align::Middle, place, room);
+            }
+            let used = !drive.is_empty();
+            c.fill(
+                Rect::new(0, 191, width.into(), 49),
+                if used { YELLOW } else { LINE },
+            );
+            let mut p = Pen { c: &mut c };
+            let (small, large) = if used {
+                (DARK_ON_YELLOW, INK)
+            } else {
+                (GREY, WHITE)
+            };
+            p.text(
+                (&REGULAR, 15., small),
+                (12., 209.),
+                Align::Left,
+                "Virtual drive",
+                w - 24.,
+            );
+            let name = if used { drive } else { "Empty" };
+            p.text((&BOLD, 20., large), (12., 231.), Align::Left, name, w - 24.);
+        }
+        Scene::Computer {
+            title,
+            time,
+            cables,
+            locks,
+            day,
+        } => {
+            all(&mut c, YELLOW);
+            let mut p = Pen { c: &mut c };
+            p.text((&BOLD, 26., INK), (14., 42.), Align::Left, title, w - 28.);
+            p.text(
+                (&REGULAR, 17., DARK_ON_YELLOW),
+                (14., 62.),
+                Align::Left,
+                time,
+                w - 28.,
+            );
+            let half = (w - 38.) / 2.;
+            for (i, (name, (is, good))) in ["HDMI", "USB"].into_iter().zip(cables).enumerate() {
+                let x = 14. + i as f32 * (half + 10.);
+                fill(p.c, &Shape::rounded(x, 74., half, 62., 10.), INK);
+                let m = x + half / 2.;
+                p.text((&BOLD, 21., WHITE), (m, 100.), Align::Middle, name, half);
+                let color = if *good { GREEN } else { GREY };
+                p.text(
+                    (&REGULAR, 16., color),
+                    (m, 124.),
+                    Align::Middle,
+                    is,
+                    half - 8.,
+                );
+            }
+            let third = (w - 44.) / 3.;
+            let on = locks.unwrap_or_default();
+            for (i, name) in ["Num", "Caps", "Scroll"].into_iter().enumerate() {
+                let x = 14. + i as f32 * (third + 8.);
+                let (back, text) = if on[i] {
+                    (INK, YELLOW)
+                } else {
+                    (LINE_ON_YELLOW, DARK_ON_YELLOW)
+                };
+                fill(p.c, &Shape::rounded(x, 146., third, 30., 8.), back);
+                p.text(
+                    (&BOLD, 16., text),
+                    (x + third / 2., 167.),
+                    Align::Middle,
+                    name,
+                    third,
+                );
+            }
+            let text = "On during the last 24 hours";
+            p.text(
+                (&REGULAR, 15., DARK_ON_YELLOW),
+                (14., 199.),
+                Align::Left,
+                text,
+                w - 28.,
+            );
+            let scale = |x: u16| 14 + i32::from(x) * (i32::from(width) - 28) / i32::from(DAY_WIDTH);
+            c.fill(
+                Rect::new(14, 208, i32::from(width) - 28, 16),
+                LINE_ON_YELLOW,
+            );
+            for (from, to) in day {
+                let x = scale(*from);
+                c.fill(Rect::new(x, 208, (scale(*to) - x).max(1), 16), INK);
+            }
+        }
+        Scene::Events { rows } => {
+            all(&mut c, INK);
+            Pen { c: &mut c }.text(
+                (&BOLD, 24., YELLOW),
+                (14., 42.),
+                Align::Left,
+                "What happened",
+                w,
+            );
+            let last = rows.len().saturating_sub(1) as i32;
+            c.fill(Rect::new(76, 70, 3, 36 * last), LINE);
+            for (i, (time, what)) in rows.iter().enumerate() {
+                let y = 70. + 36. * i as f32;
+                let (text, dot, r) = if i == 0 {
+                    (YELLOW, YELLOW, 7.)
+                } else {
+                    (WHITE, GREY, 5.)
+                };
+                disc(&mut c, 77.5, y, r, dot);
+                let mut p = Pen { c: &mut c };
+                p.text(
+                    (&REGULAR, 16., GREY),
+                    (64., y + 6.),
+                    Align::Right,
+                    time,
+                    52.,
+                );
+                let letters = if i == 0 { &BOLD } else { &REGULAR };
+                p.text(
+                    (letters, 18., text),
+                    (94., y + 6.),
+                    Align::Left,
+                    what,
+                    w - 104.,
+                );
             }
         }
         Scene::Power {
@@ -255,6 +535,65 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             fill(&mut c, &Shape::rounded(30., 188., done, 10., 5.), YELLOW);
             Pen { c: &mut c }.middle(&REGULAR, 225., 19., WHITE, "Do not unplug");
         }
+    }
+    c
+}
+
+/// A graph over the whole width. `base` is where zero is, and how high the largest value is above it. The newest value is on the right.
+fn graph(c: &mut Colors, points: &[f32], base: (f32, f32), line: Option<Rgb>, below: Rgb) {
+    if points.len() < 2 {
+        return;
+    }
+    let w = c.width() as f32;
+    let step = w / (POINTS - 1) as f32;
+    let left = w - step * (points.len() - 1) as f32;
+    let at = |(i, v): (usize, &f32)| (left + step * i as f32, base.0 + base.1 * v.min(1.));
+    let mut top = Shape::new().to(left, at((0, &points[0])).1);
+    for p in points.iter().enumerate().skip(1).map(at) {
+        top = top.line(p.0, p.1);
+    }
+    let area = top.clone().line(w, base.0).line(left, base.0);
+    fill(c, &area, below);
+    if let Some(color) = line {
+        stroke(c, &top, 3., color);
+    }
+}
+
+/// The pages have so many lines.
+pub(crate) const LINES: u16 = 240;
+
+/// Draws a scene and, at the top, how many pages there are and which one this is. On a higher screen that is in the middle.
+pub fn show(sheet: &Sheet, width: u16, height: u16) -> Colors {
+    let page = page(sheet, width, LINES);
+    if height == LINES {
+        return page;
+    }
+    let mut c = Colors::new(width, height);
+    let above = i32::from(height.saturating_sub(LINES) / 2);
+    for y in 0..i32::from(height) {
+        // The first and the last line go on to the edges.
+        c.copy_line(y, &page, (y - above).clamp(0, i32::from(LINES) - 1));
+    }
+    c
+}
+
+fn page(sheet: &Sheet, width: u16, height: u16) -> Colors {
+    let mut c = paint(&sheet.scene, width, height);
+    let Some((at, count)) = sheet.page else {
+        return c;
+    };
+    let yellow = c.get(0, 0) == YELLOW.to_565();
+    let (on, off) = if yellow {
+        (INK, LINE_ON_YELLOW)
+    } else {
+        (YELLOW, LINE)
+    };
+    let (gap, side) = (4., 12.);
+    let long = (f32::from(width) - 2. * side + gap) / f32::from(count) - gap;
+    for i in 0..count {
+        let x = side + (long + gap) * f32::from(i);
+        let color = if i == at { on } else { off };
+        fill(&mut c, &Shape::rounded(x, 7., long, 5., 2.5), color);
     }
     c
 }
@@ -318,19 +657,43 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gluur_core::board::Touch;
-    use gluur_core::power::Computer;
-    use gluur_core::screen::{Keys, Place, Seen, Setup};
+    use gluur_core::power::{Computer, Locks, Usb};
+    use gluur_core::screen::{Facts, Keys, Place, Seen, Setup, Space};
     use gluur_core::video::Signal;
 
     use super::*;
     use crate::keeper::tests::nothing;
-    use crate::{Keeper, Touched};
+    use crate::{Keeper, Touched, Traffic, Vitals};
 
     fn place() -> Place {
         Place {
             name: "gluur.local".into(),
             address: Some([192, 0, 2, 34].into()),
             v6: false,
+        }
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            pictures: 30,
+            kilobits: 4012,
+            usb: Some(Usb::Ready),
+            locks: Some(Locks {
+                num: true,
+                caps: false,
+                scroll: false,
+            }),
+            images: Some(Space {
+                card: Some(true),
+                free: 5200,
+                all: 14_100,
+            }),
+            settings: Some(Space {
+                card: Some(false),
+                free: 905,
+                all: 973,
+            }),
+            drive: "debian-13.2.0-amd64-netinst.iso".into(),
         }
     }
 
@@ -414,13 +777,18 @@ mod tests {
             ("2-starting", None, None, 443, 0, None),
             ("3-watched", Some(place()), Some(watched), 443, 0, None),
             ("4-in-use", Some(place()), Some(used), 443, 0, None),
-            ("5-details", Some(place()), Some(on), 443, 1, None),
-            ("6-details-lit", Some(place()), Some(watched), 443, 1, None),
-            ("6-details-long", Some(long), Some(watched), 65535, 1, None),
-            ("7-power", Some(place()), Some(on), 443, 2, None),
-            ("7-power-one", Some(place()), Some(broken), 443, 2, None),
-            ("8-hold", Some(place()), Some(on), 443, 2, Some(s * 5 / 4)),
-            ("8-hold-more", Some(place()), Some(on), 443, 2, Some(4 * s)),
+            ("5-vitals", Some(place()), Some(on), 443, 1, None),
+            ("5-traffic", Some(place()), Some(on), 443, 2, None),
+            ("5-traffic-port", Some(long), Some(watched), 65535, 2, None),
+            ("5-picture", Some(place()), Some(on), 443, 3, None),
+            ("5-picture-lit", Some(place()), Some(watched), 443, 3, None),
+            ("5-storage", Some(place()), Some(on), 443, 4, None),
+            ("5-computer", Some(place()), Some(on), 443, 5, None),
+            ("5-events", Some(place()), Some(on), 443, 6, None),
+            ("7-power", Some(place()), Some(on), 443, 7, None),
+            ("7-power-one", Some(place()), Some(broken), 443, 7, None),
+            ("8-hold", Some(place()), Some(on), 443, 7, Some(s * 5 / 4)),
+            ("8-hold-more", Some(place()), Some(on), 443, 7, Some(4 * s)),
             (
                 "9-no-network",
                 Some(Place {
@@ -444,6 +812,23 @@ mod tests {
                 }
                 if let Some(s) = says {
                     k.seen(s, true, t);
+                    k.seen(Seen { logins: 9, ..s }, false, t);
+                }
+                k.facts(facts());
+                for i in 0..90u32 {
+                    let wave = |by: u32| (i * by) % 17 * 3 + i % 5;
+                    k.measured(Vitals {
+                        temperature: Some(48),
+                        busy: Some(wave(7) as u8),
+                        memory: Some((61, 244)),
+                        up: 274_000,
+                        traffic: Some(Traffic {
+                            out: 90 * wave(5),
+                            into: 4 * wave(3),
+                            sent: 1830,
+                        }),
+                        link: Some(100),
+                    });
                 }
                 for _ in 0..taps {
                     k.touch(Touch::At(5, 235), t);
@@ -455,15 +840,14 @@ mod tests {
                     now += time;
                     assert_eq!(k.work(now), None);
                 }
-                let scene = k.scene(now);
-                assert_eq!(scene, k.scene(now));
-                let p = paint(&scene, width, 240);
+                let sheet = k.sheet(now);
+                assert_eq!(sheet, k.sheet(now));
+                let p = show(&sheet, width, 240);
                 assert!(!seen.contains(&p), "{name} looks like another one");
-                // Nothing touches the sides.
-                let edge = p.get(0, 100);
+                // Only graphs touch the sides.
+                let edge = p.get(0, 20);
                 assert!(
-                    (60..160)
-                        .all(|y| p.get(0, y) == edge && p.get(i32::from(width) - 1, y) == edge),
+                    (14..28).all(|y| p.get(0, y) == edge && p.get(i32::from(width) - 1, y) == edge),
                     "{name}"
                 );
                 if let Some(f) = &folder {

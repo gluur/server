@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Canvas, Rect, mono};
+use crate::{Canvas, Rect, Turn, mono};
 
 /// A colour with 8 bits for each part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,27 @@ impl Colors {
     /// Black outside.
     pub fn get(&self, x: i32, y: i32) -> u16 {
         self.place(x, y).map_or(0, |at| self.pixels[at])
+    }
+
+    /// The same picture on a glass that is turned.
+    pub fn turned(&self, turn: Turn) -> Self {
+        let (w, h) = turn.size((self.width as u16, self.height as u16));
+        let mut c = Colors::new(w, h);
+        let glass = (i32::from(w), i32::from(h));
+        for y in 0..glass.1 {
+            for x in 0..glass.0 {
+                let (from_x, from_y) = turn.point((x, y), glass);
+                c.pixels[(y * glass.0 + x) as usize] = self.get(from_x, from_y);
+            }
+        }
+        c
+    }
+
+    /// A line of another picture that is as wide.
+    pub fn copy_line(&mut self, y: i32, from: &Colors, line: i32) {
+        assert_eq!(self.width, from.width, "another width");
+        let (to, from_at) = (y as usize * self.width, line as usize * self.width);
+        self.pixels[to..to + self.width].copy_from_slice(&from.pixels[from_at..][..self.width]);
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &[u16]> {

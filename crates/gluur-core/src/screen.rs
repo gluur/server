@@ -5,7 +5,7 @@
 use std::net::Ipv4Addr;
 
 use crate::link::Message;
-use crate::power::{Computer, Press};
+use crate::power::{Computer, Locks, Press, Usb};
 use crate::sizes::Size;
 use crate::video::Signal;
 use crate::wire::{Bad, Fields};
@@ -118,6 +118,189 @@ impl Keys {
     }
 }
 
+/// Space for files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    /// Whether it is on a memory card. `None`: nobody knows.
+    pub card: Option<bool>,
+    /// Megabytes.
+    pub free: u32,
+    pub all: u32,
+}
+
+/// What only a screen with colours shows. It changes all the time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Pictures of the video in a second, and its kilobits.
+    pub pictures: u16,
+    pub kilobits: u32,
+    pub usb: Option<Usb>,
+    pub locks: Option<Locks>,
+    /// For the images, and for the settings.
+    pub images: Option<Space>,
+    pub settings: Option<Space>,
+    /// The image in the virtual drive. No other name goes this way.
+    pub drive: String,
+}
+
+impl Facts {
+    /// A longer name loses its end.
+    pub const DRIVE_MAX: usize = 60;
+}
+
+/// Everything that the web role says to the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToScreen {
+    Seen(Seen),
+    Facts(Facts),
+    /// How far the picture is turned, in quarters clockwise.
+    Turn(u8),
+    Main(Main),
+}
+
+/// The page that comes first: when somebody wakes the screen, and when nothing else is more important.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Main {
+    Face,
+    Vitals,
+    Traffic,
+    Picture,
+    Storage,
+    Computer,
+    Events,
+    Address,
+    Status,
+}
+
+impl Main {
+    /// On a touch screen with colours. The first one is there without a choice.
+    pub const COLORS: &'static [Main] = &[
+        Main::Face,
+        Main::Vitals,
+        Main::Traffic,
+        Main::Picture,
+        Main::Storage,
+        Main::Computer,
+        Main::Events,
+    ];
+    /// On a tiny display.
+    pub const TINY: &'static [Main] = &[Main::Address, Main::Status, Main::Face];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Main::Face => "face",
+            Main::Vitals => "vitals",
+            Main::Traffic => "traffic",
+            Main::Picture => "picture",
+            Main::Storage => "storage",
+            Main::Computer => "computer",
+            Main::Events => "events",
+            Main::Address => "address",
+            Main::Status => "status",
+        }
+    }
+}
+
+impl Message for ToScreen {
+    const MAX: usize = 128;
+
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            ToScreen::Seen(s) => {
+                out.push(0);
+                s.write(out);
+            }
+            ToScreen::Facts(f) => {
+                out.push(1);
+                out.extend(f.pictures.to_le_bytes());
+                out.extend(u64::from(f.kilobits).to_le_bytes());
+                out.push(f.usb.map_or(0, |u| u as u8 + 1));
+                out.push(f.locks.map_or(NO_LOCKS, Locks::lights));
+                for s in [f.images, f.settings] {
+                    let s = s.unwrap_or(Space {
+                        card: None,
+                        free: 0,
+                        all: 0,
+                    });
+                    out.push(s.card.map_or(0, |c| 1 + u8::from(c)));
+                    out.extend(u64::from(s.free).to_le_bytes());
+                    out.extend(u64::from(s.all).to_le_bytes());
+                }
+                let mut end = f.drive.len().min(Facts::DRIVE_MAX);
+                while !f.drive.is_char_boundary(end) {
+                    end -= 1;
+                }
+                out.push(end as u8);
+                out.extend(&f.drive.as_bytes()[..end]);
+            }
+            ToScreen::Turn(n) => out.extend([2, *n]),
+            ToScreen::Main(m) => out.extend([3, *m as u8]),
+        }
+    }
+
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+        let kind = f.u8()?;
+        if kind == 0 {
+            return Seen::read(f).map(ToScreen::Seen);
+        }
+        if kind == 2 {
+            return match f.u8()? {
+                n @ 0..=3 => Ok(ToScreen::Turn(n)),
+                _ => Err(Bad::Value("turn")),
+            };
+        }
+        if kind == 3 {
+            let n = f.u8()?;
+            let mut all = Main::COLORS.iter().chain(Main::TINY);
+            let main = all.find(|m| **m as u8 == n);
+            return main.map(|m| ToScreen::Main(*m)).ok_or(Bad::Value("main"));
+        }
+        if kind != 1 {
+            return Err(Bad::Value("kind"));
+        }
+        let small = |n: u64| u32::try_from(n).map_err(|_| Bad::Value("number"));
+        let pictures = f.u16()?;
+        let kilobits = small(f.u64()?)?;
+        let usb = match f.u8()? {
+            0 => None,
+            1 => Some(Usb::Unplugged),
+            2 => Some(Usb::Asleep),
+            3 => Some(Usb::Ready),
+            _ => return Err(Bad::Value("usb")),
+        };
+        let locks = match f.u8()? {
+            NO_LOCKS => None,
+            n @ 0..=7 => Some(Locks::from_lights(n)),
+            _ => return Err(Bad::Value("locks")),
+        };
+        let mut space = || {
+            let card = match f.u8()? {
+                0 => None,
+                n @ 1..=2 => Some(n == 2),
+                _ => return Err(Bad::Value("card")),
+            };
+            let (free, all) = (small(f.u64()?)?, small(f.u64()?)?);
+            Ok((all > 0).then_some(Space { card, free, all }))
+        };
+        let (images, settings) = (space()?, space()?);
+        let length = usize::from(f.u8()?);
+        if length > Facts::DRIVE_MAX {
+            return Err(Bad::Value("name"));
+        }
+        let name = (0..length).map(|_| f.u8()).collect::<Result<_, _>>()?;
+        Ok(ToScreen::Facts(Facts {
+            pictures,
+            kilobits,
+            usb,
+            locks,
+            images,
+            settings,
+            drive: String::from_utf8(name).map_err(|_| Bad::Value("name"))?,
+        }))
+    }
+}
+
+const NO_LOCKS: u8 = 255;
 const NO_UPDATE: u8 = 255;
 
 impl Message for Seen {
@@ -243,6 +426,56 @@ impl Message for FromScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_facts_survive_the_way() {
+        let space = Space {
+            card: Some(true),
+            free: 5,
+            all: u32::MAX,
+        };
+        let full = Facts {
+            pictures: 60,
+            kilobits: u32::MAX,
+            usb: Some(Usb::Ready),
+            locks: Some(Locks {
+                num: true,
+                caps: false,
+                scroll: true,
+            }),
+            images: Some(space),
+            settings: Some(Space {
+                card: Some(false),
+                ..space
+            }),
+            drive: "x".repeat(Facts::DRIVE_MAX),
+        };
+        let all = [
+            ToScreen::Facts(full.clone()),
+            ToScreen::Facts(Facts::default()),
+            ToScreen::Turn(3),
+            ToScreen::Main(Main::Face),
+            ToScreen::Main(Main::Status),
+        ];
+        for m in all {
+            let mut out = Vec::new();
+            m.write(&mut out);
+            assert!(out.len() <= ToScreen::MAX);
+            assert_eq!(ToScreen::read(&mut Fields(&out)), Ok(m));
+        }
+        // A letter of three bytes is not cut in the middle.
+        let long = Facts {
+            drive: "\u{20ac}".repeat(30),
+            ..full
+        };
+        let mut out = Vec::new();
+        ToScreen::Facts(long.clone()).write(&mut out);
+        let Ok(ToScreen::Facts(f)) = ToScreen::read(&mut Fields(&out)) else {
+            panic!("not read")
+        };
+        assert!(long.drive.starts_with(&f.drive) && f.drive.len() == 60);
+        assert!(ToScreen::read(&mut Fields(&[2, 4])).is_err());
+    }
 
     #[test]
     fn the_state_survives_the_way() {

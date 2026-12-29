@@ -2,10 +2,12 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::Touch;
 use gluur_core::power::{Computer, Press};
-use gluur_core::screen::{Keys, Place, Seen};
+use gluur_core::screen::{Facts, Keys, Main, Place, Seen};
 use tiny_screen::Rect;
 
 use crate::Keeper;
+use crate::diary::{Diary, Vitals};
+use crate::paint::LINES;
 
 /// How bright a screen with colours is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +21,27 @@ pub enum Light {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
     Face,
-    Details,
+    Vitals,
+    Traffic,
+    Picture,
+    Storage,
+    Computer,
+    Events,
+    /// Only if an administrator allows it.
     Power,
+}
+
+impl View {
+    const ALL: [View; 8] = [
+        View::Face,
+        View::Vitals,
+        View::Traffic,
+        View::Picture,
+        View::Storage,
+        View::Computer,
+        View::Events,
+        View::Power,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +55,41 @@ enum Finger {
     None,
     /// It has done what it could. The next one counts again.
     Used,
-    /// When it is gone, that was a tap.
-    Tap,
+    /// It came down there and is here now. When it is gone, that was a tap or a swipe.
+    Moves {
+        from: (i32, i32),
+        at: (i32, i32),
+        /// It has been too far away for a tap.
+        far: bool,
+    },
     /// It is on this key since then.
-    Holds(Key, Instant),
+    Holds {
+        key: Key,
+        since: Instant,
+        from: (i32, i32),
+    },
+}
+
+/// A finger that goes so far, in pixels, changes the page. That is about 5 mm.
+const SWIPE: i32 = 40;
+/// One that goes less far than this taps: no finger is quite still.
+const STILL: i32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Next,
+    Back,
+    Home,
+}
+
+fn way(from: (i32, i32), at: (i32, i32), far: bool) -> Option<Way> {
+    let (x, y) = (at.0 - from.0, at.1 - from.1);
+    match (x.abs(), y.abs()) {
+        (a, b) if a >= SWIPE && a > b => Some(if x < 0 { Way::Next } else { Way::Back }),
+        (a, b) if b >= SWIPE && b > a && y > 0 => Some(Way::Home),
+        (a, b) if a.max(b) < STILL && !far => Some(Way::Next),
+        _ => None,
+    }
 }
 
 /// A key must be held for so long, so that nobody presses it by chance.
@@ -53,10 +105,14 @@ pub struct Touched {
     pub(crate) keeper: Keeper,
     size: (i32, i32),
     view: View,
+    /// The page that comes first.
+    home: View,
     finger: Finger,
     pub(crate) said: Option<(Press, Instant)>,
     /// Movements count from here.
     pub(crate) start: Instant,
+    pub(crate) facts: Facts,
+    pub(crate) diary: Diary,
 }
 
 /// The two keys of the page for power, on a screen with this width.
@@ -75,10 +131,41 @@ impl Touched {
             keeper,
             size: (size.0.into(), size.1.into()),
             view: View::Face,
+            home: View::Face,
             finger: Finger::None,
             said: None,
             start: now,
+            facts: Facts::default(),
+            diary: Diary::new(now),
         }
+    }
+
+    /// What was measured now. Call it at regular times.
+    pub fn measured(&mut self, vitals: Vitals) {
+        self.diary.measured(vitals);
+    }
+
+    pub fn facts(&mut self, facts: Facts) {
+        self.facts = facts;
+    }
+
+    /// The picture has another size from now on.
+    pub fn resized(&mut self, size: (u16, u16), now: Instant) {
+        self.size = (size.0.into(), size.1.into());
+        self.other_picture(now);
+    }
+
+    fn views(&self) -> impl Iterator<Item = View> {
+        let keys = self.keys() != Keys::NONE;
+        View::ALL
+            .into_iter()
+            .filter(move |v| *v != View::Power || keys)
+    }
+
+    /// Which page this is, and how many there are.
+    pub(crate) fn place_of_view(&self) -> (u8, u8) {
+        let at = self.views().position(|v| v == self.view).unwrap_or(0);
+        (at as u8, self.views().count() as u8)
     }
 
     fn dims(&self) -> Instant {
@@ -100,7 +187,7 @@ impl Touched {
     /// The key that a finger holds, and for how long.
     pub(crate) fn held(&self, now: Instant) -> Option<(Key, Duration)> {
         match self.finger {
-            Finger::Holds(key, since) => Some((key, now.saturating_duration_since(since))),
+            Finger::Holds { key, since, .. } => Some((key, now.saturating_duration_since(since))),
             _ => None,
         }
     }
@@ -124,9 +211,21 @@ impl Touched {
             _ => self.keeper.end(),
         };
         let held = match self.finger {
-            Finger::Holds(Key::Power, since) if now < since + HOLD => Some(since + HOLD),
-            Finger::Holds(Key::Power, since) => Some(since + FORCE),
-            Finger::Holds(Key::Reset, since) => Some(since + HOLD),
+            Finger::Holds {
+                key: Key::Power,
+                since,
+                ..
+            } if now < since + HOLD => Some(since + HOLD),
+            Finger::Holds {
+                key: Key::Power,
+                since,
+                ..
+            } => Some(since + FORCE),
+            Finger::Holds {
+                key: Key::Reset,
+                since,
+                ..
+            } => Some(since + HOLD),
             _ => None,
         };
         let said = self.said.map(|(_, t)| t + SAID);
@@ -162,8 +261,39 @@ impl Touched {
         if self.view == View::Power
             && (self.light(now) != Light::Bright || self.keys() == Keys::NONE)
         {
-            self.view = View::Face;
+            self.view = self.home;
         }
+        // The face came because of something, and that is over.
+        let used = self.keeper.control.is_some();
+        if self.view == View::Face && !used && self.light(now) != Light::Bright {
+            self.view = self.home;
+        }
+    }
+
+    /// An administrator chose the page that comes first.
+    pub fn main(&mut self, main: Main, now: Instant) {
+        let home = match main {
+            Main::Vitals => View::Vitals,
+            Main::Traffic => View::Traffic,
+            Main::Picture => View::Picture,
+            Main::Storage => View::Storage,
+            Main::Computer => View::Computer,
+            Main::Events => View::Events,
+            Main::Face | Main::Address | Main::Status => View::Face,
+        };
+        if home != self.home {
+            (self.home, self.view) = (home, home);
+            self.other_picture(now);
+        }
+    }
+
+    /// Whoever changes how it looks wants to see that.
+    fn other_picture(&mut self, now: Instant) {
+        if !matches!(self.finger, Finger::None) {
+            // It came down on another picture.
+            self.finger = Finger::Used;
+        }
+        self.keeper.wake(now);
     }
 
     /// The rights can end, and the computer can lose its buttons, while a finger is there.
@@ -186,7 +316,7 @@ impl Touched {
     fn pressed(&mut self, press: Press, now: Instant) -> Press {
         self.finger = Finger::Used;
         self.said = Some((press, now));
-        self.view = View::Face;
+        self.view = self.home;
         self.keeper.wake(now);
         press
     }
@@ -200,7 +330,7 @@ impl Touched {
             (Touch::At(x, y), Finger::None) => {
                 let bright = self.light(now) == Light::Bright;
                 if self.light(now) == Light::Off {
-                    self.view = View::Face;
+                    self.view = self.home;
                 }
                 self.keeper.wake(now);
                 self.finger = if !bright {
@@ -208,21 +338,53 @@ impl Touched {
                     Finger::Used
                 } else {
                     let key = self.key_at(x, y).filter(|k| self.can(*k));
-                    key.map_or(Finger::Tap, |k| Finger::Holds(k, now))
+                    let from = (x, y);
+                    let moves = Finger::Moves {
+                        from,
+                        at: from,
+                        far: false,
+                    };
+                    key.map_or(moves, |key| Finger::Holds {
+                        key,
+                        since: now,
+                        from,
+                    })
                 };
             }
-            (Touch::At(x, y), Finger::Holds(key, _)) => {
+            (Touch::At(x, y), Finger::Holds { key, from, .. }) => {
                 self.keeper.wake(now);
                 if self.key_at(x, y) != Some(key) {
-                    self.finger = Finger::Used;
+                    // It may be on its way to another page, but it will not press the key any more.
+                    self.finger = Finger::Moves {
+                        from,
+                        at: (x, y),
+                        far: true,
+                    };
                 }
+            }
+            (Touch::At(x, y), Finger::Moves { from, far, .. }) => {
+                self.keeper.wake(now);
+                let gone = (x - from.0).abs().max((y - from.1).abs());
+                self.finger = Finger::Moves {
+                    from,
+                    at: (x, y),
+                    far: far || gone >= STILL,
+                };
             }
             (Touch::At(..), _) => self.keeper.wake(now),
             (Touch::Up, finger) => {
                 self.finger = Finger::None;
                 match finger {
-                    Finger::Tap if !self.is_busy() => self.view = self.next(),
-                    Finger::Holds(Key::Power, since) if now >= since + HOLD => {
+                    Finger::Moves { from, at, far } if !self.is_busy() => {
+                        if let Some(way) = way(from, at, far) {
+                            self.view = self.next(way);
+                        }
+                    }
+                    Finger::Holds {
+                        key: Key::Power,
+                        since,
+                        ..
+                    } if now >= since + HOLD => {
                         let press = self.pressed(Press::Short, now);
                         self.finger = Finger::None;
                         return Some(press);
@@ -234,15 +396,18 @@ impl Touched {
         None
     }
 
-    fn next(&self) -> View {
-        match self.view {
-            View::Face => View::Details,
-            View::Details if self.keys() != Keys::NONE => View::Power,
-            View::Details | View::Power => View::Face,
+    fn next(&self, way: Way) -> View {
+        let views: Vec<View> = self.views().collect();
+        let (n, at) = (views.len(), usize::from(self.place_of_view().0));
+        match way {
+            Way::Next => views[(at + 1) % n],
+            Way::Back => views[(at + n - 1) % n],
+            Way::Home => self.home,
         }
     }
 
     fn key_at(&self, x: i32, y: i32) -> Option<Key> {
+        let y = y - (self.size.1 - i32::from(LINES)).max(0) / 2;
         let inside =
             |r: &Rect| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y);
         let areas = key_areas(self.size.0);
@@ -261,11 +426,17 @@ impl Touched {
     }
 
     pub fn place(&mut self, place: Place, now: Instant) {
+        self.diary.place(self.keeper.place.as_ref(), &place, now);
         self.noticed(|k| k.place(place, now), now);
     }
 
     pub fn alone(&mut self, now: Instant) {
         self.keeper.alone();
+        self.facts = Facts {
+            images: self.facts.images,
+            settings: self.facts.settings,
+            ..Facts::default()
+        };
         // Nobody could take what a finger wants now.
         if let Some(s) = &mut self.keeper.seen {
             (s.keys, s.update) = (Keys::NONE, None);
@@ -276,7 +447,14 @@ impl Touched {
     pub fn seen(&mut self, seen: Seen, first: bool, now: Instant) {
         let updating = |k: &Keeper| k.seen.is_some_and(|s| s.update.is_some());
         let before = updating(&self.keeper);
+        let old = self.keeper.seen.filter(|_| !first);
+        self.diary.seen(old.as_ref(), &seen, now);
         self.noticed(|k| k.seen(seen, first, now), now);
+        // Only somebody who turned it on in the page.
+        let same = |o: &Seen| o.wanted != seen.wanted && o.taken == seen.taken;
+        if old.as_ref().is_some_and(same) {
+            self.view = self.home;
+        }
         // Whoever is at the device should not unplug it now.
         if !before && updating(&self.keeper) {
             self.view = View::Face;
@@ -315,11 +493,102 @@ mod tests {
         assert_eq!(s.touch(Touch::Up, now), None);
     }
 
+    /// From the middle, so far to the right and down.
+    fn swipe(s: &mut Touched, x: i32, y: i32, now: Instant) {
+        for part in 0..=4 {
+            let at = Touch::At(150 + x * part / 4, 60 + y * part / 4);
+            assert_eq!(s.touch(at, now), None);
+        }
+        assert_eq!(s.touch(Touch::Up, now), None);
+    }
+
+    #[test]
+    fn the_main_page_comes_first_and_the_face_only_for_a_while() {
+        let start = Instant::now();
+        let mut t = Touched::new(Keeper::new(443, start), (240, 240), start);
+        let tap = |t: &mut Touched, now| {
+            t.touch(Touch::At(5, 235), now);
+            t.touch(Touch::Up, now);
+        };
+        let seen = Seen {
+            setup: gluur_core::screen::Setup::Done,
+            ..nothing()
+        };
+        t.seen(seen, true, start);
+        t.main(Main::Traffic, start);
+        assert_eq!(t.view(), View::Traffic);
+        tap(&mut t, start);
+        assert_eq!(t.view(), View::Picture);
+        // Down.
+        t.touch(Touch::At(100, 40), start);
+        t.touch(Touch::At(100, 140), start);
+        t.touch(Touch::Up, start);
+        assert_eq!(t.view(), View::Traffic);
+        // Somebody takes control: that is more important, as long as it lasts.
+        let used = Seen {
+            taken: 1,
+            control: Some(0),
+            viewers: 1,
+            ..seen
+        };
+        t.seen(used, false, start + Duration::from_secs(1));
+        assert_eq!(t.view(), View::Face);
+        let late = start + 2 * crate::MINUTE;
+        t.work(late);
+        assert_eq!(t.view(), View::Face);
+        t.seen(Seen { taken: 1, ..seen }, false, late);
+        assert_eq!(t.view(), View::Traffic);
+        // Turned on in the page.
+        let wanted = Seen {
+            taken: 1,
+            wanted: 1,
+            ..seen
+        };
+        tap(&mut t, late);
+        t.seen(wanted, false, late);
+        assert_eq!((t.view(), t.light(late)), (View::Traffic, Light::Bright));
+    }
+
+    #[test]
+    fn swipes_go_both_ways_and_down_is_the_face() {
+        let t = Instant::now();
+        let mut s = with(Keys::NONE, t);
+        assert_eq!(s.place_of_view(), (0, 7));
+        for (x, y, view) in [
+            (-60, 10, View::Vitals),
+            (-60, -30, View::Traffic),
+            (60, 0, View::Vitals),
+            // Too short for a swipe and too far for a tap, up, and neither.
+            (-30, 0, View::Vitals),
+            (0, -60, View::Vitals),
+            (50, 50, View::Vitals),
+            (10, 5, View::Traffic),
+            (5, 60, View::Face),
+            (60, 0, View::Events),
+            (-60, 0, View::Face),
+        ] {
+            swipe(&mut s, x, y, t);
+            assert_eq!(s.view(), view, "{x} {y}");
+        }
+        // There and back again is no tap.
+        for at in [AWAY, POWER, AWAY] {
+            s.touch(at, t);
+        }
+        s.touch(Touch::Up, t);
+        assert_eq!(s.view(), View::Face);
+        // From a key to another page.
+        let mut s = at_power(t);
+        assert_eq!(s.place_of_view(), (7, 8));
+        s.touch(RESET, t);
+        s.touch(POWER, t + S);
+        assert_eq!(s.touch(Touch::Up, t + 9 * S), None);
+        assert_eq!(s.view(), View::Face);
+    }
+
     /// On the page for power.
     fn at_power(t: Instant) -> Touched {
         let mut s = with(BOTH, t);
-        tap(&mut s, t);
-        tap(&mut s, t);
+        swipe(&mut s, 60, 0, t);
         assert_eq!(s.view(), View::Power);
         s
     }
@@ -327,15 +596,11 @@ mod tests {
     #[test]
     fn taps_go_round_and_the_power_page_must_be_allowed() {
         let t = Instant::now();
-        for (keys, views) in [
-            (Keys::NONE, vec![View::Details, View::Face, View::Details]),
-            (BOTH, vec![View::Details, View::Power, View::Face]),
-        ] {
+        for (keys, count) in [(Keys::NONE, 7), (BOTH, 8)] {
             let mut s = with(keys, t);
-            assert_eq!(s.view(), View::Face);
-            for v in views {
+            for i in 0..=count {
+                assert_eq!(s.view(), View::ALL[i % count]);
                 tap(&mut s, t);
-                assert_eq!(s.view(), v);
             }
         }
         // The setting ends while the page is there.
@@ -354,7 +619,7 @@ mod tests {
         let dim = t + 61 * S;
         assert_eq!((s.light(dim), s.end(dim)), (Light::Dim, Some(t + 300 * S)));
         tap(&mut s, dim);
-        assert_eq!((s.light(dim), s.view()), (Light::Bright, View::Details));
+        assert_eq!((s.light(dim), s.view()), (Light::Bright, View::Vitals));
         s.work(dim + 300 * S);
         let off = dim + 301 * S;
         assert_eq!((s.light(off), s.end(off)), (Light::Off, None));
@@ -397,7 +662,7 @@ mod tests {
         assert_eq!(s.touch(Touch::Up, t + 9 * S), Some(Press::Short));
         assert_eq!(s.work(t + 9 * S), None);
         tap(&mut s, t + 12 * S);
-        assert_eq!(s.view(), View::Details);
+        assert_eq!(s.view(), View::Vitals);
     }
 
     #[test]

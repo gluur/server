@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use gluur_core::power::Computer;
-use gluur_core::screen::{Dark, Place, Seen, Setup};
+use gluur_core::screen::{Dark, Main, Place, Seen, Setup};
 use gluur_core::video::Signal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub struct Keeper {
     pub(crate) seen: Option<Seen>,
     pub(crate) control: Option<Instant>,
     page: Page,
+    /// The page that comes first.
+    home: Page,
     /// The start. The picture moves with the time since then, so that it is at another place after each press too.
     began: Instant,
     on: bool,
@@ -57,6 +59,7 @@ impl Keeper {
             seen: None,
             control: None,
             page: Page::Address,
+            home: Page::Address,
             began: now,
             on: true,
             since: now,
@@ -143,7 +146,7 @@ impl Keeper {
     pub fn press(&mut self, now: Instant) {
         self.work(now);
         self.page = match self.page {
-            _ if !self.on => Page::Address,
+            _ if !self.on => self.home,
             Page::Setup | Page::Address => Page::Status,
             Page::Status => Page::Eyes,
             Page::Eyes => Page::InUse,
@@ -153,6 +156,24 @@ impl Keeper {
         if self.page() == Page::Setup {
             self.page = Page::Address;
         }
+        self.wake(now);
+    }
+
+    /// An administrator chose the page that comes first.
+    pub fn main(&mut self, main: Main, now: Instant) {
+        let home = match main {
+            Main::Status => Page::Status,
+            Main::Face => Page::Eyes,
+            _ => Page::Address,
+        };
+        if home != self.home {
+            (self.home, self.page) = (home, home);
+            self.wake(now);
+        }
+    }
+
+    /// Somebody wants to see it now.
+    pub fn show_now(&mut self, now: Instant) {
         self.wake(now);
     }
 
@@ -205,7 +226,7 @@ impl Keeper {
             self.news(page, now);
         }
         if !first && old.is_some_and(|o| o.wanted != seen.wanted) {
-            self.page = Page::Address;
+            self.page = self.home;
             self.wake(now);
         }
         let taken = !first && old.is_some_and(|o| o.taken != seen.taken);
@@ -278,6 +299,24 @@ pub(crate) mod tests {
     }
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_press_on_a_dark_screen_shows_the_main_page() {
+        let start = Instant::now();
+        let mut k = Keeper::new(443, start);
+        k.main(Main::Status, start);
+        assert_eq!(k.page(), Page::Status);
+        k.press(start);
+        assert_eq!(k.page(), Page::Eyes);
+        let late = start + 10 * MINUTE;
+        k.work(late);
+        assert!(!k.is_on());
+        // The same again changes nothing.
+        k.main(Main::Status, late);
+        assert!(!k.is_on());
+        k.press(late);
+        assert!(k.is_on() && k.page() == Page::Status);
+    }
 
     #[test]
     fn it_becomes_dark_and_a_press_only_wakes_it() {

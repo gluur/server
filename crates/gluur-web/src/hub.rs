@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::AsFd;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -142,6 +142,21 @@ pub struct Used {
     pub control: Option<Instant>,
     /// Another number each time that somebody takes control, but not when the same user comes back soon.
     pub taken: u32,
+}
+
+/// Counts the pictures of the video and their bytes, as they come from the encoder.
+#[derive(Debug, Default)]
+pub struct Made(Mutex<(u64, u64)>);
+
+impl Made {
+    pub fn get(&self) -> (u64, u64) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, bytes: usize) {
+        let mut n = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *n = (n.0 + 1, n.1 + bytes as u64);
+    }
 }
 
 /// Why a page does not use WebRTC.
@@ -461,6 +476,7 @@ pub struct Hub {
     group: usize,
     /// Pages that watch.
     watching: usize,
+    pub made: Arc<Made>,
 }
 
 enum Happened {
@@ -509,6 +525,7 @@ impl Hub {
             crypto,
             group: if groups { PACKETS } else { 1 },
             watching: 0,
+            made: Arc::default(),
         })
     }
 
@@ -1152,6 +1169,7 @@ impl Hub {
 
     fn picture(&mut self, p: Picture, now: Instant) {
         self.last_picture = now;
+        self.made.add(p.data.len());
         if p.complete {
             self.last_complete = Some(now);
             // Who still needs one asks again.

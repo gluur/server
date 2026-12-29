@@ -1113,7 +1113,8 @@ async fn go_back(
 /// When the tiny screen on the device turns off, in minutes. 0 is never.
 async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
     let p = &app.panel;
-    let info = json!({ "possible": p.is_possible(), "button": p.button, "touch": p.touch, "minutes": p.dark().minutes(), "works": p.works(), "can_press": p.can_press, "power_buttons": p.may_press() });
+    let mains: Vec<_> = p.mains().iter().map(|m| m.name()).collect();
+    let info = json!({ "possible": p.is_possible(), "button": p.button, "touch": p.touch, "minutes": p.dark().minutes(), "works": p.works(), "can_press": p.can_press, "power_buttons": p.may_press(), "rotation": p.turned(), "main": p.main().name(), "mains": mains });
     Ok(Json(info).into_response())
 }
 
@@ -1122,6 +1123,10 @@ async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Respons
 struct NewScreen {
     minutes: Option<u8>,
     power_buttons: Option<bool>,
+    /// Degrees clockwise: 0, 90, 180 or 270.
+    rotation: Option<u16>,
+    /// The page that comes first.
+    main: Option<String>,
     /// Turn it on now. There is no way to turn it off.
     #[serde(default)]
     on: bool,
@@ -1136,13 +1141,43 @@ async fn new_screen(
         return Err(Refusal(StatusCode::CONFLICT, "no-screen", None));
     }
     let wrong = Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None);
-    if b.minutes.is_none() && b.power_buttons.is_none() && !b.on {
+    if b.minutes.is_none()
+        && b.power_buttons.is_none()
+        && b.rotation.is_none()
+        && b.main.is_none()
+        && !b.on
+    {
         return Err(wrong);
     }
     let dark = match b.minutes.map(Dark::from_minutes) {
         Some(None) => return Err(wrong),
         d => d.flatten(),
     };
+    let turn = match b.rotation.map(crate::panel::quarters) {
+        Some(None) => return Err(wrong),
+        t => t.flatten(),
+    };
+    let find = |m: &String| app.panel.mains().iter().find(|p| p.name() == m);
+    let main = match b.main.as_ref().map(find) {
+        Some(None) => return Err(wrong),
+        m => m.flatten(),
+    };
+    if let Some(main) = main {
+        let saved = app.panel.set_main(*main);
+        saved.map_err(|_| Refusal::from(Denied::Storage))?;
+        who.log(&format!(
+            "makes `{}` the main page on the screen of the device",
+            main.name()
+        ));
+    }
+    if let Some(quarters) = turn {
+        let saved = app.panel.turn(quarters);
+        saved.map_err(|_| Refusal::from(Denied::Storage))?;
+        who.log(&format!(
+            "turns the picture on the screen of the device to {} degrees",
+            app.panel.turned()
+        ));
+    }
     if let Some(on) = b.power_buttons {
         if !app.panel.can_press {
             return Err(Refusal(StatusCode::CONFLICT, "no-touch", None));

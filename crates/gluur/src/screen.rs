@@ -13,13 +13,14 @@ use gluur_core::board::{DeviceButton, Touch, TouchPanel};
 use gluur_core::handoff::{self, ToRole};
 use gluur_core::link::{self, Inbox};
 use gluur_core::power::Press;
-use gluur_core::screen::{FromScreen, Place, Seen, monotonic};
-use gluur_screen::{Keeper, Light, Scene, Touched};
+use gluur_core::screen::{FromScreen, Place, Seen, ToScreen, monotonic};
+use gluur_screen::{Keeper, Light, Sheet, Touched};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use tiny_screen::{Colors, Display, Mono, Panel, Turn};
+use tiny_screen::{Canvas, Colors, Display, Mono, Panel, Turn};
 
 use crate::Options;
 use crate::sandbox::{self, Role};
+use crate::vitals::Meter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wiring {
@@ -76,6 +77,15 @@ pub enum Picture {
     Colors(Colors),
 }
 
+impl Picture {
+    fn turned(&self, turn: Turn) -> Self {
+        match self {
+            Picture::Mono(m) => Picture::Mono(m.turned(turn)),
+            Picture::Colors(c) => Picture::Colors(c.turned(turn)),
+        }
+    }
+}
+
 pub enum AnyDisplay {
     Tiny(Box<dyn Display<Picture = Mono>>),
     Colors(Box<dyn Display<Picture = Colors>>),
@@ -116,6 +126,7 @@ pub struct Parts {
     pub fingers: Option<Fingers>,
     /// It is a touch screen with colours.
     pub colors: bool,
+    pub meter: Option<Meter>,
 }
 
 /// A touch screen, and how a place on its glass becomes one in the picture.
@@ -123,6 +134,8 @@ pub struct Fingers {
     panel: Box<dyn TouchPanel>,
     glass: (i32, i32),
     turn: Turn,
+    /// What an administrator turned on top of that, on a picture of this size.
+    more: (Turn, (u16, u16)),
 }
 
 impl Fingers {
@@ -130,6 +143,8 @@ impl Fingers {
         Ok(self.panel.next()?.map(|t| match t {
             Touch::At(x, y) => {
                 let (x, y) = self.turn.point((x, y), self.glass);
+                let (turn, (w, h)) = self.more;
+                let (x, y) = turn.point((x, y), (w.into(), h.into()));
                 Touch::At(x, y)
             }
             t => t,
@@ -154,6 +169,7 @@ pub fn open(options: &Options) -> Option<Parts> {
                     panel,
                     glass: (g.glass.0.into(), g.glass.1.into()),
                     turn: g.turn,
+                    more: (Turn::No, (0, 0)),
                 })
             });
             let size = glass.as_ref().map_or(g.size, |g| match g.turn {
@@ -166,6 +182,8 @@ pub fn open(options: &Options) -> Option<Parts> {
                 button: None,
                 fingers,
                 colors: true,
+                // A simulated board shows the same everywhere.
+                meter: (!options.is_simulated()).then(Meter::open),
             });
         }
     };
@@ -180,6 +198,7 @@ pub fn open(options: &Options) -> Option<Parts> {
         button: button.and_then(|b| b.map_err(|e| there("button for the display", e)).ok()),
         fingers: None,
         colors: false,
+        meter: None,
     })
 }
 
@@ -329,6 +348,8 @@ const RETRY: Duration = Duration::from_secs(10);
 const LONGEST: Duration = Duration::from_secs(300);
 /// The page that says for how long somebody has control becomes old.
 const MINUTES: Duration = Duration::from_secs(10);
+/// How often the device looks at its own temperature and so on, for the graphs. They go on while the screen is dark.
+const MEASURE: Duration = Duration::from_secs(2);
 
 /// Not as bright as it can be: at night it stands beside somebody. JetKVM and Luckfox begin with a quarter and a third.
 const BRIGHT: u8 = 80;
@@ -338,9 +359,9 @@ const DIM: u8 = 16;
 enum Brain {
     Tiny(Keeper),
     Colors {
-        touched: Touched,
+        touched: Box<Touched>,
         /// Drawing takes longer than to find out that nothing is new.
-        last: Option<Box<(Scene, Colors)>>,
+        last: Option<Box<(Sheet, Colors)>>,
     },
 }
 
@@ -367,12 +388,16 @@ impl Brain {
         match self {
             Brain::Tiny(k) => Picture::Mono(gluur_screen::draw(k, w, h, now)),
             Brain::Colors { touched, last } => {
-                let scene = touched.scene(now);
+                let sheet = touched.sheet(now);
                 let picture = match last.take() {
-                    Some(l) if l.0 == scene => l.1,
-                    _ => gluur_screen::paint(&scene, w, h),
+                    Some(l)
+                        if l.0 == sheet && (l.1.width(), l.1.height()) == (w.into(), h.into()) =>
+                    {
+                        l.1
+                    }
+                    _ => gluur_screen::show(&sheet, w, h),
                 };
-                *last = Some(Box::new((scene, picture.clone())));
+                *last = Some(Box::new((sheet, picture.clone())));
                 Picture::Colors(picture)
             }
         }
@@ -406,6 +431,14 @@ impl Brain {
         }
     }
 
+    /// The picture has this size from now on.
+    fn resized(&mut self, size: (u16, u16), now: Instant) {
+        match self {
+            Brain::Tiny(k) => k.show_now(now),
+            Brain::Colors { touched, .. } => touched.resized(size, now),
+        }
+    }
+
     fn seen(&mut self, seen: Seen, first: bool, now: Instant) {
         match self {
             Brain::Tiny(k) => k.seen(seen, first, now),
@@ -417,7 +450,10 @@ impl Brain {
 /// Brings the display to what it should show.
 struct Shown {
     display: Option<AnyDisplay>,
+    /// Of the display.
     size: (u16, u16),
+    /// How an administrator turned the picture on it.
+    turn: Turn,
     /// `None`: not known.
     on: Option<bool>,
     picture: Option<Picture>,
@@ -435,6 +471,7 @@ impl Shown {
             works: display.is_none().then_some(false),
             display,
             size,
+            turn: Turn::No,
             on: None,
             picture: None,
             light: Light::Off,
@@ -449,11 +486,12 @@ impl Shown {
         }
         let Some(d) = &mut self.display else { return };
         let light = brain.light(now);
-        let picture = (light != Light::Off).then(|| brain.picture(self.size, now));
+        let picture = (light != Light::Off).then(|| brain.picture(self.turn.size(self.size), now));
         let is = self.on == Some(picture.is_some());
         if is && self.light == light && self.picture == picture {
             return;
         }
+        let turn = self.turn;
         let levels = matches!(d, AnyDisplay::Colors(_));
         let (on, shown, was) = (&mut self.on, &mut self.picture, &mut self.light);
         let mut change = || -> io::Result<()> {
@@ -467,7 +505,10 @@ impl Shown {
             }
             if let Some(p) = &picture {
                 if shown.as_ref() != Some(p) {
-                    d.show(p)?;
+                    match turn {
+                        Turn::No => d.show(p)?,
+                        t => d.show(&p.turned(t))?,
+                    }
                 }
                 if *on != Some(true) {
                     d.power(true)?;
@@ -496,6 +537,11 @@ impl Shown {
         }
     }
 
+    fn turn(&mut self, turn: Turn) {
+        // What is there now is another picture, also if both look the same.
+        (self.turn, self.picture) = (turn, None);
+    }
+
     /// Somebody is there, so try at once.
     fn hurry(&mut self) {
         self.next_try = None;
@@ -511,7 +557,7 @@ impl Shown {
 
 struct Web {
     socket: UnixStream,
-    inbox: Inbox<Seen>,
+    inbox: Inbox<ToScreen>,
     first: bool,
     told: Option<bool>,
 }
@@ -537,7 +583,7 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
     let keeper = Keeper::new(port, start).with_minute(options.screen_minute);
     let mut brain = if parts.colors {
         Brain::Colors {
-            touched: Touched::new(keeper, parts.size, start),
+            touched: Box::new(Touched::new(keeper, parts.size, start)),
             last: None,
         }
     } else {
@@ -548,8 +594,16 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
     let mut button = parts.button;
     let mut fingers = parts.fingers;
     let mut web: Option<Web> = None;
+    let mut meter = parts.meter;
+    let mut measure = start;
     loop {
         let now = Instant::now();
+        if let (Some(m), Brain::Colors { touched, .. }) = (&mut meter, &mut brain)
+            && now >= measure
+        {
+            touched.measured(m.read(now));
+            measure = now + MEASURE;
+        }
         let press = brain.work(now);
         ask(&mut web, press);
         shown.work(&mut brain, now);
@@ -565,6 +619,10 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
         let next = match shown.next_try {
             Some(t) => Some(t),
             None => brain.next(now),
+        };
+        let next = match (&meter, next) {
+            (None, n) => n,
+            (Some(_), n) => Some(n.map_or(measure, |n| n.min(measure))),
         };
         let timeout = next.map(|t| {
             // A little later, so that the time is really over.
@@ -641,8 +699,27 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
             let mut gone = !matches!(w.inbox.fill(&mut w.socket), Ok(true));
             loop {
                 match w.inbox.next() {
-                    Ok(Some(seen)) => {
+                    Ok(Some(ToScreen::Seen(seen))) => {
                         brain.seen(seen, std::mem::take(&mut w.first), now);
+                    }
+                    Ok(Some(ToScreen::Facts(facts))) => {
+                        if let Brain::Colors { touched, .. } = &mut brain {
+                            touched.facts(facts);
+                        }
+                    }
+                    Ok(Some(ToScreen::Main(main))) => match &mut brain {
+                        Brain::Tiny(k) => k.main(main, now),
+                        Brain::Colors { touched, .. } => touched.main(main, now),
+                    },
+                    Ok(Some(ToScreen::Turn(n))) => {
+                        let turn = Turn::clockwise(n);
+                        if turn != shown.turn {
+                            shown.turn(turn);
+                            if let Some(f) = &mut fingers {
+                                f.more = (turn, shown.size);
+                            }
+                            brain.resized(turn.size(shown.size), now);
+                        }
                     }
                     Ok(None) => break,
                     Err(e) => {
@@ -870,7 +947,7 @@ fn test_colors(seconds: u64, options: &Options) -> io::Result<bool> {
         // A blink.
         let at = now + Duration::from_millis(4700 + 15 * i);
         let mut scene = touched.scene(at);
-        if let Scene::Main { face, .. } = &mut scene {
+        if let gluur_screen::Scene::Main { face, .. } = &mut scene {
             (face.mood, face.lids) = (gluur_screen::Mood::Awake, (i % 9) as u8);
         }
         display.show(&Picture::Colors(gluur_screen::paint(&scene, w, h)))?;

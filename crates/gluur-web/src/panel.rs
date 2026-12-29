@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gluur_core::card;
 use gluur_core::link::{Inbox, encode};
 use gluur_core::power::Computer;
-use gluur_core::screen::{Dark, FromScreen, Keys, Seen, Setup, monotonic};
+use gluur_core::screen::{
+    Dark, Facts, FromScreen, Keys, Main, Seen, Setup, Space, ToScreen, monotonic,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -18,7 +21,7 @@ use tokio::sync::{mpsc, watch};
 use crate::App;
 use crate::files;
 use crate::hub::ToHub;
-use crate::import::{SCREEN, SCREEN_KEYS, dark_text, keys_text};
+use crate::import::{SCREEN, SCREEN_KEYS, SCREEN_MAIN, SCREEN_TURN, dark_text, keys_text};
 
 /// Whether there is a user can change without a message, so look from time to time.
 const LOOK: Duration = Duration::from_secs(1);
@@ -39,6 +42,12 @@ pub struct Panel {
     pub can_press: bool,
     keys: watch::Sender<bool>,
     dark: watch::Sender<Dark>,
+    turn_file: PathBuf,
+    /// In quarters clockwise.
+    turn: watch::Sender<u8>,
+    main: watch::Sender<Main>,
+    /// For the free space in it.
+    folder: PathBuf,
     /// `None`: it has not said yet.
     works: watch::Sender<Option<bool>>,
     /// Numbers that only have to change.
@@ -63,9 +72,19 @@ impl Panel {
         let file = folder.join(SCREEN);
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let dark = text.trim().parse().ok().and_then(Dark::from_minutes);
+        let turn_file = folder.join(SCREEN_TURN);
+        let turn = std::fs::read_to_string(&turn_file).unwrap_or_default();
+        let turn = turn.trim().parse().ok().and_then(quarters);
+        let main = std::fs::read_to_string(folder.join(SCREEN_MAIN)).unwrap_or_default();
+        let mains = mains(touch);
+        let main = mains.iter().find(|m| m.name() == main.trim());
         let (links, new) = mpsc::channel(4);
         let panel = Panel {
             file,
+            turn_file,
+            turn: watch::channel(turn.unwrap_or(0)).0,
+            main: watch::channel(*main.unwrap_or(&mains[0])).0,
+            folder: folder.to_owned(),
             possible,
             button,
             touch,
@@ -110,6 +129,36 @@ impl Panel {
         Ok(())
     }
 
+    /// In degrees clockwise.
+    pub fn turned(&self) -> u16 {
+        90 * u16::from(*self.turn.borrow())
+    }
+
+    pub fn turn(&self, quarters: u8) -> io::Result<()> {
+        files::save(
+            &self.turn_file,
+            format!("{}\n", 90 * u16::from(quarters)).as_bytes(),
+        )?;
+        self.turn.send_replace(quarters);
+        Ok(())
+    }
+
+    /// The pages that can come first.
+    pub fn mains(&self) -> &'static [Main] {
+        mains(self.touch)
+    }
+
+    pub fn main(&self) -> Main {
+        *self.main.borrow()
+    }
+
+    pub fn set_main(&self, main: Main) -> io::Result<()> {
+        let text = format!("{}\n", main.name());
+        files::save(&self.folder.join(SCREEN_MAIN), text.as_bytes())?;
+        self.main.send_replace(main);
+        Ok(())
+    }
+
     /// Somebody has logged in. A person at the device may want to know that.
     pub fn login(&self) {
         self.logins.send_modify(|n| *n = n.wrapping_add(1));
@@ -123,6 +172,85 @@ impl Panel {
     /// A new link. If it cannot be taken now, the role goes on without us.
     pub fn connected(&self, role: UnixStream) {
         let _ = self.links.try_send(role);
+    }
+}
+
+/// All screens that people can touch have colours.
+fn mains(touch: bool) -> &'static [Main] {
+    if touch { Main::COLORS } else { Main::TINY }
+}
+
+/// From degrees.
+pub fn quarters(degrees: u16) -> Option<u8> {
+    (degrees < 360 && degrees.is_multiple_of(90)).then_some((degrees / 90) as u8)
+}
+
+/// How often the free space is looked at.
+const SPACE: Duration = Duration::from_secs(10);
+
+/// The free space for the images and for the settings.
+#[derive(Default)]
+struct Spaces {
+    images: Option<Space>,
+    settings: Option<Space>,
+}
+
+/// It can take long if a card is broken, so it must not run beside the video.
+fn spaces(images: Option<PathBuf>, settings: PathBuf, on: Option<card::Place>) -> Spaces {
+    let of = |p: PathBuf, card| {
+        let s = rustix::fs::statvfs(&p).ok()?;
+        let size = |blocks: u64| {
+            u32::try_from(blocks.saturating_mul(s.f_frsize) / 1_000_000).unwrap_or(u32::MAX)
+        };
+        Some(Space {
+            card,
+            free: size(s.f_bavail),
+            all: size(s.f_blocks),
+        })
+    };
+    let card = match on {
+        Some(card::Place::Card) => Some(true),
+        Some(card::Place::Device) => Some(false),
+        _ => None,
+    };
+    Spaces {
+        images: images.and_then(|p| of(p, card)),
+        // They are never on a card if there is another place.
+        settings: of(settings, on.map(|_| false)),
+    }
+}
+
+/// What the video did since the last time.
+struct Count {
+    at: Instant,
+    pictures: u64,
+    bytes: u64,
+}
+
+fn facts(app: &App, before: &mut Count, spaces: &Spaces) -> Facts {
+    let (pictures, bytes) = app.made.get();
+    let now = Instant::now();
+    let time = now.saturating_duration_since(before.at).as_millis().max(1) as u64;
+    let rate = |new: u64, old: u64, of: u64| (new.saturating_sub(old) * of + time / 2) / time;
+    let made = (
+        rate(pictures, before.pictures, 1000),
+        rate(bytes, before.bytes, 8),
+    );
+    *before = Count {
+        at: now,
+        pictures,
+        bytes,
+    };
+    let desk = app.desk.borrow();
+    let drive = desk.drive.as_ref().and_then(|d| d.inserted.as_ref());
+    Facts {
+        pictures: made.0.try_into().unwrap_or(u16::MAX),
+        kilobits: made.1.try_into().unwrap_or(u32::MAX),
+        usb: desk.usb,
+        locks: desk.locks,
+        images: spaces.images,
+        settings: spaces.settings,
+        drive: drive.map_or(String::new(), |(i, _)| i.name().to_owned()),
     }
 }
 
@@ -198,9 +326,53 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
         let (mut used, mut dark) = (app.used.clone(), app.panel.dark.subscribe());
         let (mut keys, mut update) = (app.panel.keys.subscribe(), app.updates.progress.subscribe());
         let (mut logins, mut wanted) = (app.panel.logins.subscribe(), app.panel.wanted.subscribe());
+        let mut turn = app.panel.turn.subscribe();
+        let mut main = app.panel.main.subscribe();
         let mut told = None;
+        let mut told_main = None;
+        let mut told_turn = None;
+        let mut told_facts = None;
+        let (pictures, bytes) = app.made.get();
+        let mut count = Count {
+            at: Instant::now(),
+            pictures,
+            bytes,
+        };
+        let mut space = Spaces::default();
+        let mut looked: Option<Instant> = None;
         let mut out = Vec::new();
         loop {
+            let quarters = *turn.borrow_and_update();
+            if told_turn != Some(quarters) {
+                out.clear();
+                encode(&ToScreen::Turn(quarters), &mut out);
+                to.write_all(&out).await?;
+                told_turn = Some(quarters);
+            }
+            let first = *main.borrow_and_update();
+            if told_main != Some(first) {
+                out.clear();
+                encode(&ToScreen::Main(first), &mut out);
+                to.write_all(&out).await?;
+                told_main = Some(first);
+            }
+            if app.panel.touch && (told_facts.is_none() || count.at.elapsed() >= LOOK) {
+                if looked.is_none_or(|t| t.elapsed() >= SPACE) {
+                    let images = app.images.place();
+                    let settings = app.panel.folder.clone();
+                    let on = app.system.state().and_then(|s| s.card).map(|c| c.on);
+                    let look = tokio::task::spawn_blocking(move || spaces(images, settings, on));
+                    space = look.await.unwrap_or_default();
+                    looked = Some(Instant::now());
+                }
+                let new = facts(app, &mut count, &space);
+                if told_facts.as_ref() != Some(&new) {
+                    out.clear();
+                    encode(&ToScreen::Facts(new.clone()), &mut out);
+                    to.write_all(&out).await?;
+                    told_facts = Some(new);
+                }
+            }
             let new = now(app);
             if told.as_ref() != Some(&new) {
                 let seconds = |t: Instant| t.elapsed().as_secs().try_into().unwrap_or(u32::MAX);
@@ -209,7 +381,7 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                     ..new.seen
                 };
                 out.clear();
-                encode(&seen, &mut out);
+                encode(&ToScreen::Seen(seen), &mut out);
                 to.write_all(&out).await?;
                 told = Some(new);
             }
@@ -222,6 +394,8 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                 Ok(()) = update.changed() => {}
                 Ok(()) = logins.changed() => {}
                 Ok(()) = wanted.changed() => {}
+                Ok(()) = turn.changed() => {}
+                Ok(()) = main.changed() => {}
                 () = tokio::time::sleep(LOOK) => {}
             }
         }
@@ -278,6 +452,22 @@ mod tests {
         for junk in ["2", "-1", "x", ""] {
             std::fs::write(folder.join(SCREEN), junk).unwrap();
             assert_eq!(load().dark(), Dark::Five, "{junk:?}");
+        }
+        assert_eq!(load().turned(), 0);
+        assert_eq!(load().main(), Main::Face);
+        for m in Main::COLORS {
+            load().set_main(*m).unwrap();
+            assert_eq!(load().main(), *m);
+        }
+        std::fs::write(folder.join(SCREEN_MAIN), "address").unwrap();
+        assert_eq!(load().main(), Main::Face);
+        for q in 0..4 {
+            load().turn(q).unwrap();
+            assert_eq!(load().turned(), 90 * u16::from(q));
+        }
+        for junk in ["45", "360", "-90", "x"] {
+            std::fs::write(folder.join(SCREEN_TURN), junk).unwrap();
+            assert_eq!(load().turned(), 0, "{junk:?}");
         }
         assert!(!load().may_press());
         load().allow_press(true).unwrap();
