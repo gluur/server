@@ -13,7 +13,7 @@ The computer chooses the size of its screen, and it changes that while it starts
 | 1366 × 768 | No | No | Yes |
 | Larger than 1920 × 1080 | No | No | No |
 
-This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. It was not tried on the PCIe card with other sizes than 1920 × 1080.
+This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. That was with Linux 5.10. With Linux 7.3, which the images have since 0.1.0-rc.4, only 1920 × 1080 was tried on a device.
 
 On the NanoKVM boards, a width that does not suit the capture driver gives a slanted picture, and nothing in the device notices that. So the server never uses such a size. It knows the capture driver of Gluur by the text `nanokvm-vi-yuv-stride-v2` in `/sys/module/soph_vi/version`.
 

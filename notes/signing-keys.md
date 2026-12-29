@@ -1,7 +1,7 @@
 # The keys that sign releases
 
-**Only the owner makes these keys and has them.** They are never given to a program of this project, a build machine or an assistant, and never put into the repository.
-The owner made the two on 2026-12-27. Their public halves are built in, and are in `crates/gluur-update/keys/`. No release was signed with them yet.
+**The project signs a release only after the maintainer approved it.** The keys are never on a build machine and never in a repository.
+Both were made on 2026-12-27. Their public halves are built in, and are in `crates/gluur-update/keys/`. The public updates are signed.
 
 | Key | Fingerprint, as `gluur-sign public` prints it |
 |---|---|
@@ -14,8 +14,10 @@ There are two, both ECDSA with P-384:
 
 | Key | Where | For |
 |---|---|---|
-| daily | on the owner's computer with a passphrase, or in a hardware token | each release |
-| offline | on two USB sticks or a second token, in different places, never on a computer with a network | when the daily one is lost or stolen |
+| daily | with the maintainer, not on a build machine | each release |
+| offline | never on a computer with a network, with a copy in another place | when the daily one is lost or stolen |
+
+A hardware token is the safest place for the daily key, because the key cannot leave it. In a file it needs a long passphrase.
 
 A device accepts an update that one of the two signed. So whoever has either of them can put a program with full rights on every device whose owner installs it.
 

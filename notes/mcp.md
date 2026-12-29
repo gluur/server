@@ -78,4 +78,4 @@ In a browser: turning on, making and removing a token.
 `gluur-peep <address:port> screenshots <name>` does the same with a device, without input, and says how long each picture took. With `watch` behind it, it also says what a viewer notices. In the virtual machines (`tools/test-root.sh`) it
 runs with the real users and filters of the roles, also on RISC-V.
 
-Not tested: a picture of the real encoder, how long it takes on the board, an agent that does a whole task, and a real client with version 2026-07-28.
+An agent connected to a NanoKVM and it worked (2026-12). Not measured: how long a picture takes there. Not tested: a real client with version 2026-07-28.

@@ -29,7 +29,7 @@ If nothing gives the line of the fan a level, the server says so in the log when
 ## What works differently
 
 - **Video:** at most 1920 × 1080 with 30 pictures per second, or 1280 × 720 with 60. The hardware of a V4 can receive more.
-- **Display:** it has no button. It turns on when the device starts, when its address changes, and when somebody takes control.
+- **Display:** it has no button. It turns on when the device starts and when something changes, see [when it is on](screen.md#when-it-is-on).
 - **USB:** the server switches the USB connection to the computer on at the start and leaves it on.
 
 ## Facts and sources

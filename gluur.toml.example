@@ -58,6 +58,14 @@
 #hostname = "kvm-1"
 
 
+# ---- The clock ----
+# Normally the device asks pool.ntp.org for the time. You can name up to 4 other servers. With automatic = false it asks none.
+
+#[time]
+#automatic = true
+#servers = ["0.pool.ntp.org", "192.0.2.1"]
+
+
 # ---- The small screen on the device ----
 # It turns off after so many minutes: 1, 5, 15 or 60, or "never". The button on the device turns it on again. A picture that stays for a long
 # time burns into such a screen.

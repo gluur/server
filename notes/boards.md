@@ -24,6 +24,7 @@ A board is the hardware on which the server runs. Everything that depends on it 
 | `crypto` | A chip that protects video packets | The processor does it |
 | `firmware` | A file that a driver reads in the name of the video role | Nothing is copied |
 | `video_user` | Another program that uses the video hardware | The server does not look for one |
+| `systems` | Two complete systems, so that an update can replace the whole system. See [system updates](system-updates.md) | Updates of the server alone |
 
 The traits `VideoSource`, `PowerButtons`, and `DeviceButton` are in `crates/gluur-core/src/board.rs`.
 
@@ -45,7 +46,7 @@ The USB keyboard, mouse, and drive need no code for a board. They use the USB ga
 for video, keyboard, mouse, drive, network and the two systems. `has_power` is false and it has no display, so no process for a display starts and no line for buttons is opened,
 even if it is there. `sim-lite` is the same for the simulator.
 
-Nobody has tried it on a Lite. Tested: with `sim-lite` in `crates/gluur/tests/lite.rs` and in a browser, and `nanokvm-lite` in the virtual machine of `tools/test-hands.sh`, where the
+It is tested with `sim-lite` in `crates/gluur/tests/lite.rs` and in a browser, and `nanokvm-lite` in the virtual machine of `tools/test-hands.sh`, where the
 lines for the buttons are there and stay as they are.
 
 ## Raspberry Pi
