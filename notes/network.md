@@ -42,7 +42,7 @@ Open: whether our use of `wpa_supplicant` works with these two drivers. No hardw
 
 ## Not possible yet
 
-IPv6 with fixed addresses, VLANs, networks with a user name (802.1X), several known wireless networks, an own access point, and changing the host name.
+IPv6 with fixed addresses, VLANs, networks with a user name (802.1X), several known wireless networks, and an own access point. The name of the device has a part of its own, see [hostname.md](hostname.md).
 
 ## Tests
 

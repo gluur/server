@@ -1,7 +1,9 @@
 # Updates of the whole system
 
-Date: 2026-12-27. **No real board ran this yet.** `board-sim` and `board-sg2002` implement `TwoSystems`. The one for the SG2002 (NanoKVM Cube and PCIe) ran in a virtual machine only,
-with the driver for a real SD card. Other boards, and cards with another layout, offer updates of the server alone, as before.
+**On devices, until 2026-12-29:** updates of the system started and stayed on a NanoKVM, also one that the button got from GitHub (0.1.0-rc.4 to rc.5). The watchdog restarted a
+system that hung. Not tried there: a new system that fails and goes back, and an update of the server alone.
+
+`board-sim` and `board-sg2002` implement `TwoSystems`. Other boards, and cards with another layout, offer updates of the server alone, as before.
 
 The card has two complete systems, A and B. An update overwrites the one that does not run. The device starts it once. When its server has started cleanly,
 it stays, and nobody has to log in. If not, the device restarts into the one before. For updates of the server alone, see `milestone-6.md`.
@@ -287,4 +289,4 @@ Linux. The boot loader is `tools/card.py`, written from the description of the m
 the power. In a VM with two systems, four of these failures and then an update up to the trial. In another VM, on 2026-12-28, the public file of 0.1.0-rc.3 from the real GitHub:
 the 28 MB took 15 seconds with the checks and the writing, and what was written is what the file has. `tools/test-systems.sh github VERSION` does that again.
 
-**Not tested:** the daily look at the real site; any real card, boot loader, guard or restart; the time that an update needs on a card; a card that lies about what it has stored.
+**Not tested:** the daily look at the real site; on a device, a new system that fails; a card that lies about what it has stored.

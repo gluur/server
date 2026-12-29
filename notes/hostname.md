@@ -72,4 +72,4 @@ Only administrators. Programs with a token cannot. The log says who did it, and 
 
 ## Tests
 
-`gluur-core/src/hostname.rs`, `cert.rs`, `crates/gluur/tests/hostname.rs`, and the page in a browser that goes from the old address to the new one, with a passkey. The part of the system is a script there. The real one is not tested here.
+`gluur-core/src/hostname.rs`, `cert.rs`, `crates/gluur/tests/hostname.rs`, and the page in a browser that goes from the old address to the new one, with a passkey. The part of the system is a script there. With the image of 0.1.0-rc.6 the name was changed in the page of a NanoKVM, and that worked.

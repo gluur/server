@@ -1,5 +1,7 @@
 # USB device, virtual drive and power buttons on real boards
 
+**Since then** keyboard, mouse and drive work on a NanoKVM, also with a Mac. The power buttons were not tried on a computer yet. The rest of this page is from the day before that.
+
 Date: 2026-12-25, after `s8-host-control.md`. **No device was touched.** The program for the card ran in a virtual machine; what was real there and
 what was not is at the end.
 
@@ -7,7 +9,7 @@ what was not is at the end.
 
 | Option | Without it |
 |---|---|
-| `--usb-id 1234:abcd` | no USB device: no keyboard, mouse and drive, and the log says so. Everything else works. There is no default, because the owner has not decided on numbers |
+| `--usb-id 1234:abcd` | no USB device: no keyboard, mouse and drive, and the log says so. Everything else works. There is no default, because the project has no number of its own. The images for the NanoKVM set `1d6b:0104` |
 | `--images <folder>` | images are in `<state>/web/images`. The folder must be empty or ours, and its file system must know users, so not exFAT |
 | `--key-pace <ms>` | 5 ms from one keyboard report to the next. On the Cube, Linux lost none of 2000 letters with 5, 2 and 0 ms; a BIOS was not tested |
 | `--video off` | the video hardware is used. With `off` it is left alone, for tests of the other parts |

@@ -9,6 +9,7 @@ A window over the picture, with a menu on the left and one page for each part:
 | Users | `#settings/users` | users and their permissions | `users` |
 | AI agents | `#settings/agents` | the switch, tokens for programs | everybody; only `settings` turns it on |
 | Network | `#settings/network` | cable and Wi-Fi | `settings` |
+| Time | `#settings/time` | the clock of the device, and the time servers | `settings` |
 | Device | `#settings/device` | name, screen on the device, SSH and its keys, certificate | `settings`; the name and SSH only administrators |
 | Updates | `#settings/updates` | version, installing, looking for updates, going back | `updates` |
 

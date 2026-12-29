@@ -81,16 +81,20 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 |---|---|---|
 | NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [`gluur/gluur`](https://github.com/gluur/gluur/tree/main/soc/sg200x) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
-| NanoKVM Lite (never tried) | `nanokvm-lite` | The same. Without power buttons and display |
+| NanoKVM Lite | `nanokvm-lite` | The same. Without power buttons and display |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
+| JetKVM and Luckfox PicoKVM (in development, never tried) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
+| GL.iNet Comet PoE (in development, never tried) | `comet-poe` | A Linux system with open drivers for the video. See [the notes](notes/boards.md#glinet-comet-poe) |
 
 No HDMI HAT, capture stick, or power button has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
 
 > [!CAUTION]
 > Until somebody has done the setup, everybody who can open the page can become the administrator. To prevent that, put an `[admin]` part in `gluur.toml` before the first start. See [First settings from the card](notes/import.md).
 
-For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. For a NanoKVM that already runs Gluur, there are signed [update files](https://gluur.github.io/updates/). For a first installation, [build the SD card image](https://github.com/gluur/gluur/blob/main/BUILDING.md) and follow the page of your [device](https://gluur.github.io/docs/hardware/). To list all commands and options, run `cargo run -p gluur -- --help`.
+For a NanoKVM, write the SD card image from the [releases of `gluur/gluur`](https://github.com/gluur/gluur/releases), and follow the page of your [device](https://gluur.github.io/docs/hardware/). A NanoKVM that already runs Gluur gets new versions with a button in its settings, or from signed [update files](https://gluur.github.io/updates/).
+
+For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. The package 0.1.0-dev.5 under [Releases](https://github.com/gluur/server/releases) is older: it knows no PiKVM, no power buttons, and no display. To list all commands and options, run `cargo run -p gluur -- --help`.
 
 ## Connecting an AI agent
 
@@ -113,24 +117,27 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 
 | Part | Tested on a device | Tested with the simulator or in a virtual machine |
 |---|---|---|
-| Video, 1920 × 1080 | Yes, on both NanoKVM boards | Yes |
-| Video in other screen sizes | Yes, 17 more sizes on the Cube | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
+| Video, 1920 × 1080 | Yes, on the NanoKVM | Yes |
+| Video in other screen sizes | 17 more sizes on a NanoKVM with Linux 5.10. Not yet with Linux 7.3, which the images have now | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
-| Keyboard, mouse, and drive | Yes, on the Cube | Yes |
+| Keyboard, mouse, and drive | Yes, on the NanoKVM | Yes |
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins, and with a simulated ATX board of the JetKVM |
 | Memory card of a device with storage of its own | No | Yes, in a virtual machine for ARM with 32 bits |
 | Network settings and Wi-Fi | No | Yes |
-| Updates of the server and the way back | No | Yes, with test keys |
-| Updates of the whole system and the way back | No | Yes, with test keys |
-| Looking for updates | No | Yes, with a simulated site |
-| Installing an update with one button | No | Yes, with a simulated GitHub, and once with the public file of 0.1.0-rc.3 |
-| Screen on the device and its button | No | Yes, with a simulated display on a simulated bus. The touch screens with colours only in the simulator |
+| Name of the device, SSH and its keys, in the page | Yes, on the NanoKVM | Yes |
+| AI agents | Yes, on the NanoKVM | Yes |
+| Updates of the whole system, also with one button | Yes, on the NanoKVM | Yes, with test keys |
+| Going back to the system before | No | Yes, with test keys |
+| Updates of the server alone and the way back | No | Yes, with test keys |
+| Looking for updates every day | No | Yes, with a simulated site |
+| Tiny display on the device | Yes, on the NanoKVM | Yes, with a simulated display on a simulated bus |
+| Touch screen with colours | No | Yes, in the simulator |
 | Passkeys | No | Yes, with a simulated security key |
 
 These limits are known:
 
 - The largest screen size is 1920 × 1080. With a size that does not work, such as 1366 × 768 on the NanoKVM boards, the page says what to change. See [screen sizes](notes/sizes.md).
-- The project has no USB vendor and product number yet. Without `--usb-id`, the computer sees no keyboard, mouse, or drive.
+- The project has no USB vendor and product number of its own yet. The images for the NanoKVM set one that many devices share. Elsewhere, the computer sees no keyboard, mouse, or drive without `--usb-id`.
 
 ## Project structure
 

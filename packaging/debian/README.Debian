@@ -92,7 +92,7 @@ still, and the device can become too hot: then it gets slow, and it may wear out
 turn the device off.
 
 The pins for power, reset and the power light are known, so they need no options. The device has no button for its display. It turns on when the device
-starts, when its address changes, and when somebody takes control. In the page you can also choose to leave it on.
+starts, and when something changes: somebody logs in, watches or takes control, or the address, the computer or its picture changes. In the page you can also choose to leave it on.
 
 
 Display with a button

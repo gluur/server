@@ -115,8 +115,8 @@ take the token. The good way is an own certificate for a name such as `kvm.examp
    ```
 
 2. The user compares the fingerprint with the one in **Settings**, **Device**, under **Certificate**. They must be the same, or somebody is in between.
-3. The certificate is for the name `gluur.local`, whatever the device is called. If that name does not lead to the device, the user adds a line `ADDRESS gluur.local` to the hosts file of the own computer.
-4. Start Claude Code with `NODE_EXTRA_CA_CERTS=/path/to/gluur.pem`, and use `https://gluur.local/mcp` as the address.
+3. The certificate is for the name that the device has in the network, such as `kvm-1.local`, and always for `gluur.local` too. **Settings**, **Device**, **Certificate** shows all names. If none of them leads to the device, the user adds a line `ADDRESS gluur.local` to the hosts file of the own computer.
+4. Start Claude Code with `NODE_EXTRA_CA_CERTS=/path/to/gluur.pem`, and use the address with that name, such as `https://gluur.local/mcp`.
 
 When an administrator gives the device another name, it makes a new certificate. Then do these steps again.
 

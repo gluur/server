@@ -109,4 +109,4 @@ SHA-512-crypt needs little memory, so guessing with graphics cards is much faste
 - `tools/test-root.sh`: as root in a virtual machine: owners and modes, what the program sees, and a real SSH server: a login with a key from the page, and none after it was removed.
 - In a browser: turning on with the password and with a passkey, off, a system that fails, taking the place, and adding and removing a key.
 
-Not tested: the image and a board.
+On a NanoKVM with the image of 0.1.0-rc.6, the switch and a key from the page worked. The time of the hash was not measured there.
