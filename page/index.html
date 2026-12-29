@@ -669,6 +669,9 @@
       <label for="time-servers">Time servers</label>
       <textarea id="time-servers" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="time-hint"></textarea>
       <p id="time-hint" class="hint">One name or address on each line, 4 at most.</p>
+      <div class="choice">
+        <label><input id="time-dhcp" type="checkbox"><span>Also use time servers from the router<small>If your router names time servers (DHCP), the device asks them too, 4 servers in all at most.</small></span></label>
+      </div>
       <p class="problem" role="alert"></p>
       <div class="buttons">
         <button id="time-save" class="main">Save</button>
@@ -715,6 +718,30 @@
       <p id="hostname-taken"></p>
       <p id="hostname-stay"></p>
     </div>
+  </section>
+  <section id="usb-drive" hidden>
+    <h3>USB drive</h3>
+    <p>The computer at the USB port can get the memory card as a USB drive.</p>
+    <label for="usb-drive-minutes">Close an unused drive after</label>
+    <select id="usb-drive-minutes">
+      <option value="1">1 minute</option>
+      <option value="5">5 minutes</option>
+      <option value="15">15 minutes</option>
+      <option value="60">60 minutes</option>
+      <option value="0">Off</option>
+    </select>
+    <p id="usb-drive-problem" class="problem" role="alert"></p>
+    <details>
+    <summary>Open the card as a USB drive</summary>
+    <form id="usb-drive-form">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p><strong>The device restarts and this page is away until the drive is ejected or closes.</strong> The computer at the USB port can read everything on the card, settings included. Nothing is erased.</p>
+      <label for="usb-drive-password">Your Gluur password</label>
+      <input id="usb-drive-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="main">Open the card as a USB drive</button>
+    </form>
+    </details>
   </section>
   <section id="panel" hidden>
     <h3>Screen on the device</h3>
