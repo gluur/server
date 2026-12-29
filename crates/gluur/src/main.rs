@@ -96,6 +96,8 @@ Usage: gluur run --board <name> --state <folder> [options]
                              slot. Then the browser shows it, and administrators can erase a card. See notes/card.md
   --hostname-file <file>     the system writes there which name the device has when nobody chose one; normally /run/gluur-hostname-default. Without
                              the file the name cannot be changed in the browser. See notes/hostname.md
+  --reset-file <file>        the system writes there that it can erase all settings; normally /run/gluur-factory-reset. Without the file nobody can
+                             ask for that in the browser. See notes/reset.md
   --system-version <file>    on a card or an eMMC with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -156,6 +158,8 @@ pub struct Around {
     pub card: Option<PathBuf>,
     /// There it says which name the device has when nobody chose one.
     pub hostname: PathBuf,
+    /// There it says that it can erase all settings.
+    pub reset: PathBuf,
     /// There it says which name it announces.
     pub announced: Option<PathBuf>,
 }
@@ -293,6 +297,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut time_file = PathBuf::from("/run/gluur-time");
     let mut card_file = None;
     let mut hostname_file = PathBuf::from("/run/gluur-hostname-default");
+    let mut reset_file = PathBuf::from("/run/gluur-factory-reset");
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -390,6 +395,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--time-file" => time_file = PathBuf::from(value),
             "--card-says" => card_file = Some(PathBuf::from(value)),
             "--hostname-file" => hostname_file = PathBuf::from(value),
+            "--reset-file" => reset_file = PathBuf::from(value),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -456,6 +462,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                 time: time_file,
                 card: card_file,
                 hostname: hostname_file,
+                reset: reset_file,
                 announced: name_file.clone(),
             })
         }

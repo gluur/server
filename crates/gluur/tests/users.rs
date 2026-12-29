@@ -60,6 +60,8 @@ const TABLE: &[Row] = &[
     // Only for who has everything, so none of the permissions alone is enough.
     ("get", "/api/hostname", Ok(&["everything"])),
     ("post", "/api/hostname", Ok(&["everything"])),
+    ("get", "/api/reset", Ok(&["everything"])),
+    ("post", "/api/reset", Ok(&["everything"])),
     ("get", "/api/ssh", Ok(&["everything"])),
     ("post", "/api/ssh", Ok(&["everything"])),
     ("post", "/api/ssh/confirm", Ok(&["everything"])),

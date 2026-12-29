@@ -872,6 +872,30 @@
       </div>
     </form>
   </section>
+  <section id="reset" hidden>
+    <h3>Factory reset</h3>
+    <p>Erases everything that somebody has set on this device. The computer keeps running.</p>
+    <details id="reset-part">
+    <summary>Erase all settings</summary>
+    <form id="reset-form" class="trial">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p><strong>This cannot be undone. The next person who opens the page becomes the administrator.</strong> So open it yourself as soon as the device is back.</p>
+      <ul>
+        <li>All users go, with their passwords, passkeys, login codes and tokens.</li>
+        <li>SSH goes off. Its keys and the password of root go.</li>
+        <li>The network settings go, Wi-Fi too. Without a cable you cannot reach the device any more. Its address can change.</li>
+        <li>The name, the time servers and all certificates go. Browsers warn again.</li>
+        <li>Updates of the server alone go. The system stays as it is, and brings its own version of the server.</li>
+      </ul>
+      <div class="choice"><label><input id="reset-images" type="checkbox"><span>Erase the images for the virtual disk too<small>Without this they stay, and the next administrator sees them.</small></span></label></div>
+      <p class="hint">The files are deleted, but somebody with the right tools may still find traces of them in the memory. Before you give the device away, write its card anew.</p>
+      <label for="reset-password">Your Gluur password</label>
+      <input id="reset-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="danger">Erase and restart</button>
+    </form>
+    </details>
+  </section>
   </div>
 
   <div id="page-updates" class="page" hidden>

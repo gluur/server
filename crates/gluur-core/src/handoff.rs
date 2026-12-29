@@ -263,6 +263,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(17);
             data.extend(name.as_ref().map_or("", |n| n.name()).as_bytes());
         }
+        FromWeb::System(Change::Reset { images }) => data.extend([18, u8::from(*images)]),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -384,6 +385,9 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             let name = name.ok_or_else(bad)?;
             Ok(Some(FromWeb::System(Change::Name(Some(name)))))
         }
+        [18, images @ 0..=1] => Ok(Some(FromWeb::System(Change::Reset {
+            images: *images == 1,
+        }))),
         _ => Err(bad()),
     }
 }
@@ -500,6 +504,8 @@ mod tests {
                     default: Hostname::new("gluur-1a2b").filter(|_| n & 8 != 0),
                     used: ["", "kvm-2.local"][usize::from(n & 1)].into(),
                 },
+                can_reset: n & 1 != 0,
+                resets: n & 2 != 0,
             };
             send_to_role(&starter, ToRole::System(Box::new(state.clone()))).unwrap();
             let got = receive_in_role(&role).unwrap();
@@ -508,7 +514,7 @@ mod tests {
         for bad in [
             &[13][..],
             &[13, 0],
-            &[13, 0, 32],
+            &[13, 0, 128],
             &[13, 0, 0, b'a'],
             &[13, 0, 16, b'a'],
             &[[13, 0, 16].as_slice(), &[b'!'; 16]].concat(),
@@ -547,6 +553,8 @@ mod tests {
             ))),
             FromWeb::System(Change::Name(None)),
             FromWeb::System(Change::Name(Hostname::new("kvm-1"))),
+            FromWeb::System(Change::Reset { images: false }),
+            FromWeb::System(Change::Reset { images: true }),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use gluur_core::board::PowerButtons;
 use gluur_core::handoff::{self, FromVideoRole, FromWeb, ToRole};
 use gluur_core::sizes::Next;
+use gluur_core::system::Change;
 use gluur_update::link::{self, Info, Report, Wish};
 use gluur_update::package::Problem;
 use gluur_update::releases::Wanted;
@@ -1000,6 +1001,15 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             Ok(Some(FromWeb::Back)) => updating.back(Wish::Back),
             Ok(Some(FromWeb::BackSystem)) => updating.back(Wish::BackSystem),
             Ok(Some(FromWeb::System(change))) => match &mut system {
+                // A restart now could bring a system that does not know what to erase, or that is only half there.
+                Some(s)
+                    if matches!(change, Change::Reset { .. })
+                        && (updating.is_busy()
+                            || options.info.trial
+                            || options.info.system_trial) =>
+                {
+                    s.refuse("there is an update, or it is on trial");
+                }
                 Some(s) => s.change(&change),
                 None => gluur_core::log!("start: refused a change of the system"),
             },

@@ -1,7 +1,7 @@
 //! What the system around the server does for it: SSH, its keys, the password of `root` for that, the clock, the name of the device,
-//! and the memory card of a device that starts from other storage.
+//! the memory card of a device that starts from other storage, and the reset to a new device.
 //!
-//! The web role can ask for exactly nine things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly ten things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
 use crate::card;
@@ -98,6 +98,10 @@ pub enum Change {
     Card(card::Wish),
     /// How the device is called. `None`: as the system wants.
     Name(Option<Hostname>),
+    /// Everything that somebody has set is erased, and the device restarts. See notes/reset.md.
+    Reset {
+        images: bool,
+    },
 }
 
 /// What is there, for the web role.
@@ -122,6 +126,10 @@ pub struct State {
     /// `None`: this device has no memory card beside its storage.
     pub card: Option<card::Status>,
     pub naming: Naming,
+    /// The system can erase all settings.
+    pub can_reset: bool,
+    /// It was asked for that, and restarts in a moment.
+    pub resets: bool,
 }
 
 impl State {
@@ -137,6 +145,8 @@ impl State {
             self.works,
             self.built_in,
             self.root.is_some(),
+            self.can_reset,
+            self.resets,
         ];
         let flags = flags.iter().rev().fold(0, |all, f| all << 1 | u8::from(*f));
         let mut data = vec![self.done, flags];
@@ -158,7 +168,7 @@ impl State {
     }
 
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
-        let [done, flags @ 0..32, rest @ ..] = data else {
+        let [done, flags @ 0..128, rest @ ..] = data else {
             return None;
         };
         let (root, rest) = if flags & 16 != 0 {
@@ -198,6 +208,8 @@ impl State {
             time,
             card,
             naming,
+            can_reset: flags & 32 != 0,
+            resets: flags & 64 != 0,
         })
     }
 }

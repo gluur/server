@@ -20,6 +20,7 @@ import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from ".
 import { openSettings, route, setSettings } from "./settings.js";
 import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
 import { saveHostname, showHostname } from "./hostname.js";
+import { eraseSettings, showReset } from "./reset.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -611,6 +612,7 @@ function loadSettings() {
   if (may("users")) listUsers();
   else showSsh(false);
   showHostname(isAdministrator());
+  showReset(isAdministrator());
   closeUser();
   openUpdate("");
   if (may("updates")) showVersion();
@@ -897,6 +899,17 @@ onSubmit(get("agents-allow", HTMLFormElement), () => letIn(true, value("agents-p
 onSubmit(get("agents-off", HTMLFormElement), () => letIn(false, ""));
 onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
+onSubmit(get("reset-form", HTMLFormElement), async () => {
+  const text = await eraseSettings(value("reset-password"));
+  if (text) return text;
+  get("restart-title", HTMLElement).textContent = "The device erases its settings\u2026";
+  get("restart-text", HTMLElement).textContent = "It restarts for that, which takes one or two minutes. Then load this page again and make the new administrator. The device has a new certificate, so your browser warns. If the page does not come, look for the address of the device on its screen or in your router.";
+  get("restart-bar", HTMLElement).hidden = true;
+  get("restart-button", HTMLElement).hidden = false;
+  // It must not look for the device by itself: until the restart the old page still answers.
+  show(restart);
+  return "";
+});
 onSubmit(get("hostname-form", HTMLFormElement), async () => {
   const said = await saveHostname(value("hostname-password"));
   if (said === null) showCertificate();

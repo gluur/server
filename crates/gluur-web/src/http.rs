@@ -406,6 +406,7 @@ const ASSETS: &[Asset] = assets! {
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
     "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
+    "/reset.js" "reset.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
@@ -502,6 +503,8 @@ api! {
     // Everybody would have to log in at another address. This one asks for the password, so whoever does it can log in there.
     get "/api/hostname" ADMINISTRATOR => show_hostname;
     post "/api/hostname" ADMINISTRATOR => new_hostname;
+    get "/api/reset" ADMINISTRATOR => show_reset;
+    post "/api/reset" ADMINISTRATOR => erase_settings;
     get "/api/ssh" ADMINISTRATOR => show_ssh;
     post "/api/ssh" ADMINISTRATOR => switch_ssh;
     post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
@@ -1337,6 +1340,52 @@ async fn new_hostname(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(hostname::show(&app, &who.user)).into_response())
+}
+
+async fn show_reset(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    let possible = app.system.state().is_some_and(|s| s.can_reset);
+    Json(json!({ "possible": possible })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reset {
+    /// Also the images for the virtual drive. It must be there, so that nobody loses them by mistake.
+    images: bool,
+    /// A passkey is not enough for this.
+    password: String,
+}
+
+/// Erases all settings, and restarts the device. See notes/reset.md.
+async fn erase_settings(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<Reset>,
+) -> Result<Response, Refusal> {
+    if app.system.state().is_none_or(|s| !s.can_reset) {
+        return Err(Refusal(StatusCode::CONFLICT, "no-reset", None));
+    }
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    // A restart now would bring the version or the system before, and perhaps that one does not know this.
+    if app.updates.is_new() {
+        return Err(Refusal(StatusCode::CONFLICT, "trial", None));
+    }
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log(if b.images {
+            "erases all settings and all images of this device"
+        } else {
+            "erases all settings of this device"
+        });
+        turn.ask(gluur_core::system::Change::Reset { images: b.images })
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(json!({})).into_response())
 }
 
 fn no_ssh() -> Refusal {
