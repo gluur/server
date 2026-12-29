@@ -202,9 +202,17 @@ export class Board {
     if (this.input.latched) this.input.latch(this.input.latched);
   }
 
+  /** Where it may be: over the picture, and not under the camera or the round corners of a phone. */
+  area() {
+    const stage = this.stage.getBoundingClientRect(), style = getComputedStyle(this.element);
+    const safe = (/** @type {string} */ side) => parseFloat(style.getPropertyValue(`--safe-${side}`)) || 0;
+    const left = Math.max(stage.left, safe("left")), right = Math.min(stage.right, innerWidth - safe("right"));
+    return { left, top: stage.top, width: right - left, height: stage.height };
+  }
+
   /** Inside of the picture, and at an edge when it is as near to it as this. @param {number} left @param {number} top @param {number} near */
   moveTo(left, top, near) {
-    const [stage, box] = [this.stage.getBoundingClientRect(), this.element.getBoundingClientRect()];
+    const [stage, box] = [this.area(), this.element.getBoundingClientRect()];
     const part = (/** @type {number} */ at, /** @type {number} */ room) => at <= near || room <= 0 ? 0 : at >= room - near ? 1 : at / room;
     this.place = {
       x: part(left - stage.left, stage.width - box.width),
@@ -215,7 +223,7 @@ export class Board {
 
   put() {
     if (this.element.hidden) return;
-    const [stage, box] = [this.stage.getBoundingClientRect(), this.element.getBoundingClientRect()];
+    const [stage, box] = [this.area(), this.element.getBoundingClientRect()];
     // On a low screen its upper part with the handle is there in any case.
     const at = (/** @type {number} */ from, /** @type {number} */ room, /** @type {number} */ part) => `${Math.round(from + Math.max(0, room) * part)}px`;
     this.element.style.left = at(stage.left, stage.width - box.width, this.place.x);
