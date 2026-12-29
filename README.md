@@ -117,6 +117,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
 | Keyboard, mouse, and drive | Yes, on the Cube | Yes |
 | Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins, and with a simulated ATX board of the JetKVM |
+| Memory card of a device with storage of its own | No | Yes, in a virtual machine for ARM with 32 bits |
 | Network settings and Wi-Fi | No | Yes |
 | Updates of the server and the way back | No | Yes, with test keys |
 | Updates of the whole system and the way back | No | Yes, with test keys |

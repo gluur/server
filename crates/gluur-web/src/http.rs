@@ -23,6 +23,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD_NO_PAD;
 use futures_util::StreamExt;
+use gluur_core::card;
 use gluur_core::clock;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
@@ -392,6 +393,7 @@ const ASSETS: &[Asset] = assets! {
     "/api.js" "api.js" "text/javascript; charset=utf-8",
     "/codes.js" "codes.js" "text/javascript; charset=utf-8",
     "/dom.js" "dom.js" "text/javascript; charset=utf-8",
+    "/card.js" "card.js" "text/javascript; charset=utf-8",
     "/drive.js" "drive.js" "text/javascript; charset=utf-8",
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
@@ -507,6 +509,8 @@ api! {
     post "/api/update/fetch" UPDATES => fetch_update;
     get "/api/images" Need::Any(Rights::DRIVE.and(Rights::IMAGES)) => images;
     post "/api/images" IMAGES => new_image;
+    get "/api/card" Need::Any(Rights::DRIVE.and(Rights::IMAGES)) => show_card;
+    post "/api/card" ADMINISTRATOR => change_card;
     put "/api/images/{name}" IMAGES => image_part;
     delete "/api/images/{name}" IMAGES => delete_image;
     // Its messages need more, see `live`.
@@ -1209,6 +1213,65 @@ async fn new_time(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(time_of(&app)).into_response())
+}
+
+/// The memory card of a device that starts from other storage.
+fn card_of(app: &App) -> Value {
+    let Some(c) = app.system.state().and_then(|s| s.card) else {
+        return json!({ "possible": false });
+    };
+    json!({
+        "possible": true,
+        "on": c.on.word(),
+        "slot": c.slot.word(),
+        "id": c.id.as_ref().map(card::Id::text),
+        "size": u64::from(c.megabytes) << 20,
+        "contents": c.contents,
+        "unseen": c.unseen,
+    })
+}
+
+async fn show_card(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(card_of(&app)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardWish {
+    /// Erase this card, and restart. Without it: only restart, so that the device looks for its images again.
+    erase: Option<String>,
+}
+
+async fn change_card(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<CardWish>,
+) -> Result<Response, Refusal> {
+    // What the page showed can be about another card by now.
+    let other = || Refusal(StatusCode::CONFLICT, "other-card", None);
+    let now = app.system.state().and_then(|s| s.card).ok_or_else(other)?;
+    let wish = match b.erase {
+        Some(id) => {
+            let id = card::Id::read(&id).filter(|id| now.can_erase(id));
+            card::Wish::Erase(id.ok_or_else(other)?)
+        }
+        None if now.needs_restart() => card::Wish::Restart,
+        None => return Err(other()),
+    };
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log(match wish {
+            card::Wish::Erase(_) => "erases the memory card",
+            card::Wish::Restart => "restarts the device for the memory card",
+        });
+        turn.ask(gluur_core::system::Change::Card(wish))
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(card_of(&app)).into_response())
 }
 
 fn no_ssh() -> Refusal {

@@ -112,6 +112,8 @@ impl Turn<'_> {
             Change::Add(new) => new.iter().all(|k| answer.keys.iter().any(|a| a.is_same(k))),
             Change::Remove(key) => !answer.keys.iter().any(|a| a.is_same(key)),
             Change::Clock(settings) => answer.clock == *settings,
+            // It takes longer than anybody waits here. The card says how it goes on.
+            Change::Card(_) => true,
         };
         (is && answer.works).then_some(answer).ok_or(Failed)
     }

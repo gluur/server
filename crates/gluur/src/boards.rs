@@ -161,7 +161,7 @@ pub fn find(name: &str) -> Option<&'static dyn Board> {
         "nanokvm-cube" | "nanokvm-pcie" => Some(&Sg2002 { bare: false }),
         "nanokvm-lite" => Some(&Sg2002 { bare: true }),
         "raspberry-pi" => Some(&RaspberryPi),
-        "jetkvm" => Some(&JetKvm),
+        "jetkvm" | "picokvm" => Some(&JetKvm),
         "comet-poe" => Some(&Comet),
         "pikvm-v3" => Some(&PIKVM_V3),
         "pikvm-v4-mini" => Some(&PIKVM_V4_MINI),
@@ -340,6 +340,12 @@ struct Sg2002 {
     bare: bool,
 }
 
+/// Our images have the same places on every board, on a card or an eMMC.
+fn our_systems(options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
+    let systems = board_sg2002::systems(&options.card)?;
+    Some(systems.map(|s| -> Box<dyn TwoSystems> { Box::new(s) }))
+}
+
 const NO_DISPLAY: &str = "this board has no display";
 
 /// The answer of a board that has none.
@@ -428,8 +434,7 @@ impl Board for Sg2002 {
     }
 
     fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
-        let systems = board_sg2002::systems(&options.card)?;
-        Some(systems.map(|s| -> Box<dyn TwoSystems> { Box::new(s) }))
+        our_systems(options)
     }
 
     fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
@@ -539,6 +544,10 @@ impl Board for RaspberryPi {
 struct JetKvm;
 
 impl Board for JetKvm {
+    fn systems(&self, options: &Options) -> Option<io::Result<Box<dyn TwoSystems>>> {
+        our_systems(options)
+    }
+
     fn screen(&self, _name: &str, wanted: &Wanted) -> Result<Option<Wiring>, String> {
         let changed = Wanted {
             on: None,

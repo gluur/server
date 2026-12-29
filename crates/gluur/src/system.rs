@@ -1,6 +1,6 @@
-//! The files for the system around the server, `ssh`, `root-password` and `time`, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password`, `time` and `card`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for seven changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for eight changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use gluur_core::card;
 use gluur_core::clock;
 use gluur_core::handoff::ToRole;
 use gluur_core::ssh::{self, Key};
@@ -24,6 +25,8 @@ pub const SSH: &str = "ssh";
 pub const ROOT: &str = "root-password";
 pub const KEYS: &str = "authorized_keys";
 pub const TIME: &str = "time";
+/// What an administrator wants with the memory card. The system removes it before it begins.
+const CARD: &str = "card";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
@@ -82,6 +85,7 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
         works,
         clock: time(folder),
         time: None,
+        card: None,
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -125,6 +129,9 @@ pub struct System {
     /// What the system says about the clock, where, and when we looked.
     time: Option<clock::Status>,
     time_file: PathBuf,
+    /// The same for the memory card, on a device that has one beside its storage.
+    card: Option<card::Status>,
+    card_file: Option<PathBuf>,
     looked: Instant,
     /// The view of the file system from before we made our own, for the program and what it starts.
     mounts: Option<File>,
@@ -149,6 +156,8 @@ impl System {
             keys: around.keys,
             time: None,
             time_file: around.time,
+            card: None,
+            card_file: around.card,
             looked: Instant::now(),
             mounts: mounts.transpose()?,
             running: None,
@@ -175,17 +184,20 @@ impl System {
     fn state(&self) -> State {
         State {
             time: self.time.clone(),
+            card: self.card.clone(),
             ..state(&self.folder, self.keys.as_deref(), self.done, self.works)
         }
     }
 
-    /// Returns whether the system says something else about the clock.
+    /// Returns whether the system says something else about the clock or the card.
     fn look(&mut self) -> bool {
         self.looked = Instant::now();
         let text = read(&self.time_file, clock::FILE_MAX as u64);
         let now = text.and_then(|t| clock::Status::read(&t));
-        let new = now != self.time;
-        self.time = now;
+        let card = self.card_file.as_ref();
+        let card = card.and_then(|f| card::Status::read(&read(f, card::FILE_MAX as u64)?));
+        let new = now != self.time || card != self.card;
+        (self.time, self.card) = (now, card);
         new
     }
 
@@ -233,7 +245,24 @@ impl System {
                 "the settings for the clock are new",
                 file(TIME, &settings.text(), 0o600),
             ),
+            Change::Card(wish) => {
+                let card = self.card.as_ref();
+                let can = card.is_some_and(|c| match wish {
+                    card::Wish::Erase(id) => c.can_erase(id),
+                    card::Wish::Restart => c.needs_restart(),
+                });
+                let what = match wish {
+                    card::Wish::Erase(_) => "the memory card will be erased",
+                    card::Wish::Restart => "the device restarts for the memory card",
+                };
+                if can {
+                    (what, file(CARD, &wish.text(), 0o600))
+                } else {
+                    (what, Err(io::Error::other("it is another card now")))
+                }
+            }
         };
+        let stored = written.is_ok();
         match written {
             Ok(()) => gluur_core::log!("start: {what}"),
             // The web role sees that nothing changed.
@@ -241,7 +270,9 @@ impl System {
         }
         self.done = self.done.wrapping_add(1);
         self.asked = true;
-        self.apply();
+        if stored || !matches!(change, Change::Card(_)) {
+            self.apply();
+        }
     }
 
     fn apply(&mut self) {

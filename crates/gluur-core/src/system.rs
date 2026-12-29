@@ -1,8 +1,10 @@
-//! What the system around the server does for it: SSH, its keys, the password of `root` for that, and the clock.
+//! What the system around the server does for it: SSH, its keys, the password of `root` for that, the clock, and the memory
+//! card of a device that starts from other storage.
 //!
-//! The web role can ask for exactly seven things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly eight things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
+use crate::card;
 use crate::clock;
 use crate::ssh::{self, Key};
 
@@ -91,6 +93,8 @@ pub enum Change {
     Remove(Key),
     /// Who sets the clock.
     Clock(clock::Settings),
+    /// What happens with the memory card.
+    Card(card::Wish),
 }
 
 /// What is there, for the web role.
@@ -112,6 +116,8 @@ pub struct State {
     /// Who sets the clock, and how that goes. `None`: the system does not say it, so perhaps it does not know these settings.
     pub clock: clock::Settings,
     pub time: Option<clock::Status>,
+    /// `None`: this device has no memory card beside its storage.
+    pub card: Option<card::Status>,
 }
 
 impl State {
@@ -132,7 +138,13 @@ impl State {
         let mut data = vec![self.done, flags];
         data.extend(self.root.iter().flat_map(Mark::bytes));
         let time = self.time.as_ref().map(clock::Status::text);
-        for text in [self.clock.text(), time.unwrap_or_default()] {
+        let card = self.card.as_ref().map(card::Status::text);
+        let texts = [
+            self.clock.text(),
+            time.unwrap_or_default(),
+            card.unwrap_or_default(),
+        ];
+        for text in texts {
             data.extend((text.len() as u16).to_le_bytes());
             data.extend(text.as_bytes());
         }
@@ -162,6 +174,10 @@ impl State {
             "" => None,
             t => Some(clock::Status::read(t)?),
         };
+        let card = match &text(&mut rest)?[..] {
+            "" => None,
+            t => Some(card::Status::read(t)?),
+        };
         let keys = ssh::read_stored(std::str::from_utf8(rest).ok()?).ok()?;
         Some(State {
             done: *done,
@@ -173,6 +189,7 @@ impl State {
             root,
             clock,
             time,
+            card,
         })
     }
 }

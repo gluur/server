@@ -56,6 +56,7 @@ export function problem(reply, wrong) {
     case "wrong": return wrong;
     case "code": return "Type the code from your app.";
     case "wrong-code": return "This code is not right. Each code works only once, so wait for the next one.";
+    case "other-card": return "The memory card is no longer the one that this page showed. Look again.";
     case "clock": return "The clock of the device is wrong, so codes from the app do not work now. Use a passkey or a recovery code.";
     case "wait": return `Too many wrong tries. Try again in ${duration(reply.seconds)}.`;
     case "guessed": return `Somebody tried many wrong passwords. So a new address can only try once in a while. Try again in ${duration(reply.seconds)}, or use a passkey, or log in where you logged in before.`;

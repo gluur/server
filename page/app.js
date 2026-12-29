@@ -7,6 +7,7 @@ import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
+import { followCard, setCardRestart } from "./card.js";
 import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
@@ -504,7 +505,10 @@ const drive = new DrivePanel({
   login: () => show(login),
 });
 drivePanel.addEventListener("beforetoggle", (e) => {
-  if (/** @type {ToggleEvent} */ (e).newState === "open") drive.load();
+  if (/** @type {ToggleEvent} */ (e).newState === "open") {
+    drive.load();
+    followCard();
+  }
 });
 
 // ---- The quality of the video ----
@@ -828,6 +832,7 @@ get("look", HTMLButtonElement).addEventListener("click", async () => {
 get("news-install", HTMLButtonElement).addEventListener("click", () => installNew());
 get("news-server", HTMLButtonElement).addEventListener("click", () => installNew(true));
 setRestart(startsNew);
+setCardRestart(() => restarting("The device restarts\u2026", "That takes about a minute, and the computer keeps running.", true));
 get("news-later", HTMLButtonElement).addEventListener("click", () => {
   later();
   backToScreen();

@@ -57,6 +57,8 @@ impl Device {
             // The same.
             "--time-file".into(),
             text("gluur-time"),
+            "--card-says".into(),
+            text("gluur-data"),
         ];
         let words: Vec<_> = options.iter().map(String::as_str).collect();
         let server = Server::in_folder(dir, &words);

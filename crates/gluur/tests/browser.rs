@@ -2268,6 +2268,66 @@ async fn a_person_turns_ssh_on_and_off() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn the_memory_card_of_a_device_with_its_own_storage() {
+    const ID: &str = "035344534433324780b1c2d3e4014a00";
+    let card =
+        |slot: &str, more: &str| format!("on=device\ncard={slot}\nid={ID}\nsize=30436\n{more}");
+    let d = Device::prepared(|dir| {
+        std::fs::write(
+            dir.join("gluur-data"),
+            card("other", "contents=vfat HOLIDAY\n"),
+        )
+        .unwrap();
+    });
+    let says = |text: String| {
+        std::fs::write(d.path("gluur-data.new"), text).unwrap();
+        std::fs::rename(d.path("gluur-data.new"), d.path("gluur-data")).unwrap();
+    };
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.click("#drive-open").await;
+    t.sees("There is a 32 GB memory card with other files (vfat HOLIDAY). It is not used.")
+        .await;
+    t.picture("card-other").await;
+    t.on_a_phone("card-phone").await;
+    t.click("#memory-button").await;
+    t.sees("Really erase it: all files on this card are lost")
+        .await;
+    assert!(d.read("system/card").is_none());
+    // Another card is another question.
+    says(card("other", "").replace(ID, "0123456789"));
+    t.sees("Erase this card").await;
+    says(card("other", "contents=ext4\n"));
+    t.sees("with other files (ext4)").await;
+    t.click("#memory-button").await;
+    t.sees("Really erase it").await;
+    t.click("#memory-button").await;
+    common::eventually("the wish", || {
+        d.read("system/card")
+            .filter(|w| *w == format!("erase {ID}\n"))
+    });
+    says(card("erasing", ""));
+    t.sees("The memory card is being erased.").await;
+    says(card("failed", ""));
+    t.sees("The memory card could not be erased.").await;
+    says(card("used", "unseen=2\n").replace("on=device", "on=card"));
+    t.sees("Images are on the memory card. 2 images are in the device itself.")
+        .await;
+    t.until("document.querySelector('#memory-button').hidden")
+        .await;
+    t.picture("card-used").await;
+    says("on=card\ncard=gone\n".into());
+    t.sees("The memory card was taken out").await;
+    t.until("document.querySelector('#images').hidden").await;
+    t.click("#memory-button").await;
+    t.sees("The device restarts").await;
+    assert_eq!(d.read("system/card").as_deref(), Some("restart\n"));
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_installs_an_update_and_goes_back() {
     let d = updates::Device::start("60");
     let mut t = Tab::open(&d.server, &[]).await;

@@ -172,12 +172,14 @@ The software encoder was measured alone on the Raspberry Pi 4, without capturing
 
 To measure this on a device with an encoder, build the tests of `board-v4l2` for it, and run them with `--ignored --nocapture chip`.
 
-## JetKVM
+## JetKVM and Luckfox PicoKVM
 
 > [!NOTE]
-> Nobody has run this on a real JetKVM yet. It needs a Linux system with open drivers for the video, which is a project of its own, and a build of the server for ARM with 32 bits, which `tools/build.sh` does not make yet.
+> Nobody has run this on a real JetKVM yet. Our image for both, in `gluur/gluur`, has the Linux system with open drivers for the video. It has only started in a virtual machine. `tools/build.sh` does not make the server for ARM with 32 bits yet; `tools/arm` does it on our build machine.
 
-`--board jetkvm` takes the video through V4L2, like the Raspberry Pi. The touch screen of the device is on, with `/dev/fb0`, the backlight and the touch panel from the kernel. `--screen off` leaves it dark, and `--screen-upside-down on` turns it. See [the screen on the device](screen.md). The PicoKVM uses the same name.
+`--board jetkvm` and `--board picokvm` are the same, but for updates of the system: those are made for one of the two. The server takes the video through V4L2, like the Raspberry Pi. The touch screen of the device is on, with `/dev/fb0`, the backlight and the touch panel from the kernel. `--screen off` leaves it dark, and `--screen-upside-down on` turns it. See [the screen on the device](screen.md).
+
+Both devices have storage of their own, and a memory card is optional. See [the memory card](card.md).
 
 ### Power and reset buttons
 

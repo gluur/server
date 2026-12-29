@@ -5,6 +5,7 @@
 
 pub mod board;
 pub mod busy;
+pub mod card;
 pub mod clock;
 pub mod handoff;
 pub mod input;

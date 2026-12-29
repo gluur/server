@@ -48,7 +48,7 @@ Usage: gluur run --board <name> --state <folder> [options]
        gluur test-screen <seconds> --board <name> --state <folder> [options]
 
   --board   the hardware: nanokvm-pcie, nanokvm-cube, nanokvm-lite, raspberry-pi, pikvm-v3, pikvm-v4-mini, pikvm-v4-plus, jetkvm,
-            comet-poe, or `sim`, a simulated device that runs on any Linux PC
+            picokvm, comet-poe, or `sim`, a simulated device that runs on any Linux PC
   --state   folder for the password, the certificate and the settings
   --listen  where to listen, for HTTPS; normally 127.0.0.1:8443. [::]:8443 is every address of the device, IPv6 and IPv4
   --http-port  plain HTTP on this port only leads to the page over HTTPS. `off`: no such port. Normally it is 80 if the page is on 443, and
@@ -93,7 +93,9 @@ Usage: gluur run --board <name> --state <folder> [options]
   --system-keys <file>       keys for root that are built into the system. SSH is on if they are there and nobody has chosen
   --time-file <file>         the system writes there how it goes with the clock; normally /run/gluur-time. Without the file the clock
                              cannot be set up in the browser. See notes/time.md
-  --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
+  --card-says <file>         for a device that starts from storage of its own and can have a memory card too: the system writes there what is in the
+                             slot. Then the browser shows it, and administrators can erase a card. See notes/card.md
+  --system-version <file>    on a card or an eMMC with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
   --restart-with <program>   restarts the device in order, and by force if that takes too long; normally /sbin/reboot
@@ -149,6 +151,8 @@ pub struct Around {
     pub keys: Option<PathBuf>,
     /// There it says how it goes with the clock.
     pub time: PathBuf,
+    /// There it says what is in the slot for a memory card, on a device that starts from other storage.
+    pub card: Option<PathBuf>,
 }
 
 /// What the command line asks for.
@@ -281,6 +285,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut size = None;
     let (mut system_settings, mut system_changed, mut system_keys) = (None, None, None);
     let mut time_file = PathBuf::from("/run/gluur-time");
+    let mut card_file = None;
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -375,6 +380,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--system-changed" => system_changed = Some(PathBuf::from(value)),
             "--system-keys" => system_keys = Some(PathBuf::from(value)),
             "--time-file" => time_file = PathBuf::from(value),
+            "--card-says" => card_file = Some(PathBuf::from(value)),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -419,29 +425,32 @@ fn options(args: &[String]) -> Result<Options, String> {
     if let Some(known) = hardware.pins() {
         pins = known;
     }
-    if (atx_board || serial_line.is_some()) && board != "jetkvm" {
+    if (atx_board || serial_line.is_some()) && !matches!(&board[..], "jetkvm" | "picokvm") {
         return Err("--atx-board and --serial-line are only for the jetkvm".into());
     }
     if systems.is_some() && (!hardware.is_simulated() || versions.is_none()) {
         return Err("--systems is only for `sim`, and needs --versions".into());
     }
     let system = match (system_settings, system_changed) {
-        (None, None) if system_keys.is_none() => None,
+        (None, None) if system_keys.is_none() && card_file.is_none() => None,
         (Some(folder), Some(program))
             if folder.is_absolute()
                 && program.is_absolute()
-                && system_keys.as_ref().is_none_or(|k| k.is_absolute()) =>
+                && [&system_keys, &card_file]
+                    .iter()
+                    .all(|p| p.as_ref().is_none_or(|p| p.is_absolute())) =>
         {
             Some(Around {
                 folder,
                 program,
                 keys: system_keys,
                 time: time_file,
+                card: card_file,
             })
         }
         _ => {
             return Err(
-                "--system-settings and --system-changed need each other, --system-keys needs both, and all need whole paths".into(),
+                "--system-settings and --system-changed need each other, --system-keys and --card-says need both, and all need whole paths".into(),
             );
         }
     };
@@ -739,6 +748,7 @@ mod tests {
             "--board nanokvm-pcie --state x --versions z --systems y",
             "--board sim --state x --system-settings /y",
             "--board sim --state x --system-changed /y",
+            "--board jetkvm --state x --card-says /y",
             "--board sim --state x --system-settings y --system-changed /z",
             "--board sim --state x --system-keys /y",
             "--board sim --state x --system-settings /y --system-changed /z --system-keys k",

@@ -73,6 +73,8 @@ const TABLE: &[Row] = &[
     ("post", "/api/update/fetch", Ok(&["updates"])),
     ("get", "/api/images", Ok(&["drive", "images"])),
     ("post", "/api/images", Ok(&["images"])),
+    ("get", "/api/card", Ok(&["drive", "images"])),
+    ("post", "/api/card", Ok(&["everything"])),
     ("put", "/api/images/{name}", Ok(&["images"])),
     ("delete", "/api/images/{name}", Ok(&["images"])),
     // Keyboard, power and drive bring the screen with them.

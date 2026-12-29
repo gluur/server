@@ -7,6 +7,7 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 
+use crate::card;
 use crate::clock;
 use crate::screen::Place;
 use crate::sizes::{Next, Size};
@@ -253,6 +254,10 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(14);
             data.extend(settings.text().as_bytes());
         }
+        FromWeb::System(Change::Card(wish)) => {
+            data.push(16);
+            data.extend(wish.text().as_bytes());
+        }
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -364,6 +369,10 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             let settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
             Ok(Some(FromWeb::System(Change::Clock(settings))))
         }
+        [16, wish @ ..] => {
+            let wish = std::str::from_utf8(wish).ok().and_then(card::Wish::read);
+            Ok(Some(FromWeb::System(Change::Card(wish.ok_or_else(bad)?))))
+        }
         _ => Err(bad()),
     }
 }
@@ -472,6 +481,8 @@ mod tests {
                 clock: clock::Settings::new(n & 1 != 0, &servers[..usize::from(n) % 5]).unwrap(),
                 time: clock::Status::read("state synced\nchecked 5\nserver a\n")
                     .filter(|_| n & 2 != 0),
+                card: card::Status::read("on=card\ncard=used\nid=0123456789\nunseen=3\n")
+                    .filter(|_| n & 4 != 0),
             };
             send_to_role(&starter, ToRole::System(state.clone())).unwrap();
             let got = receive_in_role(&role).unwrap();
@@ -513,6 +524,10 @@ mod tests {
             FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
             FromWeb::System(Change::Remove(key.clone())),
             FromWeb::System(Change::Clock(clock::Settings::default())),
+            FromWeb::System(Change::Card(card::Wish::Restart)),
+            FromWeb::System(Change::Card(card::Wish::Erase(
+                card::Id::read("0123456789").unwrap(),
+            ))),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
@@ -534,6 +549,8 @@ mod tests {
             b"\x03\xff",
             b"\x0f",
             b"\x0f\xff",
+            b"\x10",
+            b"\x10erase all\n",
             b"\x08x",
             b"\x09\n",
             b"\x0a",
