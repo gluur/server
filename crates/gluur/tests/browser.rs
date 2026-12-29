@@ -370,6 +370,9 @@ impl Tab {
     async fn fits(&mut self, width: u32) {
         let r = self.js(&format!("[...document.querySelectorAll('button, input, p, h1, h2')].filter(e => e.checkVisibility() && (e.getBoundingClientRect().right > {width} + 1 || e.getBoundingClientRect().left < -1)).map(e => e.outerHTML)")).await;
         assert_eq!(r, json!([]));
+        // Safari on an iPhone zooms into a field with letters below 16 pixels.
+        let small = self.js("matchMedia('(pointer: coarse)').matches ? [...document.querySelectorAll('input:not([type=radio], [type=checkbox], [type=file]), select, textarea')].filter(e => parseFloat(getComputedStyle(e).fontSize) < 16).map(e => e.id) : []").await;
+        assert_eq!(small, json!([]));
     }
 
     /// Only the answers that the test asked for may be reported as errors.

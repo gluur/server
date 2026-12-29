@@ -345,6 +345,8 @@ ul.box { list-style: none; padding: 0; }
   .tools .touch-only { display: inline-flex; }
   #fullscreen { display: none; }
   .tools button { min-height: 2.75rem; }
+  /* Safari on an iPhone zooms into a field with smaller letters, and stays there. */
+  .pages textarea, #paste textarea { font-size: 1rem; }
 }
 @media (max-width: 30rem) {
   .bar { gap: .5rem; }
