@@ -38,6 +38,24 @@ impl Hostname {
     }
 }
 
+/// A name that ends with `-` and a number, in two parts. With a 0 in front it is no number.
+fn numbered(name: &str) -> Option<(&str, u32)> {
+    let (start, number) = name.rsplit_once('-')?;
+    let good = !number.starts_with('0') && number.bytes().all(|b| b.is_ascii_digit());
+    Some((start, number.parse().ok().filter(|_| good)?))
+}
+
+/// Whether avahi can come to `used` when others have `name`. It adds `-2`, or counts on from the number that is there already: `kvm`, `kvm-2`,
+/// `kvm-3`. What stands before the number is cut when the whole would be too long. Both are in small letters.
+fn is_instead(used: &str, name: &str) -> bool {
+    let Some((start, number)) = numbered(used) else {
+        return false;
+    };
+    let (own, before) = numbered(name).unwrap_or((name, 1));
+    let digits = used.len() - start.len();
+    number > before && start == &own[..own.len().min(LENGTH - digits)]
+}
+
 /// How the device is called.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Naming {
@@ -61,17 +79,14 @@ impl Naming {
         self.chosen.as_ref().or(self.default.as_ref())
     }
 
-    /// Whether the system announces the name that it should, perhaps with a number because another device has the same.
+    /// Whether the system announces the name that it should, or the one that it takes instead because another device has that.
     pub fn is_settled(&self) -> bool {
         let used = self.used.to_ascii_lowercase();
         let (Some(name), Some(used)) = (self.wanted(), used.strip_suffix(".local")) else {
             return false;
         };
-        let rest = used.strip_prefix(&name.name().to_ascii_lowercase());
-        rest.is_some_and(|r| {
-            let number = r.strip_prefix('-').unwrap_or_default();
-            r.is_empty() || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-        })
+        let name = name.name().to_ascii_lowercase();
+        used == name || is_instead(used, &name)
     }
 
     pub(crate) fn texts(&self) -> [&str; 3] {
@@ -129,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_for_a_name_that_is_taken_is_no_other_name() {
+    fn a_name_instead_of_one_that_is_taken_is_no_other_name() {
         let is = |chosen: &str, used: &str| {
             let naming = Naming {
                 chosen: Hostname::new(chosen),
@@ -138,11 +153,22 @@ mod tests {
             };
             naming.is_settled()
         };
+        // As avahi 0.8 and later make them, by its source.
         for (chosen, used) in [
             ("kvm", "kvm.local"),
             ("KVM", "kvm.local"),
             ("kvm", "kvm-2.local"),
-            ("kvm-1", "kvm-1-12.local"),
+            ("kvm", "KVM-13.local"),
+            ("kvm-1", "kvm-1.local"),
+            ("kvm-1", "kvm-2.local"),
+            ("kvm-1", "kvm-3.local"),
+            ("kvm-9", "kvm-10.local"),
+            ("kvm-01", "kvm-01-2.local"),
+            ("kvm-0", "kvm-0-2.local"),
+            ("kvm1", "kvm1-2.local"),
+            ("7", "7-2.local"),
+            ("a-1-1", "a-1-2.local"),
+            ("a--1", "a--2.local"),
             ("", "gluur-2.local"),
         ] {
             assert!(is(chosen, used), "{chosen} {used}");
@@ -153,9 +179,42 @@ mod tests {
             ("kvm", "kvm2.local"),
             ("kvm", "kvm-.local"),
             ("kvm", "kvm-b.local"),
+            ("kvm", "kvm-1.local"),
+            ("kvm", "kvm-02.local"),
+            ("kvm", "kvm-+2.local"),
+            ("kvm", "kvm-99999999999.local"),
+            ("kvm", "kv-2.local"),
             ("kvm", "kvm.example.org"),
+            ("kvm-3", "kvm-2.local"),
+            ("kvm-3", "kvm.local"),
+            ("kvm-1", "kvm-1-2.local"),
+            ("kvm-1", "desk-2.local"),
+            ("kvm-01", "kvm-2.local"),
         ] {
             assert!(!is(chosen, used), "{chosen} {used}");
+        }
+
+        // 63 letters in all, whatever is cut for that.
+        let a = |n| "a".repeat(n);
+        for (chosen, used) in [
+            (a(63), a(61) + "-2"),
+            (a(62), a(61) + "-2"),
+            (a(61), a(61) + "-2"),
+            (a(60), a(60) + "-2"),
+            (a(63), a(60) + "-10"),
+            (a(61) + "-9", a(60) + "-10"),
+            (a(60) + "-10", a(60) + "-11"),
+        ] {
+            assert!(used.len() <= LENGTH);
+            assert!(is(&chosen, &format!("{used}.local")), "{chosen} {used}");
+        }
+        for (chosen, used) in [
+            (a(63), a(60) + "-2"),
+            (a(63), a(61) + "-10"),
+            (a(60), a(59) + "-2"),
+            (a(61) + "-9", a(61) + "-8"),
+        ] {
+            assert!(!is(&chosen, &format!("{used}.local")), "{chosen} {used}");
         }
     }
 }

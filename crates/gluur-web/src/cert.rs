@@ -565,11 +565,8 @@ mod tests {
         assert_eq!(two[3..], ["gluur-2.local"]);
         assert_eq!(new_names(&two, "gluur-1a", "gluur.local", false), None);
         // A new name leaves nothing of the old one.
-        let kvm = new_names(&two, "KVM-1", "kvm-1-2.local", true).unwrap();
-        assert_eq!(
-            kvm,
-            ["gluur.local", "kvm-1", "kvm-1.local", "kvm-1-2.local"]
-        );
+        let kvm = new_names(&two, "KVM-1", "kvm-2.local", true).unwrap();
+        assert_eq!(kvm, ["gluur.local", "kvm-1", "kvm-1.local", "kvm-2.local"]);
         assert_eq!(new_names(&two, "kvm-1", "", false), None);
         assert_eq!(new_names(&two, "kvm-1", "", true).unwrap().len(), 3);
         // Back to the name that every certificate has: only a person makes a new one, and then the chosen name is gone.

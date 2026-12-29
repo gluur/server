@@ -26,8 +26,12 @@ It has 30 seconds. It also runs at the start of the server and after changes of 
 
 This file also says that the system does all of the above. Without it the page does not show the name, and refuses to change it. Raspberry Pi OS and older images are like that.
 
-**The file of `--name-file`** has the complete name that is announced now, such as `kvm-1.local`, or `kvm-1-2.local` when another device had it first. See [screen.md](screen.md). The system writes it only when it knows that nobody
+**The file of `--name-file`** has the complete name that is announced now, such as `kvm-1.local`, or `kvm-2.local` when another device had it first. See [screen.md](screen.md). The system writes it only when it knows that nobody
 else has the name. After a change the server waits 15 seconds for it, so that the page can show the right address. Then it goes on without.
+
+avahi adds `-2` to a name that is taken. When the name ends with `-` and a number, it counts on: `kvm-1` becomes `kvm-2`, and `kvm-9` becomes `kvm-10`. A number with a 0 in front does not count, so `kvm-01` becomes `kvm-01-2`. A name that would have more
+than 63 letters is cut before the number. The server accepts exactly these as the new name. As long as there is none of them, the page never leads to the chosen name, because that can be the other device: somebody could type a password there. It shows the name that
+the system says, or no address at all.
 
 ## What a new name ends
 
@@ -35,7 +39,7 @@ The page says all of this before somebody saves it.
 
 | What | What happens |
 |---|---|
-| The old address | stops working. The page shows the new one as a link |
+| The old address | stops working. The page shows the new one as a link, as soon as the system says it |
 | Open pages and logins | an open page goes on. At the new address everybody logs in again, because a login belongs to one address |
 | Passwords and login codes | stay the same |
 | Passkeys for the old address | do not work at the new one. They are not deleted, so they work again when the device gets its old name back |

@@ -176,6 +176,14 @@ async fn the_device_and_its_certificate_get_another_name() {
     );
     let names = ["gluur.local", "desk", "desk.local", "desk-2.local"];
     assert_eq!(certificate(&d.server).0, names);
+    // It counts on from a number that is there.
+    let r = call_it(&mut c, "kvm-1", PASSWORD).await;
+    assert_eq!(
+        (&r.1["used"], &r.1["settled"]),
+        (&json!("kvm-2.local"), &json!(true))
+    );
+    let names = ["gluur.local", "kvm-1", "kvm-1.local", "kvm-2.local"];
+    assert_eq!(certificate(&d.server).0, names);
     fs::remove_file(d.path("taken")).unwrap();
 
     // Without a name it is the one of the device.
@@ -250,6 +258,21 @@ async fn a_name_that_another_device_has_comes_into_the_certificate_by_itself() {
     announce("gluur-2.local");
     tokio::time::sleep(std::time::Duration::from_secs(13)).await;
     assert_eq!(certificate(&d.server), own);
+
+    // The same with a chosen name that ends with a number, when the system finds out only later.
+    fs::write(d.path("announce"), "").unwrap();
+    let r = call_it(&mut c, "kvm-1", PASSWORD).await;
+    assert_eq!(
+        (r.0, &r.1["used"], &r.1["settled"]),
+        (StatusCode::OK, &json!(""), &json!(false))
+    );
+    let names = ["gluur.local", "kvm-1", "kvm-1.local"];
+    assert_eq!(certificate(&d.server).0, names);
+    announce("kvm-2.local");
+    assert_eq!(settled(&mut c, "kvm-2.local").await["settled"], true);
+    let now = has("kvm-2.local");
+    assert_eq!(now.0[..3], names);
+    assert_eq!(now.0.len(), 4);
 }
 
 #[tokio::test]

@@ -25,11 +25,15 @@ case $r in '' | '!' | '$6$rounds='*) ;; *) exit 4 ;; esac
 if [ "$(cat "$d/system/ssh" 2>/dev/null)" = on ] && [ ! -s "$d/system/authorized_keys" ] && [ ! -s "$d/built-in-keys" ]; then
     case $r in '' | '!') exit 5 ;; esac
 fi
-# It announces the name, if the test wants that. With `taken`, another device has it.
+# It announces the name, if the test wants that. With `taken`, another device has it, and then it counts on as avahi does. With `announce`, it is
+# what stands there, or nothing.
 if [ -e "$d/gluur-hostname" ]; then
     n=$(grep -x '[A-Za-z0-9-]*' "$d/system/hostname" 2>/dev/null) || n=$(sed -n 's/^default //p' "$d/gluur-hostname")
-    if [ -e "$d/taken" ]; then n=$n-2; fi
-    echo "$n.local" >"$d/gluur-name.new" && mv "$d/gluur-name.new" "$d/gluur-name"
+    if [ -e "$d/taken" ]; then
+        number=${n##*-}
+        case $number in "$n" | '' | 0* | *[!0-9]*) n=$n-2 ;; *) n=${n%-*}-$((number + 1)) ;; esac
+    fi
+    if [ -e "$d/announce" ]; then cat "$d/announce"; else echo "$n.local"; fi >"$d/gluur-name.new" && mv "$d/gluur-name.new" "$d/gluur-name"
 fi
 exit 0
 "#;

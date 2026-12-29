@@ -103,24 +103,34 @@ export async function showHostname(decides) {
   show(r.data);
 }
 
-/** What the person has to do now. This page may be at an address that no longer works. @param {Naming} before @param {Naming} n */
+/**
+ * What the person has to do now. This page may be at an address that no longer works. Only the system knows the new one: under the name that
+ * somebody chose there can be another device, and nobody should type a password there.
+ * @param {Naming} before
+ * @param {Naming} n
+ */
 function arrived(before, n) {
-  const name = n.settled ? n.used : `${wanted(n)}.local`;
   const link = get("hostname-link", HTMLAnchorElement);
-  link.href = address(name);
-  link.textContent = address(name);
-  const taken = n.settled && n.used.toLowerCase() !== `${wanted(n)}.local`.toLowerCase();
-  get("hostname-taken", HTMLElement).textContent = taken
-    ? `Another device in the network already has the name ${wanted(n)}, so this one got a number.`
-    : n.settled ? "" : "The device has not found out yet whether this name is free. If another device has it, the address gets a number, such as -2.";
-  const ends = old(before).includes(location.hostname);
+  const here = location.hostname;
+  // Somebody may have changed the name before and still be at an even older address.
+  const ends = here !== n.used.toLowerCase() && (here.endsWith(".local") || old(before).includes(here));
+  get("hostname-link-part", HTMLElement).hidden = !n.used;
+  if (n.used) link.href = link.textContent = address(n.used);
+  else link.removeAttribute("href");
+  const name = wanted(n);
+  get("hostname-taken", HTMLElement).textContent = !n.used
+    ? "Its address is not known yet, because the device first asks the network whether the name is free. Open the settings again in a minute to see it."
+    : !n.settled ? `The network does not know it as ${name} yet, but under this name.`
+    : n.used.toLowerCase() !== `${name}.local`.toLowerCase() ? `Another device in the network already has the name ${name}, so this one got another number.`
+    : "";
   get("hostname-stay", HTMLElement).textContent = ends
-    ? "The address of this page no longer works. Log in at the new one with your password."
+    ? n.settled ? "The address of this page no longer works. Log in at the new one with your password."
+      : "The address of this page may stop working. The one with numbers, which your router shows, still works."
     : before.ownCertificate ? "You can also stay at the address of this page."
     : "You can also stay at the address of this page. Load it again, because the certificate is new.";
   done.hidden = false;
   done.scrollIntoView({ block: "nearest" });
-  link.focus({ preventScroll: true });
+  if (n.used) link.focus({ preventScroll: true });
 }
 
 /** @param {string} password */

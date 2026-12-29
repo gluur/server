@@ -2182,7 +2182,7 @@ async fn a_person_gives_the_device_another_name() {
     t.js("window.before = true").await;
     t.click("#hostname-link").await;
     t.until(&format!(
-        "window.before === undefined && location.href.startsWith('https://kvm-1-2.local:{port}/')"
+        "window.before === undefined && location.href.startsWith('https://kvm-2.local:{port}/')"
     ))
     .await;
     t.sees("Log in").await;
@@ -2195,7 +2195,33 @@ async fn a_person_gives_the_device_another_name() {
     t.settings("device").await;
     t.sees("This device is called kvm-1. Its address in your network is")
         .await;
-    t.sees("kvm-1-2.local").await;
+    t.sees("kvm-2.local").await;
+
+    // As long as the system does not say it, there is no way to a device that could be another one.
+    let no_way = "!document.querySelector('#hostname-link').checkVisibility() && !document.querySelector('#hostname-link').hasAttribute('href')";
+    for (name, says) in [("desk-1", ""), ("desk-2", "other.local\n")] {
+        std::fs::write(d.path("announce"), says).unwrap();
+        t.js("document.querySelector('#hostname-name').select()")
+            .await;
+        t.call("Input.insertText", json!({ "text": name })).await;
+        t.write("#hostname-password", PASSWORD).await;
+        t.click("#hostname-change button.main").await;
+        // The server waits first.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if says.is_empty() {
+            t.sees("Its address is not known yet").await;
+            t.until(no_way).await;
+            everywhere(&mut t, "#hostname", "name-unknown").await;
+        } else {
+            t.sees("The network does not know it as desk-2 yet").await;
+            t.until(&format!(
+                "document.querySelector('#hostname-link').href === 'https://other.local:{port}/'"
+            ))
+            .await;
+        }
+        t.sees("The address of this page may stop working.").await;
+    }
+    std::fs::remove_file(d.path("announce")).unwrap();
 
     // Back to the name of before, and the passkey works again.
     std::fs::remove_file(d.path("taken")).unwrap();

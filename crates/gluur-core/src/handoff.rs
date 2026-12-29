@@ -487,7 +487,7 @@ mod tests {
                 naming: Naming {
                     chosen: Hostname::new("kvm-1").filter(|_| n & 4 != 0),
                     default: Hostname::new("gluur-1a2b").filter(|_| n & 8 != 0),
-                    used: ["", "kvm-1-2.local"][usize::from(n & 1)].into(),
+                    used: ["", "kvm-2.local"][usize::from(n & 1)].into(),
                 },
             };
             send_to_role(&starter, ToRole::System(state.clone())).unwrap();
