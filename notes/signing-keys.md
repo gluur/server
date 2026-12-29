@@ -14,8 +14,10 @@ There are two, both ECDSA with P-384:
 
 | Key | Where | For |
 |---|---|---|
-| daily | with a passphrase, or in a hardware token | each release |
+| daily | with the maintainer, not on a build machine | each release |
 | offline | never on a computer with a network, with a copy in another place | when the daily one is lost or stolen |
+
+A hardware token is the safest place for the daily key, because the key cannot leave it. In a file it needs a long passphrase.
 
 A device accepts an update that one of the two signed. So whoever has either of them can put a program with full rights on every device whose owner installs it.
 
