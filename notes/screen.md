@@ -74,7 +74,7 @@ The system writes the name into a file and gives the server its path with `--nam
 
 Without the option, without the file, or with something else in it, the display shows only the address. With only an IPv6 address and no name, it says `IPV6 ONLY`.
 
-The page never shows a name of the device. The certificate is made once, at the first start, for `gluur.local`, the host name, and the host name with `.local`. It does not follow later names, because a new one would have another fingerprint, and browsers and programs that trust the old one would warn. For another name, give the server your own certificate.
+The certificate of the device follows this name, see [hostname.md](hostname.md).
 
 ## When something is wrong
 

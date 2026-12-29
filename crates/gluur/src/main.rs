@@ -81,18 +81,20 @@ Usage: gluur run --board <name> --state <folder> [options]
   --screen-first-page <n>    for a display with 32 lines that shows nothing: which part of its memory it shows, 0 to 4. Normally right for boards
                              that have a display; `gluur test-screen` helps to find out
   --screen-upside-down       `on`: turn the picture around, from how it normally is on this board
-  --name-file <file>         the system writes there the name that it announces in the network, like gluur.local, for the tiny screen. The file
-                             may change and disappear at any time. Without it, the screen shows only the address
+  --name-file <file>         the system writes there the name that it announces in the network, like gluur.local, for the tiny screen and the
+                             certificate. The file may change and disappear at any time. Without it, the screen shows only the address
 
   --network         `on`: allow to change the network of the device in the browser. Only for a system on which nothing else does that. It needs
             root and the programs ip, udhcpc and wpa_supplicant, and /etc/resolv.conf must be a link to /run/gluur-net/resolv.conf
-  --system-settings <folder> `ssh` (`on` or `off`), `root-password` (a hash, or `!`) and `time` are there, for the system. With it administrators can turn
+  --system-settings <folder> `ssh` (`on` or `off`), `root-password` (a hash, or `!`), `time` and `hostname` are there, for the system. With it administrators can turn
                              SSH on and off in the browser, and root gets the password of the first administrator
   --system-changed <program> runs after each change there and at the start, without arguments, as root. It applies the files, gives 0 if
                              that worked, and ends within 30 seconds. Only for a system that asks for both options
   --system-keys <file>       keys for root that are built into the system. SSH is on if they are there and nobody has chosen
   --time-file <file>         the system writes there how it goes with the clock; normally /run/gluur-time. Without the file the clock
                              cannot be set up in the browser. See notes/time.md
+  --hostname-file <file>     the system writes there which name the device has when nobody chose one; normally /run/gluur-hostname-default. Without
+                             the file the name cannot be changed in the browser. See notes/hostname.md
   --system-version <file>    nanokvm-*, on a card with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -138,10 +140,10 @@ On a touch screen with colours, `test-screen` shows colours and the place of a f
 released. No other program may use the screen then.
 ";
 
-/// What the system around the server has for SSH and the clock.
+/// What the system around the server has for SSH, the clock and the name.
 #[derive(Debug, Clone)]
 pub struct Around {
-    /// The files `ssh`, `root-password` and `time`.
+    /// The files `ssh`, `root-password`, `time` and `hostname`.
     pub folder: PathBuf,
     /// Applies them.
     pub program: PathBuf,
@@ -149,6 +151,10 @@ pub struct Around {
     pub keys: Option<PathBuf>,
     /// There it says how it goes with the clock.
     pub time: PathBuf,
+    /// There it says which name the device has when nobody chose one.
+    pub hostname: PathBuf,
+    /// There it says which name it announces.
+    pub announced: Option<PathBuf>,
 }
 
 /// What the command line asks for.
@@ -281,6 +287,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut size = None;
     let (mut system_settings, mut system_changed, mut system_keys) = (None, None, None);
     let mut time_file = PathBuf::from("/run/gluur-time");
+    let mut hostname_file = PathBuf::from("/run/gluur-hostname-default");
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -375,6 +382,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--system-changed" => system_changed = Some(PathBuf::from(value)),
             "--system-keys" => system_keys = Some(PathBuf::from(value)),
             "--time-file" => time_file = PathBuf::from(value),
+            "--hostname-file" => hostname_file = PathBuf::from(value),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -437,6 +445,8 @@ fn options(args: &[String]) -> Result<Options, String> {
                 program,
                 keys: system_keys,
                 time: time_file,
+                hostname: hostname_file,
+                announced: name_file.clone(),
             })
         }
         _ => {

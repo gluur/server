@@ -8,6 +8,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 
 use crate::clock;
+use crate::hostname::Hostname;
 use crate::screen::Place;
 use crate::sizes::{Next, Size};
 use crate::ssh;
@@ -18,8 +19,8 @@ use rustix::net::{
 };
 
 const MAX: usize = 128;
-/// With all keys for SSH, and both files for the clock.
-const LONG: usize = ssh::FILE_MAX + 2 * clock::FILE_MAX + MAX;
+/// With all keys for SSH, both files for the clock, and three names of the device.
+const LONG: usize = ssh::FILE_MAX + 2 * clock::FILE_MAX + 3 * Place::NAME_MAX + MAX;
 
 /// To a role.
 #[derive(Debug)]
@@ -48,7 +49,7 @@ pub enum ToRole {
     Look(OwnedFd),
     /// For the update role: 0 when it was done, or the number of the reason why not.
     Answer(u8),
-    /// For the web role: SSH, the password of `root` and the clock now.
+    /// For the web role: SSH, the password of `root`, the clock and the name now.
     System(system::State),
     /// For the role that looks for updates and for the one that installs them, before the link: what exactly it has to do.
     Task(String),
@@ -253,6 +254,10 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(14);
             data.extend(settings.text().as_bytes());
         }
+        FromWeb::System(Change::Name(name)) => {
+            data.push(16);
+            data.extend(name.as_ref().map_or("", |n| n.name()).as_bytes());
+        }
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -364,6 +369,12 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             let settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
             Ok(Some(FromWeb::System(Change::Clock(settings))))
         }
+        [16] => Ok(Some(FromWeb::System(Change::Name(None)))),
+        [16, name @ ..] => {
+            let name = std::str::from_utf8(name).ok().and_then(Hostname::new);
+            let name = name.ok_or_else(bad)?;
+            Ok(Some(FromWeb::System(Change::Name(Some(name)))))
+        }
         _ => Err(bad()),
     }
 }
@@ -371,6 +382,7 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hostname::Naming;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
@@ -472,6 +484,11 @@ mod tests {
                 clock: clock::Settings::new(n & 1 != 0, &servers[..usize::from(n) % 5]).unwrap(),
                 time: clock::Status::read("state synced\nchecked 5\nserver a\n")
                     .filter(|_| n & 2 != 0),
+                naming: Naming {
+                    chosen: Hostname::new("kvm-1").filter(|_| n & 4 != 0),
+                    default: Hostname::new("gluur-1a2b").filter(|_| n & 8 != 0),
+                    used: ["", "kvm-1-2.local"][usize::from(n & 1)].into(),
+                },
             };
             send_to_role(&starter, ToRole::System(state.clone())).unwrap();
             let got = receive_in_role(&role).unwrap();
@@ -513,6 +530,8 @@ mod tests {
             FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
             FromWeb::System(Change::Remove(key.clone())),
             FromWeb::System(Change::Clock(clock::Settings::default())),
+            FromWeb::System(Change::Name(None)),
+            FromWeb::System(Change::Name(Hostname::new("kvm-1"))),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));
@@ -534,6 +553,9 @@ mod tests {
             b"\x03\xff",
             b"\x0f",
             b"\x0f\xff",
+            b"\x10-a",
+            b"\x10a\n",
+            b"\x10\xff",
             b"\x08x",
             b"\x09\n",
             b"\x0a",

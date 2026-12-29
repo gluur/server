@@ -24,6 +24,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD_NO_PAD;
 use futures_util::StreamExt;
 use gluur_core::clock;
+use gluur_core::hostname::Hostname;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -48,7 +49,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, live, mcp, system};
+use crate::{App, files, hostname, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 use gluur_update::releases::Wanted;
@@ -398,6 +399,7 @@ const ASSETS: &[Asset] = assets! {
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
+    "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
@@ -491,6 +493,9 @@ api! {
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
     // Whoever has SSH and the password of root can do everything.
+    // Everybody would have to log in at another address. This one asks for the password, so whoever does it can log in there.
+    get "/api/hostname" ADMINISTRATOR => show_hostname;
+    post "/api/hostname" ADMINISTRATOR => new_hostname;
     get "/api/ssh" ADMINISTRATOR => show_ssh;
     post "/api/ssh" ADMINISTRATOR => switch_ssh;
     post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
@@ -1221,6 +1226,50 @@ async fn new_time(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(time_of(&app)).into_response())
+}
+
+async fn show_hostname(State(app): State<Arc<App>>, who: SignedIn) -> Response {
+    Json(hostname::show(&app, &who.user)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewHostname {
+    /// Empty: the one that the device has by itself.
+    name: String,
+    /// A passkey is not enough: it may belong to the name that ends.
+    password: String,
+}
+
+async fn new_hostname(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<NewHostname>,
+) -> Result<Response, Refusal> {
+    if !hostname::is_possible(&app) {
+        return Err(Refusal(StatusCode::CONFLICT, "no-hostname", None));
+    }
+    let name = match &b.name[..] {
+        "" => None,
+        n => Some(Hostname::new(n).ok_or(Refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "hostname",
+            None,
+        ))?),
+    };
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    // It goes on when the browser does not wait for it.
+    let (a, w) = (app.clone(), who.clone());
+    let work = async move {
+        w.log(&match &name {
+            Some(n) => format!("calls the device {}", n.name()),
+            None => "takes the chosen name away from the device".to_owned(),
+        });
+        hostname::change(&a, name).await.map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(hostname::show(&app, &who.user)).into_response())
 }
 
 fn no_ssh() -> Refusal {

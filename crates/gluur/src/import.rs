@@ -314,7 +314,7 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
     }
     if let Some(mut p) = part("device")? {
         if let Some((line, name)) = p.text("hostname")? {
-            if !is_host_name(&name) {
+            if !gluur_core::hostname::is_name(&name) {
                 let text = "`hostname` can have letters, digits and - inside, 63 at most";
                 return wrong(CONFIG, line, text);
             }
@@ -383,14 +383,6 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
     }
     parts.end()?;
     Ok(wanted)
-}
-
-/// One name without dots, RFC 1123, 2.1.
-fn is_host_name(s: &str) -> bool {
-    (1..=63).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
 }
 
 /// Keys for SSH, one per line, see `gluur_core::ssh`.

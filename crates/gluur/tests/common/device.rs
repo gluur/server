@@ -25,6 +25,12 @@ case $r in '' | '!' | '$6$rounds='*) ;; *) exit 4 ;; esac
 if [ "$(cat "$d/system/ssh" 2>/dev/null)" = on ] && [ ! -s "$d/system/authorized_keys" ] && [ ! -s "$d/built-in-keys" ]; then
     case $r in '' | '!') exit 5 ;; esac
 fi
+# It announces the name, if the test wants that. With `taken`, another device has it.
+if [ -e "$d/gluur-hostname" ]; then
+    n=$(grep -x '[A-Za-z0-9-]*' "$d/system/hostname" 2>/dev/null) || n=$(sed -n 's/^default //p' "$d/gluur-hostname")
+    if [ -e "$d/taken" ]; then n=$n-2; fi
+    echo "$n.local" >"$d/gluur-name.new" && mv "$d/gluur-name.new" "$d/gluur-name"
+fi
 exit 0
 "#;
 
@@ -57,6 +63,10 @@ impl Device {
             // The same.
             "--time-file".into(),
             text("gluur-time"),
+            "--hostname-file".into(),
+            text("gluur-hostname"),
+            "--name-file".into(),
+            text("gluur-name"),
         ];
         let words: Vec<_> = options.iter().map(String::as_str).collect();
         let server = Server::in_folder(dir, &words);

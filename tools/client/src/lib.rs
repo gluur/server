@@ -59,7 +59,7 @@ impl Client {
         tls.connect(name, tcp).await
     }
 
-    /// Sends a request exactly as given, with only the host and the cookie added.
+    /// Sends a request exactly as given, with only the cookie added, and the host if there is none.
     pub async fn send(&self, mut r: Request<Full<Bytes>>) -> hyper::Response<Bytes> {
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(self.connect().await))
@@ -67,7 +67,9 @@ impl Client {
                 .unwrap();
         tokio::spawn(connection);
         let h = r.headers_mut();
-        h.insert("host", self.address.to_string().parse().unwrap());
+        if !h.contains_key("host") {
+            h.insert("host", self.address.to_string().parse().unwrap());
+        }
         if let Some(c) = &self.cookie {
             h.insert("cookie", format!("__Host-gluur={c}").parse().unwrap());
         }

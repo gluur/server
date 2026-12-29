@@ -606,6 +606,15 @@ pub struct PasskeyInfo {
     pub site: String,
 }
 
+/// A passkey, for whoever changes the name of the device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PasskeyOf {
+    pub user: String,
+    /// Only for an own one.
+    pub name: Option<String>,
+    pub site: String,
+}
+
 /// What a question for a passkey is for. The other purpose is a new passkey for one session.
 const LOGIN: &str = "login";
 
@@ -1245,6 +1254,24 @@ impl Auth {
             site: p.site.clone(),
         });
         info.collect()
+    }
+
+    /// The passkeys that belong to an address that begins with one of these names. From others `user` learns only whose they are.
+    pub fn passkeys_of(&self, names: &[String], user: &str) -> Vec<PasskeyOf> {
+        let inner = self.inner();
+        let file = inner.file().ok();
+        let users = file.iter().flat_map(|f| &f.users);
+        let all = users.flat_map(|u| u.passkeys.iter().map(move |p| (u, p)));
+        all.filter(|(_, p)| {
+            let first = p.site.split('.').next();
+            first.is_some_and(|f| names.iter().any(|n| n == f))
+        })
+        .map(|(u, p)| PasskeyOf {
+            user: u.name.clone(),
+            name: (u.id == user).then(|| p.name.clone()),
+            site: p.site.clone(),
+        })
+        .collect()
     }
 
     /// A question for a new passkey, for somebody who is logged in and knows the password.
@@ -2117,6 +2144,19 @@ mod tests {
         assert_eq!(a.add_passkey(&new, &me, &site), Err(Denied::Wrong));
         assert!(a.has_passkeys(&site));
         assert!(!a.has_passkeys(&Site::new("other.example.org").unwrap()));
+        // Whoever changes the name of the device sees which ones that ends.
+        let first = site.name.split('.').next().unwrap().to_owned();
+        let of = |names: &[&str], user: &str| {
+            let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+            a.passkeys_of(&names, user)
+        };
+        let mine = of(&["x", &first], &me.user);
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].site, site.name);
+        assert!(mine[0].name.is_some());
+        let others = of(&[&first], "somebody else");
+        assert_eq!((others.len(), &others[0].name), (1, &None));
+        assert!(of(&["other", &first[1..]], &me.user).is_empty());
 
         // They are still there after a restart and with a new password.
         let a = Auth::load(&dir.0, CHEAP, false, Rights::ALL, false).unwrap();

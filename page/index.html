@@ -635,6 +635,42 @@
   </div>
   <div id="page-device" class="page" hidden>
   <h2 tabindex="-1">Device</h2>
+  <section id="hostname" hidden>
+    <h3>Name of the device</h3>
+    <p>This device is called <strong><bdi id="hostname-now"></bdi></strong>.<span id="hostname-address-part"> Its address in your network is <strong id="hostname-address"></strong>.</span></p>
+    <p id="hostname-none" class="hint" hidden>The network knows no name of this device now, only its number.</p>
+    <form id="hostname-form">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <label for="hostname-name">Name</label>
+      <input id="hostname-name" type="text" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="hostname-hint">
+      <p id="hostname-hint" class="hint">Letters, digits and -. Leave it empty for <bdi id="hostname-default"></bdi>, the name that the device has by itself.</p>
+      <div id="hostname-change" class="trial" hidden>
+        <p>The new address is <strong id="hostname-new"></strong></p>
+        <p><strong id="hostname-old"></strong> stops working.</p>
+        <ul>
+          <li>Everybody who uses the old address logs in again at the new one, with the password. Passwords and login codes stay the same.</li>
+          <li id="hostname-certificate"></li>
+          <li>Programs with a token need the new address, and the new certificate if they have a copy of it.</li>
+        </ul>
+        <div id="hostname-passkeys">
+          <p><strong>These passkeys stop working</strong>, because a passkey belongs to one address. Make new ones at the new address.</p>
+          <ul id="hostname-passkeys-list"></ul>
+        </div>
+        <label for="hostname-password">Your Gluur password</label>
+        <input id="hostname-password" type="password" autocomplete="current-password" maxlength="200" required>
+        <div class="buttons">
+          <button class="main">Change the name</button>
+          <button id="hostname-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+      <p class="problem" role="alert"></p>
+    </form>
+    <div id="hostname-done" class="trial" role="status" hidden>
+      <p>The device has its new name. Go to <a id="hostname-link" href="/"></a></p>
+      <p id="hostname-taken"></p>
+      <p id="hostname-stay"></p>
+    </div>
+  </section>
   <section id="panel" hidden>
     <h3>Screen on the device</h3>
     <label for="panel-minutes">Turn it off after</label>

@@ -1,6 +1,6 @@
-//! The files for the system around the server, `ssh`, `root-password` and `time`, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password`, `time` and `hostname`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for seven changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for eight changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -12,24 +12,26 @@ use std::time::{Duration, Instant};
 
 use gluur_core::clock;
 use gluur_core::handoff::ToRole;
+use gluur_core::hostname::{Hostname, Naming};
 use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, geteuid, kill_process_group};
 
-use crate::{Around, sandbox};
+use crate::{Around, sandbox, screen};
 
 /// Names in the folder.
 pub const SSH: &str = "ssh";
 pub const ROOT: &str = "root-password";
 pub const KEYS: &str = "authorized_keys";
 pub const TIME: &str = "time";
+pub const HOSTNAME: &str = "hostname";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
 /// So long the program may take.
 const LONGEST: Duration = Duration::from_secs(30);
-/// How often we look what the system says about the clock.
+/// How often we look what the system says about the clock and the name.
 const LOOK: Duration = Duration::from_secs(1);
 
 /// The keys in this file. As for the system, one wrong line makes the whole file count as nothing.
@@ -69,6 +71,11 @@ pub fn time(folder: &Path) -> clock::Settings {
         .unwrap_or_default()
 }
 
+/// The name that somebody chose. A damaged file counts as none, as for the system.
+pub fn hostname(folder: &Path) -> Option<Hostname> {
+    Hostname::read(&small(&folder.join(HOSTNAME))?)
+}
+
 /// `built_in`: a file with keys that the image has.
 fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State {
     let own = keys(&folder.join(KEYS));
@@ -82,6 +89,10 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
         works,
         clock: time(folder),
         time: None,
+        naming: Naming {
+            chosen: hostname(folder),
+            ..Naming::default()
+        },
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -125,6 +136,10 @@ pub struct System {
     /// What the system says about the clock, where, and when we looked.
     time: Option<clock::Status>,
     time_file: PathBuf,
+    /// The same for the name: which one it uses by itself, and which one it announces.
+    names: (Option<Hostname>, String),
+    hostname_file: PathBuf,
+    announced: Option<PathBuf>,
     looked: Instant,
     /// The view of the file system from before we made our own, for the program and what it starts.
     mounts: Option<File>,
@@ -149,6 +164,9 @@ impl System {
             keys: around.keys,
             time: None,
             time_file: around.time,
+            names: Default::default(),
+            hostname_file: around.hostname,
+            announced: around.announced,
             looked: Instant::now(),
             mounts: mounts.transpose()?,
             running: None,
@@ -173,19 +191,23 @@ impl System {
     }
 
     fn state(&self) -> State {
-        State {
-            time: self.time.clone(),
-            ..state(&self.folder, self.keys.as_deref(), self.done, self.works)
-        }
+        let mut state = state(&self.folder, self.keys.as_deref(), self.done, self.works);
+        state.time = self.time.clone();
+        (state.naming.default, state.naming.used) = self.names.clone();
+        state
     }
 
-    /// Returns whether the system says something else about the clock.
+    /// Returns whether the system says something else about the clock or the name.
     fn look(&mut self) -> bool {
         self.looked = Instant::now();
         let text = read(&self.time_file, clock::FILE_MAX as u64);
         let now = text.and_then(|t| clock::Status::read(&t));
-        let new = now != self.time;
-        self.time = now;
+        let default = small(&self.hostname_file).and_then(|t| Naming::default_in(&t));
+        // The role of the screen says in the log when that file cannot be used.
+        let used = self.announced.as_deref().map(screen::announced);
+        let names = (default, used.and_then(Result::ok).unwrap_or_default());
+        let new = now != self.time || names != self.names;
+        (self.time, self.names) = (now, names);
         new
     }
 
@@ -213,6 +235,11 @@ impl System {
                 _ => File::open(&self.folder)?.sync_all(),
             }
         };
+        let gone = |name| match fs::remove_file(self.folder.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(()) => File::open(&self.folder)?.sync_all(),
+        };
         let (what, written) = match change {
             Change::SshOn => ("SSH is on", file(SSH, "on\n", 0o644)),
             Change::SshOff => ("SSH is off", file(SSH, "off\n", 0o644)),
@@ -232,6 +259,13 @@ impl System {
             Change::Clock(settings) => (
                 "the settings for the clock are new",
                 file(TIME, &settings.text(), 0o600),
+            ),
+            Change::Name(name) => (
+                "the name of the device is new",
+                match name {
+                    Some(name) => file(HOSTNAME, &name.text(), 0o644),
+                    None => gone(HOSTNAME),
+                },
             ),
         };
         match written {

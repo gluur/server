@@ -1,9 +1,10 @@
-//! What the system around the server does for it: SSH, its keys, the password of `root` for that, and the clock.
+//! What the system around the server does for it: SSH, its keys, the password of `root` for that, the clock, and the name of the device.
 //!
-//! The web role can ask for exactly seven things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly eight things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
 use crate::clock;
+use crate::hostname::{Hostname, Naming};
 use crate::ssh::{self, Key};
 
 /// How often the hash of the password of `root` is repeated, at least and at most. More would only keep the device busy at each login.
@@ -91,6 +92,8 @@ pub enum Change {
     Remove(Key),
     /// Who sets the clock.
     Clock(clock::Settings),
+    /// How the device is called. `None`: as the system wants.
+    Name(Option<Hostname>),
 }
 
 /// What is there, for the web role.
@@ -112,6 +115,7 @@ pub struct State {
     /// Who sets the clock, and how that goes. `None`: the system does not say it, so perhaps it does not know these settings.
     pub clock: clock::Settings,
     pub time: Option<clock::Status>,
+    pub naming: Naming,
 }
 
 impl State {
@@ -132,7 +136,9 @@ impl State {
         let mut data = vec![self.done, flags];
         data.extend(self.root.iter().flat_map(Mark::bytes));
         let time = self.time.as_ref().map(clock::Status::text);
-        for text in [self.clock.text(), time.unwrap_or_default()] {
+        let both = [self.clock.text(), time.unwrap_or_default()];
+        let texts = both.iter().map(String::as_str);
+        for text in texts.chain(self.naming.texts()) {
             data.extend((text.len() as u16).to_le_bytes());
             data.extend(text.as_bytes());
         }
@@ -162,6 +168,8 @@ impl State {
             "" => None,
             t => Some(clock::Status::read(t)?),
         };
+        let names = [text(&mut rest)?, text(&mut rest)?, text(&mut rest)?];
+        let naming = Naming::from_texts(names)?;
         let keys = ssh::read_stored(std::str::from_utf8(rest).ok()?).ok()?;
         Some(State {
             done: *done,
@@ -173,6 +181,7 @@ impl State {
             root,
             clock,
             time,
+            naming,
         })
     }
 }

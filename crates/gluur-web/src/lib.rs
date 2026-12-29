@@ -9,6 +9,7 @@ mod cert;
 mod codes;
 mod crowd;
 mod files;
+mod hostname;
 mod http;
 mod hub;
 mod hybrid;
@@ -217,7 +218,7 @@ fn sockets(
     Ok((tcp, udp.into()))
 }
 
-/// Names for the certificate.
+/// Names for the first certificate. It follows later ones, see `hostname.rs`.
 fn names() -> Vec<String> {
     let mut names = vec!["gluur.local".to_owned()];
     let host = rustix::system::uname();
@@ -328,6 +329,7 @@ async fn web(
         agents: agent::Agents::new(),
     });
     tokio::spawn(system::keep(app.clone()));
+    tokio::spawn(hostname::keep(app.clone()));
     tokio::spawn(panel::run(app.clone(), panel_links));
     let looking = app.clone();
     tokio::spawn(async move { looking.look.run(look_links).await });

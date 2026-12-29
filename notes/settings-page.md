@@ -9,7 +9,7 @@ A window over the picture, with a menu on the left and one page for each part:
 | Users | `#settings/users` | users and their permissions | `users` |
 | AI agents | `#settings/agents` | the switch, tokens for programs | everybody; only `settings` turns it on |
 | Network | `#settings/network` | cable and Wi-Fi | `settings` |
-| Device | `#settings/device` | screen on the device, SSH and its keys, certificate | `settings`; SSH only administrators |
+| Device | `#settings/device` | name, screen on the device, SSH and its keys, certificate | `settings`; the name and SSH only administrators |
 | Updates | `#settings/updates` | version, installing, looking for updates, going back | `updates` |
 
 "Log out" is below the menu.

@@ -2100,6 +2100,123 @@ async fn a_person_chooses_who_sets_the_clock() {
     t.no_errors(&["422 (Unprocessable Entity)"]);
 }
 
+/// The section of the settings, on a screen and on a phone, light and dark.
+async fn everywhere(t: &mut Tab, selector: &str, name: &str) {
+    let up = format!("document.querySelector('{selector}').scrollIntoView()");
+    for dark in [false, true] {
+        let light = if dark { "dark" } else { "light" };
+        t.dark(dark).await;
+        t.js(&up).await;
+        t.picture(&format!("{name}-{light}")).await;
+        t.size(390, 1200, true).await;
+        t.fits(390).await;
+        t.js(&up).await;
+        t.picture(&format!("phone-{name}-{light}")).await;
+        t.size(1280, 800, false).await;
+    }
+    t.dark(false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_gives_the_device_another_name() {
+    let d = Device::prepared(|dir| {
+        std::fs::write(dir.join("gluur-hostname"), "default gluur\n").unwrap()
+    });
+    let port = d.server.address.port();
+    // As in a network that knows the names.
+    let mut t = Tab::empty(&["--host-resolver-rules=MAP *.local 127.0.0.1"]).await;
+    t.dark(false).await;
+    t.call("WebAuthn.enable", json!({})).await;
+    let phone = json!({ "options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": true, "hasUserVerification": true,
+        "isUserVerified": true, "automaticPresenceSimulation": true,
+    }});
+    t.call("WebAuthn.addVirtualAuthenticator", phone).await;
+    t.go(&format!("gluur.local:{port}")).await;
+    t.setup().await;
+    t.settings("account").await;
+    t.click("#passkey-new").await;
+    t.write("#passkey-name", "My phone").await;
+    t.write("#passkey-password", PASSWORD).await;
+    t.click("#passkey button").await;
+    t.sees("for gluur.local").await;
+
+    t.settings("device").await;
+    let old = format!("https://gluur.local:{port}");
+    t.sees(&format!(
+        "This device is called gluur. Its address in your network is {old}."
+    ))
+    .await;
+    everywhere(&mut t, "#hostname", "name").await;
+    t.write("#hostname-name", "-x").await;
+    t.sees("Use letters, digits and -").await;
+    t.until("!document.querySelector('#hostname-change').checkVisibility()")
+        .await;
+    t.js("document.querySelector('#hostname-name').value = ''")
+        .await;
+    t.write("#hostname-name", "kvm-1").await;
+    let new = format!("https://kvm-1.local:{port}");
+    t.sees(&format!("The new address is {new}")).await;
+    t.sees(&format!("{old} stops working.")).await;
+    t.sees("So browsers warn once more").await;
+    t.sees("Yours: \u{201c}My phone\u{201d} for gluur.local")
+        .await;
+    everywhere(&mut t, "#hostname", "name-new").await;
+    t.write("#hostname-password", "not my password").await;
+    t.click("#hostname-change button.main").await;
+    t.sees("The password is not right.").await;
+    // What somebody typed is still there.
+    t.until("document.querySelector('#hostname-name').value === 'kvm-1'")
+        .await;
+    t.js("document.querySelector('#hostname-password').value = ''")
+        .await;
+    t.write("#hostname-password", PASSWORD).await;
+    std::fs::write(d.path("taken"), "").unwrap();
+    t.click("#hostname-change button.main").await;
+    t.sees("Another device in the network already has the name kvm-1")
+        .await;
+    t.sees("The address of this page no longer works.").await;
+    everywhere(&mut t, "#hostname", "name-done").await;
+    // The page still works, and so does the way to the new one.
+    t.js("window.before = true").await;
+    t.click("#hostname-link").await;
+    t.until(&format!(
+        "window.before === undefined && location.href.startsWith('https://kvm-1-2.local:{port}/')"
+    ))
+    .await;
+    t.sees("Log in").await;
+    // The passkey belongs to the old name, so nobody is offered it here.
+    t.until("!document.querySelector('#passkey-login').checkVisibility()")
+        .await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.settings("device").await;
+    t.sees("This device is called kvm-1. Its address in your network is")
+        .await;
+    t.sees("kvm-1-2.local").await;
+
+    // Back to the name of before, and the passkey works again.
+    std::fs::remove_file(d.path("taken")).unwrap();
+    t.js("document.querySelector('#hostname-name').select()")
+        .await;
+    t.call("Input.insertText", json!({ "text": "gluur" })).await;
+    t.until("document.querySelector('#hostname-passkeys').hidden")
+        .await;
+    t.write("#hostname-password", PASSWORD).await;
+    t.click("#hostname-change button.main").await;
+    t.sees("The device has its new name.").await;
+    t.click("#hostname-link").await;
+    // The login of before still counts there.
+    t.sees("1280 \u{d7} 720").await;
+    t.settings("account").await;
+    t.click("#logout").await;
+    t.click("#passkey-login").await;
+    t.sees("1280 \u{d7} 720").await;
+    t.no_errors(&["403 (Forbidden)"]);
+}
+
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn a_person_turns_ssh_on_and_off() {

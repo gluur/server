@@ -248,7 +248,7 @@ impl Finder {
 
 /// The name that the system announces, or nothing. The host name of the system says nothing about that: the network may not know it, or
 /// another device may have the same.
-fn announced(file: &Path) -> io::Result<String> {
+pub(crate) fn announced(file: &Path) -> io::Result<String> {
     let text = match gluur_look::small_file(file) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
         text => text?,

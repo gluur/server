@@ -16,6 +16,7 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button, or on a touch screen with colours. It turns off after a time that you choose.
 - **Updates:** the page tells you about a new version, and one button installs it. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
+- **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
 
 The server uses HTTPS only. Plain HTTP on port 80 only leads there. Each part of it runs as a separate process with only the rights it needs.
@@ -177,6 +178,7 @@ The scripts in `tools` build the program for the device and run more tests in vi
 - [First settings from the card](notes/import.md)
 - [Users and permissions](notes/users.md) and [two-factor authentication](notes/codes.md)
 - [SSH, its keys, and the password of root](notes/ssh.md)
+- [The name of the device](notes/hostname.md)
 - [Programs and AI agents](notes/mcp.md)
 - [Screen sizes](notes/sizes.md)
 - [Adding a board, and the Raspberry Pi](notes/boards.md)
