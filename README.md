@@ -115,24 +115,24 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 
 ## Status
 
-| Part | Tested on a device | Tested with the simulator or in a virtual machine |
-|---|---|---|
-| Video, 1920 × 1080 | Yes, on the NanoKVM | Yes |
-| Video in other screen sizes | 17 more sizes on a NanoKVM with Linux 5.10. Not yet with Linux 7.3, which the images have now | Yes, 18 sizes from 640 × 480 to 1920 × 1080 |
-| Video on the Raspberry Pi | Only the encoder and the viewers, on a Raspberry Pi 4 | Yes, the HDMI input |
-| Keyboard, mouse, and drive | Yes, on the NanoKVM | Yes |
-| Power and reset buttons | No | Yes, on the Raspberry Pi with simulated pins, and with a simulated ATX board of the JetKVM |
-| Memory card of a device with storage of its own | No | Yes, in a virtual machine for ARM with 32 bits |
-| Network settings and Wi-Fi | No | Yes |
-| Name of the device, SSH and its keys, in the page | Yes, on the NanoKVM | Yes |
-| AI agents | Yes, on the NanoKVM | Yes |
-| Updates of the whole system, also with one button | Yes, on the NanoKVM | Yes, with test keys |
-| Going back to the system before | No | Yes, with test keys |
-| Updates of the server alone and the way back | No | Yes, with test keys |
-| Looking for updates every day | No | Yes, with a simulated site |
-| Tiny display on the device | Yes, on the NanoKVM | Yes, with a simulated display on a simulated bus |
-| Touch screen with colours | No | Yes, in the simulator |
-| Passkeys | No | Yes, with a simulated security key |
+| Part | State |
+|---|---|
+| Video, 1920 × 1080 | Works on the NanoKVM |
+| Video in other screen sizes | Not tried yet with Linux 7.3, which the images have now. With Linux 5.10, a NanoKVM showed 17 more sizes |
+| Keyboard, mouse, and drive | Works on the NanoKVM |
+| Tiny display on the device | Works on the NanoKVM |
+| Name of the device, SSH and its keys, in the page | Works on the NanoKVM |
+| AI agents | Works on the NanoKVM |
+| Updates of the whole system, also with one button | Works on the NanoKVM |
+| Going back to the version before, and updates of the server alone | Not tried on a device yet |
+| Looking for updates every day | Not tried on a device yet |
+| Power and reset buttons | Not tried on a computer yet |
+| Network settings and Wi-Fi | Not tried on a device yet |
+| Passkeys | Not tried on a device yet |
+| Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
+| Touch screen with colours, and the memory card of a device with storage of its own | Not tried on a device yet |
+
+The automatic tests cover all of these with simulated parts.
 
 These limits are known:
 

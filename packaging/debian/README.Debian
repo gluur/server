@@ -65,7 +65,7 @@ For it, add this to GLUUR_OPTIONS in /etc/default/gluur, and restart the service
 - When a pin is wrong or in use, the log says why, and the server runs without buttons: journalctl -u gluur
 - If all processes of the server are killed during a press (kill -9), the button can stay down until the service starts again.
 
-This was tested with simulated pins only, not with real ones.
+This was not tried with real pins yet.
 
 
 On a PiKVM V3 or V4
@@ -114,7 +114,7 @@ and buses have options too: gluur --help. The page has the time after which the 
 The display shows the address, and no name. If this Pi announces a name that works in your network, such as kvm.local, write it into a file and
 add "--name-file /etc/gluur-name" with the path of that file.
 
-This was tested with a simulated display only, not with a real one.
+This was not tried with a real display yet.
 
 
 What does not work with this package
