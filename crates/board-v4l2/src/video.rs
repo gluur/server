@@ -10,7 +10,7 @@ use gluur_core::sizes::Size;
 use gluur_core::video::{Colours, Mode, Picture, Rate, Signal, Small, Why};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::edid::edid;
+use crate::edid::{FAST_CLOCK, edid};
 use crate::encoder::{Chip, Encoder, Raw, Shared};
 use crate::media::Chain;
 use crate::node::{Code, Device, Fill, Format, Map, Node, Timings, Way};
@@ -48,6 +48,8 @@ pub struct Settings {
     pub software: bool,
     /// The encoder of this board, if it is none that Linux lists as a video device.
     pub encoder: Option<Box<dyn Encoder>>,
+    /// This board manages 1920x1080 with 60 pictures per second, if the driver of its input does not say otherwise.
+    pub fast: bool,
     pub rate: Rate,
 }
 
@@ -238,7 +240,7 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
             input.device.set_input(number)?;
         }
         let receiver = input.receiver();
-        let ours = edid();
+        let ours = edid(settings.fast && receiver.fastest_clock() >= FAST_CLOCK);
         // The computer sees the screen disappear for a moment, so only if it is needed.
         if receiver.edid(number).ok().as_ref() != Some(&ours)
             && let Err(e) = receiver.set_edid(number, &ours)

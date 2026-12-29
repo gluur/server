@@ -471,6 +471,7 @@ impl Board for RaspberryPi {
             device: options.video_input.clone(),
             software: options.software_encoder,
             encoder: None,
+            fast: false,
             rate: options.rate,
         })
     }
@@ -603,7 +604,13 @@ impl Board for JetKvm {
     }
 
     fn video(&self, options: &Options) -> io::Result<Box<dyn VideoSource>> {
-        RaspberryPi.video(options)
+        board_v4l2::open(board_v4l2::Settings {
+            device: options.video_input.clone(),
+            software: options.software_encoder,
+            encoder: None,
+            fast: true,
+            rate: options.rate,
+        })
     }
 
     fn video_requests(&self) -> &'static [u32] {
@@ -656,6 +663,7 @@ impl Board for Comet {
             device: options.video_input.clone(),
             software: options.software_encoder,
             encoder,
+            fast: false,
             rate: options.rate,
         })
     }

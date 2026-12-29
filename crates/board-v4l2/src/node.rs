@@ -416,6 +416,15 @@ impl Device {
         self.ask(TIMINGS_LIMITS, &mut [0; 144]).is_ok()
     }
 
+    /// The fastest clock of a signal that this part of an input can pass on, in Hz.
+    pub fn fastest_clock(&self) -> u64 {
+        let mut b = [0; 144];
+        match self.ask(TIMINGS_LIMITS, &mut b) {
+            Ok(()) => u64::from(get(&b, 40)) | u64::from(get(&b, 44)) << 32,
+            Err(_) => 0,
+        }
+    }
+
     /// The format that is in use at a pad.
     pub fn bus_format(&self, pad: u32) -> io::Result<BusFormat> {
         self.ask_bus_format(GET_BUS_FORMAT, pad, &BusFormat([0; 48]))
