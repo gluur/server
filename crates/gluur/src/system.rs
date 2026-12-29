@@ -226,7 +226,7 @@ impl System {
     /// For a new web role.
     pub fn first(&mut self) -> ToRole {
         self.done = 0;
-        ToRole::System(self.state())
+        ToRole::System(Box::new(self.state()))
     }
 
     pub fn change(&mut self, change: &Change) {
@@ -371,7 +371,7 @@ impl System {
         }
         // Only here: while the program runs, this would look like the answer to a change.
         let new = self.looked.elapsed() >= LOOK && self.look();
-        (std::mem::take(&mut self.asked) || new).then(|| ToRole::System(self.state()))
+        (std::mem::take(&mut self.asked) || new).then(|| ToRole::System(Box::new(self.state())))
     }
 }
 

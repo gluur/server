@@ -373,7 +373,7 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 continue;
             }
             Some(ToRole::System(state)) => {
-                app.system.told(state);
+                app.system.told(*state);
                 continue;
             }
             Some(ToRole::Look(fd)) => {
