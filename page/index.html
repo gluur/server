@@ -124,6 +124,13 @@
     <p id="usb" class="usb" role="status" hidden></p>
     <div id="watching" class="watching" role="status" hidden><p><bdi id="watching-name"></bdi><span id="watching-text"></span><bdi id="watching-token"></bdi><span id="watching-end"></span></p><button id="take-control" type="button" class="main">Take control</button></div>
   </div>
+  <section id="board" class="board" aria-labelledby="board-title" hidden>
+    <header>
+      <button id="board-move" type="button" title="Move" aria-label="Move the keyboard. The arrow keys move it too."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg><span id="board-title">On-screen keyboard, US</span></button>
+      <button id="board-close" type="button" title="Close" aria-label="Close the keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div id="board-keys" class="board__keys"></div>
+  </section>
   <textarea id="typing" class="typing" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
 </div>
 
@@ -132,6 +139,9 @@
   <div id="combos" class="grid"></div>
   <h2>Hold for the next key</h2>
   <div id="holds" class="grid four"></div>
+  <h2 class="apart">On-screen keyboard</h2>
+  <button id="board-open" type="button" aria-pressed="false">Show keyboard</button>
+  <p class="hint">For keys that yours does not have. Drag it where you want it. It holds on to the edges.</p>
   <div id="capture-part">
     <h2>Mouse</h2>
     <button id="capture" type="button">Capture mouse</button>

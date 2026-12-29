@@ -140,8 +140,8 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .keys { margin: 0; inset: 3.5rem .75rem auto auto; width: min(100% - 1.5rem, 26rem); max-height: calc(100dvh - 4.25rem); padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); }
 .usb { position: absolute; inset: auto 0 0; margin: 0; max-width: none; padding: .5rem 1rem; text-align: center; background: rgb(0 0 0 / .72); pointer-events: none; }
 .keys h2 + .grid { margin-top: .5rem; }
-.keys .grid + h2, #capture-part { margin-top: 1.25rem; }
-#capture { margin-top: .5rem; }
+.keys .grid + h2, .keys .apart, #capture-part { margin-top: 1.25rem; }
+#capture, #board-open { margin-top: .5rem; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
 .grid.four { grid-template-columns: repeat(4, 1fr); }
 .grid button { padding: 0 .25rem; font-size: .9375rem; }
@@ -155,6 +155,24 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 #paste-signs b { padding: 0 .375rem; border: 1px solid var(--line); border-radius: 4px; background: var(--back); font: 1rem ui-monospace, monospace; }
 #paste-result { margin: .75rem 0; }
 #paste-result:empty { display: none; }
+/* The keyboard on the screen. board.js says where it is. */
+.board { position: fixed; top: 0; left: 0; z-index: 1; width: min(100vw, 50rem); padding: 0 .375rem .375rem; border: 1px solid #6d7482; border-radius: 10px; background: #22252c; box-shadow: 0 .25rem 1rem rgb(0 0 0 / .5); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+.board svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.board header { display: flex; }
+.board header button { display: flex; align-items: center; justify-content: center; gap: .5rem; min-width: 2.75rem; padding: 0; border: 0; background: none; color: #c9cdd6; font-size: .8125rem; }
+#board-move { flex: 1; justify-content: start; padding-left: .5rem; cursor: grab; touch-action: none; }
+.board.moves #board-move { cursor: grabbing; }
+.board__keys { display: flex; gap: .625rem; }
+.board__part { flex: 15; min-width: 0; display: grid; gap: .25rem; }
+.board__part + .board__part { flex: 3; }
+.board__part div { display: flex; gap: .25rem; }
+.board__part button, .board__part i { flex: 1 1 0; min-width: 0; min-height: 2.25rem; padding: 0; }
+.board__part button { display: grid; place-content: center; justify-items: center; overflow: hidden; border-color: transparent; border-radius: 5px; background: #3a3f4a; font-size: .8125rem; line-height: 1.15; touch-action: none; }
+.board__part button small { color: #c9cdd6; font-size: .75rem; }
+.board__part button.other { background: #2a2e37; }
+.board__part button.down, .board__part button[aria-pressed="true"] { background: var(--yellow); color: var(--ink); }
+.board__part button.down small { color: inherit; }
+@media (pointer: coarse) { .board__part button, .board__part i { min-height: 2.75rem; } }
 .choices { display: grid; gap: 1rem; margin-top: 1rem; }
 .choices button { width: 100%; }
 .confirm { display: grid; gap: .625rem; margin-top: 1rem; }

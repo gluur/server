@@ -68,6 +68,16 @@ what was not is at the end.
   the whole computer was asleep, and nobody knows what is on its screen now.
 - The text is only in the field and in the memory of the server while it types. It is not stored. The log says that somebody typed a pasted text, without the text or its length.
 
+## Keyboard on the screen
+
+The panel "Keys" can show a keyboard over the picture (`page/board.js`), for keys that the own one does not have. It is only in the page: the server gets the same key reports.
+
+- It sends which key is pressed. What is written on the keys is that of a US keyboard, and the computer decides which character comes.
+- Ctrl, Shift, Alt, AltGr and Win really go down on the computer, until the next key or mouse button goes up. A second press lets go of them, so Win twice opens the start menu.
+- It is dragged by its title or moved with the arrow keys, always stays over the picture, and jumps to an edge that is nearer than 28 pixels. The browser keeps the place. It
+  is stored as a part of the free room, so at an edge it stays there when the window changes.
+- On a narrow screen it has two sides, because all keys at once would be too small for a finger.
+
 ## Found by these tests
 
 - **The web role lost keys of a long text.** It had room for 256 messages that wait for the input role; now 16,384. The simulation never showed this. There is a test now.

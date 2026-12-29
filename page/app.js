@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { Board } from "./board.js";
 import { showPanel } from "./screen.js";
 import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
@@ -172,7 +173,12 @@ get("card-retry", HTMLButtonElement).addEventListener("click", start);
 const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState, showControl);
 const input = new InputSender(stage, (data) => { if (may("input")) live.send(data); }, () => live.size(), () => get("keys-open", HTMLElement).focus());
 
-setPaste(live);
+setPaste(live, () => input.release());
+const board = new Board(livePage, stage, input);
+get("board-open", HTMLButtonElement).addEventListener("click", () => {
+  board.want(!board.wanted);
+  keysPanel.hidePopover();
+});
 
 function openLive() {
   show(livePage);
@@ -433,6 +439,7 @@ function showControl(control) {
   take.hidden = mine;
   take.textContent = taken && who?.program ? "Take control back" : "Take control";
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
+  board.follow(works && may("input") && Boolean(usb));
   followPaste(works && may("input") && Boolean(usb));
   for (const id of ["keyboard", "keys-open", "paste-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
   for (const id of ["keyboard", "keys-open", "paste-open"]) get(id, HTMLButtonElement).hidden = !usb;

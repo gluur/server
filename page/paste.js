@@ -19,6 +19,8 @@ const result = get("paste-result", HTMLElement);
 
 /** @type {import("./live.js").Live | undefined} */
 let live;
+/** Lets go of all keys, or the server takes one that is still down for a wish to stop. */
+let release = () => {};
 let works = false;
 /** How many characters are being typed, or 0. */
 let all = 0;
@@ -90,9 +92,10 @@ function ended(end) {
   if (panel.matches(":popover-open")) field.focus();
 }
 
-/** @param {import("./live.js").Live} l */
-export function setPaste(l) {
+/** @param {import("./live.js").Live} l @param {() => void} r */
+export function setPaste(l, r) {
   live = l;
+  release = r;
   l.ontyping = (id, now, _, end) => {
     if (!all || (id !== turn && end !== "connection")) return;
     // It is not known when the connection is gone.
@@ -138,6 +141,7 @@ get("paste-form", HTMLFormElement).addEventListener("submit", (e) => {
   all = [...field.value].length;
   done = 0;
   result.textContent = "";
+  release();
   live?.paste(++turn, field.value);
   draw();
   stop.focus();

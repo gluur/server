@@ -26,6 +26,10 @@ export class InputSender {
     this.hold = 0;
     /** @type {(hold: number) => void} */
     this.onhold = () => {};
+    /** Modifiers of the keyboard on the screen. They are down on the computer until the next key goes up, or until they are pressed again. */
+    this.latched = 0;
+    /** @type {(latched: number) => void} */
+    this.onlatch = () => {};
     /** @type {string[]} */
     this.down = [];
     this.buttons = 0;
@@ -64,7 +68,7 @@ export class InputSender {
       this.dx = this.dy = 0;
     });
     setInterval(() => {
-      if (this.down.length || this.modifiers) this.report();
+      if (this.down.length || this.modifiers || this.latched) this.report();
       if (this.buttons) this.move();
     }, REPEAT);
   }
@@ -74,7 +78,7 @@ export class InputSender {
   }
 
   release() {
-    if (this.down.length || this.modifiers || this.buttons) this.send(Uint8Array.of(3));
+    if (this.down.length || this.modifiers || this.latched || this.buttons) this.send(Uint8Array.of(3));
     this.forget();
   }
 
@@ -84,12 +88,37 @@ export class InputSender {
     this.modifiers = 0;
     this.buttons = 0;
     this.sent = "";
+    this.unlatch();
+  }
+
+  unlatch() {
+    if (this.latched) this.onlatch(this.latched = 0);
+  }
+
+  /** A modifier of the keyboard on the screen. @param {number} bit */
+  latch(bit) {
+    this.onlatch(this.latched ^= bit);
+    this.report();
+  }
+
+  /** Any other key of it. @param {string} code @param {boolean} down */
+  screenKey(code, down) {
+    const others = this.down.filter((c) => c !== code);
+    // It may have been let go in between, for example because somebody else has control now.
+    if (!down && others.length === this.down.length) return;
+    this.down = down ? [...others, code] : others;
+    this.report();
+    if (down) return;
+    this.useHold();
+    if (!this.latched) return;
+    this.unlatch();
+    this.report();
   }
 
   /** Sends the keys that are down now. */
   report() {
     const keys = this.down.map((code) => KEYS[code]).slice(0, 6);
-    this.keyboard(this.modifiers | (keys.length ? this.hold : 0), keys);
+    this.keyboard(this.modifiers | this.latched | (keys.length ? this.hold : 0), keys);
   }
 
   /** @param {number} modifiers @param {number[]} keys */
@@ -251,6 +280,10 @@ export class InputSender {
     if (buttons === this.buttons) return this.soon();
     this.buttons = buttons;
     this.move();
+    // As with a key: Ctrl and a click.
+    if (buttons || !this.latched) return;
+    this.unlatch();
+    this.report();
   }
 
   /** @param {WheelEvent} e */
