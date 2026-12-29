@@ -188,3 +188,64 @@ async fn the_page_hears_that_the_system_did_not_take_it() {
     d.mode("");
     assert_eq!(choose(&mut c, true, &[]).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn the_router_is_asked_unless_somebody_says_no() {
+    let d = Device::prepared(|dir| fs::write(dir.join("gluur-time"), "state waiting\n").unwrap());
+    let mut c = d.server.owner().await;
+    assert_eq!(time(&mut c).await["dhcp"], true);
+    let b = json!({ "automatic": true, "servers": [], "dhcp": false });
+    let r = c.call("POST", "/api/time", Some(b)).await;
+    assert_eq!((r.0, &r.1["dhcp"]), (StatusCode::OK, &json!(false)));
+    // The other file keeps its form.
+    assert_eq!(d.read("system/time").as_deref(), Some("ntp on\n"));
+    assert_eq!(d.read("system/time-dhcp").as_deref(), Some("off\n"));
+    // Who says nothing about it changes nothing.
+    assert_eq!(choose(&mut c, false, &[]).await.1["dhcp"], false);
+    let b = json!({ "automatic": true, "servers": [], "dhcp": true });
+    assert_eq!(c.call("POST", "/api/time", Some(b)).await.1["dhcp"], true);
+    assert_eq!(d.read("system/time-dhcp").as_deref(), Some("on\n"));
+}
+
+/// Logs in as the page does, from a computer whose clock is so many seconds later.
+async fn log_in(server: &Server, later: i64) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let theirs = now.as_millis() as i64 + later * 1000;
+    let c = server.client();
+    let r = hyper::Request::post("/api/login")
+        .header("origin", c.origin())
+        .header("content-type", "application/json")
+        .header("x-gluur-now", theirs.to_string());
+    let body = json!({ "password": PASSWORD }).to_string();
+    let r = c.send(r.body(body.into()).unwrap()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    theirs / 1000
+}
+
+#[tokio::test]
+async fn an_administrator_brings_the_time_when_the_device_does_not_know_it() {
+    let d = Device::prepared(|dir| fs::write(dir.join("gluur-time"), "state waiting\n").unwrap());
+    let mut c = d.server.owner().await;
+    shows(&mut c, &json!("waiting")).await;
+    // Close enough.
+    log_in(&d.server, 30).await;
+    let theirs = log_in(&d.server, 3600).await;
+    let taken: i64 = eventually("the system took the time", || d.read("clock-taken"))
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        (theirs - 2..=theirs + 5).contains(&taken),
+        "{taken} {theirs}"
+    );
+    let now = shows(&mut c, &json!("off")).await;
+    assert_eq!(now["server"], "browser");
+
+    // A time server set it, so it stays.
+    fs::remove_file(d.path("clock-taken")).unwrap();
+    system_says(&d, "state synced\nserver 192.0.2.7\n");
+    shows(&mut c, &json!("synced")).await;
+    log_in(&d.server, 3600).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(d.read("clock-taken").is_none() && d.read("system/clock").is_none());
+}

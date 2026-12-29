@@ -15,6 +15,8 @@ pub const FILE_MAX: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub automatic: bool,
+    /// Also use the time servers that the router names (DHCP option 42). It has a file of its own, so it is not in [`Settings::text`].
+    pub dhcp: bool,
     /// None: the default.
     servers: Vec<String>,
 }
@@ -23,6 +25,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             automatic: true,
+            dhcp: true,
             servers: Vec::new(),
         }
     }
@@ -43,7 +46,11 @@ impl Settings {
         if servers == [DEFAULT] {
             servers.clear();
         }
-        (servers.len() <= SERVERS).then_some(Settings { automatic, servers })
+        (servers.len() <= SERVERS).then_some(Settings {
+            automatic,
+            dhcp: true,
+            servers,
+        })
     }
 
     /// Those that count, so the default if there are no others.
