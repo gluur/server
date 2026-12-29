@@ -27,8 +27,8 @@ The picture passes only open code on its way from the drivers to the browser, wh
 | Part | NanoKVM Cube and PCIe | Raspberry Pi 4 and PiKVM |
 |---|---|---|
 | Firmware of the HDMI chip | Closed, stored in the chip | Depends on the HAT or capture stick |
-| Capture and encoder drivers | Open, in [gluur/linux-sg200x](https://github.com/gluur/linux-sg200x) | Open, in Linux |
-| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/linux-sg200x/tree/linux-5.10/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead |
+| Capture and encoder drivers | Open, in [`gluur/gluur`](https://github.com/gluur/gluur/tree/main/soc/sg200x) | Open, in Linux |
+| Encoder firmware | Written by us, in [`firmware/coda980`](https://github.com/gluur/gluur/tree/main/soc/sg200x/firmware/coda980) | Closed. With `--software-encoder on`, the processor encodes with open code instead |
 | Control of capture and encoding | Written by us, in `crates/board-sg2002` | Written by us, in `crates/board-v4l2` |
 | WebRTC, server, and page | Written by us, with open libraries | The same |
 
@@ -78,7 +78,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 
 | Board | Value of `--board` | What it needs |
 |---|---|---|
-| NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [gluur/linux-sg200x](https://github.com/gluur/linux-sg200x) |
+| NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [`gluur/gluur`](https://github.com/gluur/gluur/tree/main/soc/sg200x) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
 | NanoKVM Lite (never tried) | `nanokvm-lite` | The same. Without power buttons and display |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
