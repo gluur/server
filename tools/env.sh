@@ -5,6 +5,12 @@ export NK=${NK:-$HOME/nk}
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 export RUSTUP_HOME=$NK/rustup CARGO_HOME=$NK/cargo CARGO_TARGET_DIR=$NK/server-target
 export PATH=$CARGO_HOME/bin:$PATH
+# All copies of this repository share that folder. Cargo knows a file by its place in the workspace and by its time, so it takes what another copy
+# built for ours when that is newer. So for each job all our files are new.
+if [ -z "${GLUUR_FRESH:-}" ] && [ -d crates ]; then
+    find crates tools page Cargo.toml -type f -exec touch {} +
+    export GLUUR_FRESH=1
+fi
 # Debian's riscv64 cross gcc, unpacked by tools/setup-build-machine.sh. Used only for the C parts of `ring`.
 X=$NK/cross-riscv64/root/usr
 A=$NK/cross-aarch64/root/usr
