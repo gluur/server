@@ -1289,7 +1289,7 @@ async fn a_person_chooses_the_quality() {
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
-    let server = Server::start();
+    let server = Server::with(&["--screen-minute", "400"]);
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
     t.settings("device").await;
@@ -1301,6 +1301,15 @@ async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
             "(() => {{ const s = document.querySelector('#panel-minutes'); s.value = '{n}'; s.dispatchEvent(new Event('change')); }})()"
         )
     };
+    t.sees("It turns on again when somebody logs in").await;
+    let ons = || {
+        let all = common::lines(&server.dir.0.join("sim/sim-display.log"));
+        let dark = all.last().is_some_and(|l| l == "off");
+        (all.iter().filter(|l| *l == "on").count(), dark)
+    };
+    let before = eventually("it is dark", || Some(ons()).filter(|o| o.1).map(|o| o.0));
+    t.js("document.querySelector('#panel-on').click()").await;
+    eventually("it is lit again", || (ons().0 > before).then_some(()));
     t.js(&choose(0)).await;
     t.sees("burns into this kind of screen").await;
     let file = server.dir.0.join("web/screen");

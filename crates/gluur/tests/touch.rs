@@ -32,6 +32,9 @@ const SIM: Seen = Seen {
     dark: Dark::Five,
     keys: Keys::NONE,
     update: None,
+    failed: false,
+    logins: 0,
+    wanted: 0,
 };
 const BOTH: Keys = Keys {
     power: true,

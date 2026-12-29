@@ -30,6 +30,9 @@ const SIM: Seen = Seen {
     dark: Dark::Five,
     keys: Keys::NONE,
     update: None,
+    failed: false,
+    logins: 0,
+    wanted: 0,
 };
 
 fn place() -> Place {
@@ -98,13 +101,21 @@ fn switched(server: &Server) -> Vec<String> {
 
 fn is(server: &Server, on: bool, times: usize) {
     let word = if on { "on" } else { "off" };
-    eventually(&format!("the screen is {word} for time {times}"), || {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
         let all = switched(server);
         let count = all.iter().filter(|l| *l == word).count();
         // On a busy computer it can be off again before we look, and then the next step finds out.
         let now = on || all.last().is_some_and(|l| l == word);
-        (now && count == times).then_some(())
-    });
+        if now && count == times {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "the screen is not {word} for time {times}: {all:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 async fn choose(c: &mut Client, minutes: u8) -> (StatusCode, Value) {
@@ -162,58 +173,73 @@ async fn it_shows_the_name_that_the_system_announces_now() {
 }
 
 #[tokio::test]
-async fn it_becomes_dark_and_control_wakes_it_but_no_viewer() {
+async fn it_becomes_dark_and_news_wakes_it() {
     let server = Server::with(&["--screen-minute", "800"]);
     let mut c = server.owner().await;
-    let mut anna = user(&mut c, "Anna", &["watch"]).await;
+    let anna = user(&mut c, "Anna", &["watch"]).await;
     let dark = Mono::new(LARGE.0, LARGE.1).to_png(4);
-    is(&server, true, 1);
-    is(&server, false, 1);
+    // That was a login. On a slow computer it comes when the screen is dark already, and wakes it.
+    a_moment().await;
+    let times = eventually("the screen is dark", || {
+        let all = switched(&server);
+        (all.last()? == "off").then_some(all.len() / 2)
+    });
     shows(&server, "nothing", &dark);
 
     // Somebody who can only watch.
     let mut watches = anna.page().await;
     ask(&mut watches, json!({ "type": "direct" })).await;
+    is(&server, true, times + 1);
+    let watched = Seen { viewers: 1, ..SIM };
+    shows(&server, "watched", &page(watched, 3, LARGE));
+    is(&server, false, times + 1);
+    drop(watches);
     a_moment().await;
-    assert_eq!(switched(&server), ["on", "off"]);
+    assert_eq!(switched(&server).len(), 2 * times + 2);
+}
 
+#[tokio::test]
+async fn it_becomes_dark_and_a_login_the_page_and_control_wake_it() {
+    let server = Server::with(&["--screen-minute", "800"]);
+    let mut c = server.owner().await;
+    is(&server, true, 1);
+    is(&server, false, 1);
+    let mut second = server.client();
+    assert_eq!(second.login_as("admin", PASSWORD).await.0, StatusCode::OK);
+    is(&server, true, 2);
+    shows(&server, "address", &page(SIM, 0, LARGE));
+    is(&server, false, 2);
+    // A person in the page.
+    let on = Some(json!({ "on": true }));
+    let (status, _) = c.call("POST", "/api/screen", on.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    is(&server, true, 3);
+    shows(&server, "address", &page(SIM, 0, LARGE));
+    is(&server, false, 3);
     // The button only wakes it, on the first page.
     press(&server);
-    is(&server, true, 2);
-    shows(
-        &server,
-        "address",
-        &page(Seen { viewers: 1, ..SIM }, 0, LARGE),
-    );
-    is(&server, false, 2);
+    is(&server, true, 4);
+    shows(&server, "address", &page(SIM, 0, LARGE));
+    is(&server, false, 4);
 
     let mut mine = c.page().await;
     has_control(&mut mine).await;
-    is(&server, true, 3);
+    is(&server, true, 5);
     let used = Seen {
         viewers: 1,
         control: Some(0),
         ..SIM
     };
     shows(&server, "in use", &page(used, 3, LARGE));
-    is(&server, false, 3);
-
-    // The same person comes back soon.
+    is(&server, false, 5);
+    // And nobody any more.
     drop(mine);
-    a_moment().await;
-    let mut second = server.client();
-    assert_eq!(second.login_as("admin", PASSWORD).await.0, StatusCode::OK);
-    let mut again = second.page().await;
-    has_control(&mut again).await;
-    a_moment().await;
-    assert_eq!(switched(&server).len(), 6);
-    // And somebody else.
-    let ben = user(&mut c, "Ben", &["watch", "input"]).await;
-    let mut his = ben.page().await;
-    ask(&mut his, json!({ "type": "control" })).await;
-    has_control(&mut his).await;
-    is(&server, true, 4);
-    let _ = anna.call("GET", "/api/state", None).await;
+    is(&server, true, 6);
+    shows(&server, "free", &page(SIM, 3, LARGE));
+
+    let mut anna = user(&mut c, "Anna", &["watch"]).await;
+    let (status, _) = anna.call("POST", "/api/screen", on).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

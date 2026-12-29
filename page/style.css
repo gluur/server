@@ -306,3 +306,4 @@ ul.box { list-style: none; padding: 0; }
 #codes-key { overflow-wrap: anywhere; }
 #token-part { margin-top: 1.5rem; }
 #sessions-problem:empty, #passkeys-problem:empty, #users-problem:empty, #tokens-problem:empty { display: none; }
+#panel-on { margin: .75rem 0 .25rem; }

@@ -89,6 +89,12 @@ pub struct Seen {
     pub keys: Keys,
     /// An update is being installed, and so many percent are done.
     pub update: Option<u8>,
+    /// The last one did not work, a short time ago.
+    pub failed: bool,
+    /// Another number than before: somebody has just logged in.
+    pub logins: u8,
+    /// Another number than before: somebody in the page wants the screen to be on now.
+    pub wanted: u8,
 }
 
 /// The buttons of the attached computer that a touch screen may offer. Normally none: an administrator allows that in the settings.
@@ -138,6 +144,9 @@ impl Message for Seen {
         out.extend([
             u8::from(self.keys.power) | u8::from(self.keys.reset) << 1,
             self.update.unwrap_or(NO_UPDATE),
+            self.failed.into(),
+            self.logins,
+            self.wanted,
         ]);
     }
 
@@ -184,6 +193,9 @@ impl Message for Seen {
             dark,
             keys,
             update,
+            failed: f.flag()?,
+            logins: f.u8()?,
+            wanted: f.u8()?,
         })
     }
 }
@@ -257,6 +269,9 @@ mod tests {
                             reset: i > 2,
                         },
                         update: (i > 3).then_some(100),
+                        failed: i % 2 == 1,
+                        logins: 255,
+                        wanted: i as u8,
                     };
                     let mut out = Vec::new();
                     s.write(&mut out);

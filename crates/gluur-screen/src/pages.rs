@@ -235,6 +235,11 @@ fn address(m: &mut Mono, l: &Layout, k: &Keeper) {
         (None, 0) => String::new(),
         (None, n) => format!("{n} VIEW"),
     };
+    if s.failed {
+        // The page says why.
+        d::centered(m, y, l.small, "UPDATE FAILED", true);
+        return;
+    }
     l.both(m, y, picture, &who);
 }
 
@@ -479,7 +484,25 @@ mod tests {
                 all.push((format!("{what}-{state}-long"), long));
             }
         }
+        let failed = Seen {
+            failed: true,
+            ..states()[0]
+        };
+        let k = keeper(Some(failed), place("192.0.2.134"), 0, now);
+        all.push(("address-failed".into(), k));
         all
+    }
+
+    #[test]
+    fn a_failed_update_stands_on_the_first_page() {
+        let now = Instant::now();
+        let failed = Seen {
+            failed: true,
+            ..nothing()
+        };
+        let k = keeper(Some(failed), place("10.0.0.1"), 0, now);
+        assert!(has(&draw(&k, 64, 32, now), S1, "UPDATE FAILED"));
+        assert!(has(&draw(&k, 128, 64, now), S2, "UPDATE FAILED"));
     }
 
     #[test]

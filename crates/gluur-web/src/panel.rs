@@ -41,6 +41,9 @@ pub struct Panel {
     dark: watch::Sender<Dark>,
     /// `None`: it has not said yet.
     works: watch::Sender<Option<bool>>,
+    /// Numbers that only have to change.
+    logins: watch::Sender<u8>,
+    wanted: watch::Sender<u8>,
     links: mpsc::Sender<UnixStream>,
 }
 
@@ -71,6 +74,8 @@ impl Panel {
             keys: watch::channel(keys && can_press).0,
             dark: watch::channel(dark.unwrap_or_default()).0,
             works: watch::channel(None).0,
+            logins: watch::channel(0).0,
+            wanted: watch::channel(0).0,
             links,
         };
         (panel, new)
@@ -103,6 +108,16 @@ impl Panel {
         files::save(&self.file, dark_text(dark).as_bytes())?;
         self.dark.send_replace(dark);
         Ok(())
+    }
+
+    /// Somebody has logged in. A person at the device may want to know that.
+    pub fn login(&self) {
+        self.logins.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Turns the screen on for the time in the settings.
+    pub fn turn_on(&self) {
+        self.wanted.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// A new link. If it cannot be taken now, the role goes on without us.
@@ -143,6 +158,9 @@ fn now(app: &App) -> Now {
             reset: p.reset,
         }),
         update: *app.updates.progress.borrow(),
+        failed: app.updates.failed_lately(),
+        logins: *app.panel.logins.borrow(),
+        wanted: *app.panel.wanted.borrow(),
     };
     Now {
         seen,
@@ -179,6 +197,7 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
         let (mut screen, mut desk) = (app.screen.clone(), app.desk.clone());
         let (mut used, mut dark) = (app.used.clone(), app.panel.dark.subscribe());
         let (mut keys, mut update) = (app.panel.keys.subscribe(), app.updates.progress.subscribe());
+        let (mut logins, mut wanted) = (app.panel.logins.subscribe(), app.panel.wanted.subscribe());
         let mut told = None;
         let mut out = Vec::new();
         loop {
@@ -201,6 +220,8 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                 Ok(()) = dark.changed() => {}
                 Ok(()) = keys.changed() => {}
                 Ok(()) = update.changed() => {}
+                Ok(()) = logins.changed() => {}
+                Ok(()) = wanted.changed() => {}
                 () = tokio::time::sleep(LOOK) => {}
             }
         }

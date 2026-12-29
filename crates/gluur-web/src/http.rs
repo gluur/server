@@ -620,6 +620,7 @@ async fn login(
         Ok(c) => {
             if let Some(who) = app.auth.session(&c) {
                 who.log(&format!("logs in from {ip}"));
+                app.panel.login();
             }
             Ok(with_cookie(&c, true))
         }
@@ -887,7 +888,10 @@ async fn passkey_login(
     let ip = ends.remote.ip().to_canonical();
     let result = app.auth.passkey_login(ip, &browser, &b, &site);
     match result.as_ref().ok().and_then(|c| app.auth.session(c)) {
-        Some(who) => who.log(&format!("logs in with a passkey from {ip}")),
+        Some(who) => {
+            who.log(&format!("logs in with a passkey from {ip}"));
+            app.panel.login();
+        }
         None => crate::log(&format!("refused a passkey from {ip}")),
     }
     Ok(with_cookie(&result?, true))
@@ -993,6 +997,7 @@ async fn update(
     let length = headers.get(header::CONTENT_LENGTH);
     let length = length.and_then(|v| v.to_str().ok()?.parse().ok());
     let done = app.updates.install(body, length, who.alive.clone()).await;
+    app.updates.note(&done);
     let (version, system) = match done? {
         Installed::Server(v) => {
             who.log(&format!("installed version {v}, which starts now"));
@@ -1104,6 +1109,9 @@ async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Respons
 struct NewScreen {
     minutes: Option<u8>,
     power_buttons: Option<bool>,
+    /// Turn it on now. There is no way to turn it off.
+    #[serde(default)]
+    on: bool,
 }
 
 async fn new_screen(
@@ -1115,7 +1123,7 @@ async fn new_screen(
         return Err(Refusal(StatusCode::CONFLICT, "no-screen", None));
     }
     let wrong = Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None);
-    if b.minutes.is_none() && b.power_buttons.is_none() {
+    if b.minutes.is_none() && b.power_buttons.is_none() && !b.on {
         return Err(wrong);
     }
     let dark = match b.minutes.map(Dark::from_minutes) {
@@ -1133,6 +1141,10 @@ async fn new_screen(
         } else {
             "removes the power buttons from the screen of the device"
         });
+    }
+    if b.on {
+        app.panel.turn_on();
+        who.log("turns the screen of the device on");
     }
     let Some(dark) = dark else {
         return Ok(Json(json!({})).into_response());

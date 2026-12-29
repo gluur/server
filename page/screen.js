@@ -20,7 +20,7 @@ function show(now) {
   get("panel-button", HTMLElement).hidden = !now.button;
   touch = now.touch;
   get("panel-touch", HTMLElement).hidden = !touch;
-  get("panel-alone", HTMLElement).hidden = now.button || touch;
+  get("panel-alone", HTMLElement).hidden = touch;
   get("panel-power-part", HTMLElement).hidden = !now.can_press;
   power.checked = now.power_buttons;
   state.textContent = now.works === false ? "The screen does not answer. It may be broken or not connected." : "";
@@ -44,6 +44,11 @@ choice.addEventListener("change", async () => {
   if (r.ok) return void (wrong.textContent = "");
   await showPanel(true);
   wrong.textContent = problem(r, "The time could not be saved.");
+});
+
+get("panel-on", HTMLButtonElement).addEventListener("click", async () => {
+  const r = await call("POST", "/api/screen", { on: true });
+  wrong.textContent = r.ok ? "" : problem(r, "The screen could not be turned on.");
 });
 
 power.addEventListener("change", async () => {

@@ -12,7 +12,19 @@ The role `screen` (user 8106) shows the address, the state, and who is in contro
 
 ## When it is on
 
-It is on for the chosen time after the start, after a press, and after a change that a person at the device needs to see: a new address, or somebody taking control. A new viewer and the end of the setup do not wake it. Off means that the display itself is switched off.
+Off means that the display itself is switched off. These turn it on for the chosen time:
+
+- the start of the device, a press of the button, and "Turn it on now" in the page
+- a new address, and somebody who takes control
+- on the tiny displays, also news: a login, a new viewer, control that ends, a computer that goes on, off or to sleep, a picture that comes or goes, a lost network, and an update that failed
+
+The tiny displays need the news because the button can be out of reach. On the NanoKVM Cube, PWR and RST are buttons of the attached computer, and the server does not see them.
+
+News turns the display on at most 6 times an hour, and once a minute. Otherwise a computer that turns its picture on and off all the time would keep the display lit. What was not known for a moment is no news. The end of the setup is none either.
+
+On a dark display, news shows the page that fits: `Free`, `2 live` or `IN USE` for people, the state for the computer and the picture, and the address for the rest. On a lit one it does not change the page, because somebody may be reading.
+
+For an hour after an update failed, the first page says `UPDATE FAILED` instead of the picture. That is also so after a start, if the last update did not stay.
 
 The first press on a dark display only wakes it. A press on a lit one goes to the next page.
 
@@ -97,4 +109,4 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
   | Source | `jetkvm/rv1106-system`, `jetkvm/kvm` | device tree and kernel in Luckfox's system 0.1.10, `LuckfoxTECH/kvm` |
 
   The server takes the size from `/dev/fb0`, and turns a square picture by 180 degrees and another one by 270. `--screen-upside-down on` adds half a turn. The direction of the touch panel is assumed to be that of the glass.
-- **NanoKVM Cube:** nobody has seen a picture on its display yet.
+- **NanoKVM Cube (2026-12-29):** the picture was upright with the settings that the server has for it, 128x64 pixels at address `0x3d`, says the owner. The buttons PWR and RST changed nothing that Linux can read. Nobody has pressed the key `gpio-keys` 431 on one yet.

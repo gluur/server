@@ -541,7 +541,8 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
             last: None,
         }
     } else {
-        Brain::Tiny(keeper)
+        // Its button may be inside the case or be missing.
+        Brain::Tiny(keeper.with_news())
     };
     let mut shown = Shown::new(parts.display, parts.size);
     let mut button = parts.button;
