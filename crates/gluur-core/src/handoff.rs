@@ -51,7 +51,7 @@ pub enum ToRole {
     /// For the update role: 0 when it was done, or the number of the reason why not.
     Answer(u8),
     /// For the web role: SSH, the password of `root`, the clock and the name now.
-    System(system::State),
+    System(Box<system::State>),
     /// For the role that looks for updates and for the one that installs them, before the link: what exactly it has to do.
     Task(String),
     /// For the web role: the update that a person wants comes from here.
@@ -202,7 +202,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         },
         (11, None) => Ok(Some(ToRole::Answer(data[1]))),
         (13, None) => match system::State::decode(&data[1..got.bytes]) {
-            Some(state) => Ok(Some(ToRole::System(state))),
+            Some(state) => Ok(Some(ToRole::System(Box::new(state)))),
             None => bad("bad state of the system"),
         },
         (9, None) => {
@@ -501,9 +501,9 @@ mod tests {
                     used: ["", "kvm-2.local"][usize::from(n & 1)].into(),
                 },
             };
-            send_to_role(&starter, ToRole::System(state.clone())).unwrap();
+            send_to_role(&starter, ToRole::System(Box::new(state.clone()))).unwrap();
             let got = receive_in_role(&role).unwrap();
-            assert!(matches!(got, Some(ToRole::System(s)) if s == state));
+            assert!(matches!(got, Some(ToRole::System(s)) if *s == state));
         }
         for bad in [
             &[13][..],
