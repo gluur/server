@@ -147,6 +147,7 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .grid button { padding: 0 .25rem; font-size: .9375rem; }
 #paste p { font-size: .9375rem; }
 #paste p.hint { font-size: .875rem; }
+#paste label { display: block; margin: .75rem 0 .25rem; font-size: .9375rem; }
 #paste textarea { margin-top: .75rem; padding: .5rem .75rem; font: .875rem/1.4 ui-monospace, monospace; color: inherit; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
 #paste textarea:read-only { opacity: .55; }
 #paste-type, #paste-going, #paste-wrong { margin-top: .75rem; }

@@ -1810,7 +1810,7 @@ async fn a_person_pastes_a_text() {
 
     // Every character of a US keyboard, and exactly these.
     let all: String = (' '..='~').chain(['\t', '\n']).collect();
-    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i)).size) no.push(i); return [0x3000 - no.length, without('a\u{201c}\u{1f600}\u{1f600}').get('\u{1f600}')]; })";
+    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i), 'us').size) no.push(i); return [0x3000 - no.length, without('a\u{201c}\u{1f600}\u{1f600}', 'us').get('\u{1f600}')]; })";
     assert_eq!(t.js(same).await, json!([97, 2]));
     paste(&mut t, &all).await;
     t.until(can).await;
@@ -1860,6 +1860,51 @@ async fn a_person_pastes_a_text() {
     t.sees("10,001 characters. Gluur can type 10,000 at a time.")
         .await;
     assert_eq!(t.js(can).await, false);
+
+    // On another layout there is a key for them, and it is remembered. A Mac sends the accent as a character of its own.
+    let choose = |id: &str| {
+        format!(
+            "{{ const s = document.querySelector('#paste-layout'); s.value = '{id}'; s.dispatchEvent(new Event('change')); }}"
+        )
+    };
+    t.js("document.querySelector('#paste-text').value = ''")
+        .await;
+    paste(&mut t, "Zoe\u{308} e\u{301}\u{20ac}^\n").await;
+    t.sees("Gluur cannot type these characters").await;
+    t.js(&choose("be")).await;
+    t.until(can).await;
+    t.sees("8 characters").await;
+    t.sees("On a Mac some characters are on other keys.").await;
+    paste_everywhere(&mut t, "layout").await;
+    t.click("#paste-type").await;
+    t.sees("8 characters typed.").await;
+    let keys = [
+        "02 1a", "00 12", "02 2f", "00 08", "00 2c", "00 1f", "40 08", "00 2f", "00 2c", "00 28",
+    ];
+    assert_eq!(downs()[97..], keys.map(|k| format!("keyboard {k}")));
+    assert_eq!(
+        t.js("localStorage.getItem('gluur-paste-layout')").await,
+        "be"
+    );
+    // Page and server have the same rule for what can be typed.
+    let sizes = "Promise.all([import('/paste.js'), import('/layouts.js')]).then(([{ typable }, { LAYOUTS }]) => Object.keys(LAYOUTS).map((l) => [l, [...typable(l)].join('')]))";
+    let sizes = t.js(sizes).await;
+    assert_eq!(sizes.as_array().unwrap().len(), 8);
+    for one in sizes.as_array().unwrap() {
+        let (layout, all) = (one[0].as_str().unwrap(), one[1].as_str().unwrap());
+        t.js(&choose(layout)).await;
+        t.js("document.querySelector('#paste-text').value = ''")
+            .await;
+        paste(&mut t, all).await;
+        t.until(can).await;
+        t.click("#paste-type").await;
+        t.sees(&format!("{} characters typed.", all.chars().count()))
+            .await;
+    }
+    t.js(&choose("us")).await;
+    let count = downs().len();
+    common::a_moment().await;
+    assert_eq!(downs().len(), count);
 
     // Stop, and the text is still there to go on with.
     let long = "document.querySelector('#paste-text').value = 'echo secret-word\\n'.repeat(400); document.querySelector('#paste-text').dispatchEvent(new Event('input'))";

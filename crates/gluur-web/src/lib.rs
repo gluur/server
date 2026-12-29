@@ -17,6 +17,7 @@ pub mod import;
 mod jpeg;
 mod keys;
 mod known;
+mod layouts;
 mod live;
 mod look;
 mod mcp;

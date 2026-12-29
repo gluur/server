@@ -117,9 +117,9 @@ export class Live {
     this.ask({ type: "quality", quality });
   }
 
-  /** Types this on the computer. @param {number} id @param {string} text */
-  paste(id, text) {
-    this.ask({ type: "paste", id, text });
+  /** Types this on the computer. @param {number} id @param {string} layout its keyboard @param {string} text */
+  paste(id, layout, text) {
+    this.ask({ type: "paste", id, layout, text });
   }
 
   stopPaste() {

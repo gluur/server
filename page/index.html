@@ -153,10 +153,12 @@
   <h2>Paste text</h2>
   <p id="paste-about">Gluur types it on the computer. Each new line is the Enter key, so <strong>a command runs at once</strong>.</p>
   <form id="paste-form">
+    <label for="paste-layout">Keyboard layout of the computer</label>
+    <select id="paste-layout" aria-describedby="paste-hint"></select>
     <textarea id="paste-text" rows="6" autofocus aria-label="Text" aria-describedby="paste-about" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" translate="no"></textarea>
     <p id="paste-count" class="hint"></p>
     <div id="paste-wrong" role="alert" hidden>
-      <p>Gluur cannot type these characters, because a US keyboard has no key for them:</p>
+      <p>Gluur cannot type these characters, because this keyboard layout has no key for them:</p>
       <ul id="paste-signs"></ul>
       <button id="paste-remove" type="button">Remove them from the text</button>
     </div>
@@ -168,7 +170,7 @@
     <button id="paste-stop" type="button" class="main">Stop</button>
   </div>
   <p id="paste-result" role="status"></p>
-  <p class="hint">The computer must use a US keyboard, and Caps Lock must be off. Otherwise other characters appear. When you close this, Gluur stops typing and forgets the text.</p>
+  <p id="paste-hint" class="hint">The computer must use this layout, and Caps Lock must be off. Otherwise other characters appear. <span id="paste-mac" hidden>On a Mac some characters are on other keys. </span>When you close this, Gluur stops typing and forgets the text.</p>
 </div>
 
 <div id="power" class="keys" popover>

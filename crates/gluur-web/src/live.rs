@@ -20,7 +20,7 @@ use tokio::time::{Instant, interval, sleep_until, timeout};
 use crate::App;
 use crate::auth::SignedIn;
 use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub, Who};
-use crate::keys::Key;
+use crate::layouts::Strokes;
 use crate::rights::{Need, Rights};
 use crate::typing::{self, End};
 
@@ -93,6 +93,8 @@ enum FromPage {
     Paste {
         /// The page chooses it, to know which text an answer is about.
         id: u32,
+        /// The keyboard layout of the computer, from `layouts.js`.
+        layout: String,
         text: String,
     },
     /// Ends that at once.
@@ -498,7 +500,7 @@ pub async fn run(
             }
         };
         // A pasted text that is being typed. The number changes when it has to stop, and says why.
-        let (texts_in, mut texts) = mpsc::channel::<(u32, Vec<Key>, u32)>(TEXTS);
+        let (texts_in, mut texts) = mpsc::channel::<(u32, Vec<Strokes>, u32)>(TEXTS);
         let (stop, stops) = watch::channel((0u32, End::Stopped));
         let waiting = AtomicUsize::new(0);
         let types = async {
@@ -596,8 +598,8 @@ pub async fn run(
                             page,
                             press: press.into(),
                         },
-                        Ok(FromPage::Paste { id, text }) => {
-                            let Some(keys) = typing::keys(&text) else {
+                        Ok(FromPage::Paste { id, layout, text }) => {
+                            let Some(keys) = typing::keys(&layout, &text) else {
                                 return CLOSE_BAD;
                             };
                             // Our page stops the first one before it sends the next.
@@ -712,7 +714,7 @@ mod tests {
             ("insert", r#","name":"a.iso","cd":true"#, &["drive"]),
             ("eject", "", &["drive"]),
             ("quality", r#","quality":"slow""#, &["settings"]),
-            ("paste", r#","id":1,"text":"a""#, &["input"]),
+            ("paste", r#","id":1,"layout":"us","text":"a""#, &["input"]),
             ("stop", "", &["input"]),
         ];
         // The parser itself knows all that there are.
@@ -749,9 +751,9 @@ mod tests {
             r#"{"type":"press","press":"short","seconds":60}"#,
             r#"{"type":"quality"}"#,
             r#"{"type":"quality","quality":"best"}"#,
-            r#"{"type":"paste","id":1}"#,
-            r#"{"type":"paste","text":"a"}"#,
-            r#"{"type":"paste","id":1,"text":"a","layout":"de"}"#,
+            r#"{"type":"paste","id":1,"layout":"us"}"#,
+            r#"{"type":"paste","layout":"us","text":"a"}"#,
+            r#"{"type":"paste","id":1,"text":"a"}"#,
             r#"{"type":"quality","quality":"smooth","fps":240}"#,
         ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");

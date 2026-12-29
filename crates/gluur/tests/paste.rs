@@ -12,7 +12,12 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 async fn paste(page: &mut Page, id: u32, text: &str) {
-    ask(page, json!({ "type": "paste", "id": id, "text": text })).await;
+    paste_on(page, id, "us", text).await;
+}
+
+async fn paste_on(page: &mut Page, id: u32, layout: &str, text: &str) {
+    let m = json!({ "type": "paste", "id": id, "layout": layout, "text": text });
+    ask(page, m).await;
 }
 
 /// The keys that went down.
@@ -84,6 +89,33 @@ async fn a_text_arrives_complete_and_the_page_hears_how_far_it_is() {
     let log = server.output.text();
     assert!(log.contains("types a pasted text"));
     assert!(!log.contains("abab") && !log.contains("600"), "{log}");
+}
+
+#[tokio::test]
+async fn the_keys_are_those_of_the_layout() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    has_control(&mut page).await;
+    // Characters are counted, not keys.
+    paste_on(&mut page, 1, "de", "zY@\u{e9}^\u{df}").await;
+    assert_eq!(end(&mut page, 1).await, ("done".into(), 6));
+    let keys = [
+        "00 1c", "02 1d", "40 14", "00 2e", "00 08", "00 35", "00 2c", "00 2d",
+    ];
+    assert_eq!(downs(&server), keys.map(|k| format!("keyboard {k}")));
+    // The next text can be for another one.
+    paste_on(&mut page, 2, "fr-linux", "a1~").await;
+    assert_eq!(end(&mut page, 2).await, ("done".into(), 3));
+    let keys = ["00 14", "02 1e", "40 1f"];
+    assert_eq!(downs(&server)[8..], keys.map(|k| format!("keyboard {k}")));
+
+    // All that two keys can give, and the pace is that of the keys.
+    let before = Instant::now();
+    paste_on(&mut page, 3, "de", &"\u{ea}".repeat(200)).await;
+    assert_eq!(end(&mut page, 3).await, ("done".into(), 200));
+    assert_eq!(downs(&server).len(), 411);
+    let time = before.elapsed();
+    assert!(time >= Duration::from_secs(4), "too fast: {time:?}");
 }
 
 #[tokio::test]
@@ -211,6 +243,12 @@ async fn only_who_may_type_and_only_what_has_a_key() {
         paste(&mut page, 1, bad).await;
         assert_eq!(closed(&mut page).await, 4003);
     }
+    for layout in ["", "xx", "DE"] {
+        let mut page = c.page().await;
+        has_control(&mut page).await;
+        paste_on(&mut page, 1, layout, "a").await;
+        assert_eq!(closed(&mut page).await, 4003);
+    }
     // Three at once.
     let mut page = c.page().await;
     has_control(&mut page).await;
@@ -223,7 +261,7 @@ async fn only_who_may_type_and_only_what_has_a_key() {
     let rights = ["watch", "power", "drive", "settings"];
     let anna = user(&mut c, "Anna", &rights).await;
     for m in [
-        json!({ "type": "paste", "id": 1, "text": "a" }),
+        json!({ "type": "paste", "id": 1, "layout": "us", "text": "a" }),
         json!({ "type": "stop" }),
     ] {
         let mut page = anna.page().await;

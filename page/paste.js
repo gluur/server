@@ -3,15 +3,20 @@
 // the panel is open.
 
 import { get } from "./dom.js";
-import { hasKey } from "./keys.js";
+import { LAYOUTS } from "./layouts.js";
 
 /** The server takes no longer text at once. */
 const MAX = 10_000;
 /** More different ones than this are only counted. */
 const SHOWN = 24;
+/** Where the browser keeps which layout it was. */
+const LAYOUT = "gluur-paste-layout";
+/** What comes from a key that waits for the next one, and a space. The server has the same rule in `layouts.rs`. */
+const ALONE = "^~`";
 
 const panel = get("paste", HTMLElement);
 const field = get("paste-text", HTMLTextAreaElement);
+const layout = get("paste-layout", HTMLSelectElement);
 const send = get("paste-type", HTMLButtonElement);
 const going = get("paste-going", HTMLElement);
 const stop = get("paste-stop", HTMLButtonElement);
@@ -31,21 +36,34 @@ let turn = 0;
 /** @param {number} n */
 const characters = (n) => `${n.toLocaleString("en")} ${n === 1 ? "character" : "characters"}`;
 
-/** What has no key, and how often it is there. @param {string} text */
-export function without(text) {
+/** All characters that this layout can type. @param {string} name */
+export function typable(name) {
+  const { keys, dead } = LAYOUTS[name];
+  const all = new Set([" ", "\n", "\t"]);
+  for (const c of keys.flat().join("")) if (!(c in dead) || ALONE.includes(c)) all.add(c);
+  for (const pairs of Object.values(dead)) [...pairs].forEach((c, i) => { if (i % 2) all.add(c); });
+  return all;
+}
+
+/** What has no key, and how often it is there. @param {string} text @param {string} name of the layout */
+export function without(text, name) {
+  const all = typable(name);
   /** @type {Map<string, number>} */
   const found = new Map();
-  for (const c of text) if (!hasKey(c)) found.set(c, (found.get(c) ?? 0) + 1);
+  for (const c of text) if (!all.has(c)) found.set(c, (found.get(c) ?? 0) + 1);
   return found;
 }
 
 /** Many of them cannot be seen. @param {string} c */
 const shown = (c) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(c) ? c : `U+${c.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;
 
+/** A Mac gives an accent as a character of its own. This makes one of both. */
+const written = () => field.value.normalize("NFC");
+
 function check() {
-  const text = field.value;
+  const text = written();
   const length = [...text].length;
-  const wrong = without(text);
+  const wrong = without(text, layout.value);
   get("paste-count", HTMLElement).textContent = length > MAX ? `${characters(length)}. Gluur can type ${MAX.toLocaleString("en")} at a time.` : length ? characters(length) : "";
   const list = [...wrong].slice(0, SHOWN).map(([c, n]) => {
     const [item, sign] = [document.createElement("li"), document.createElement("b")];
@@ -65,7 +83,7 @@ function check() {
 
 function draw() {
   going.hidden = !all;
-  send.hidden = field.readOnly = all > 0;
+  send.hidden = field.readOnly = layout.disabled = all > 0;
   get("paste-far", HTMLElement).textContent = `${done.toLocaleString("en")} of ${characters(all)}`;
   get("paste-bar", HTMLProgressElement).value = all ? done / all : 0;
   check();
@@ -125,12 +143,29 @@ function forget() {
   draw();
 }
 
+function choose() {
+  // The table for the other ones was compared with Windows and Linux only.
+  get("paste-mac", HTMLElement).hidden = layout.value === "us";
+  check();
+}
+
+layout.append(...Object.entries(LAYOUTS).map(([id, { name }]) => new Option(name, id)));
+try {
+  const last = localStorage.getItem(LAYOUT) ?? "";
+  if (Object.hasOwn(LAYOUTS, last)) layout.value = last;
+} catch { /* this browser keeps nothing */ }
+layout.addEventListener("change", () => {
+  try { localStorage.setItem(LAYOUT, layout.value); } catch { /* then it is US the next time */ }
+  result.textContent = "";
+  choose();
+});
 field.addEventListener("input", () => {
   result.textContent = "";
   check();
 });
 get("paste-remove", HTMLButtonElement).addEventListener("click", () => {
-  field.value = [...field.value].filter(hasKey).join("");
+  const can = typable(layout.value);
+  field.value = [...written()].filter((c) => can.has(c)).join("");
   check();
   field.focus();
 });
@@ -138,11 +173,12 @@ get("paste-form", HTMLFormElement).addEventListener("submit", (e) => {
   e.preventDefault();
   check();
   if (send.disabled) return;
-  all = [...field.value].length;
+  const text = written();
+  all = [...text].length;
   done = 0;
   result.textContent = "";
   release();
-  live?.paste(++turn, field.value);
+  live?.paste(++turn, layout.value, text);
   draw();
   stop.focus();
 });
@@ -152,3 +188,4 @@ panel.addEventListener("beforetoggle", (e) => {
 });
 window.addEventListener("pagehide", forget);
 draw();
+choose();
