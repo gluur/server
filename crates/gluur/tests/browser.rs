@@ -1803,6 +1803,22 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
             "{width}: {p}"
         );
     }
+    // A phone on its side has the camera at one end, and round corners. Nothing of the keyboard is there.
+    let safe = |side: u32| {
+        format!(
+            "for (const n of ['left', 'right']) document.documentElement.style.setProperty(`--safe-${{n}}`, '{side}px')"
+        )
+    };
+    t.size(874, 300, true).await;
+    t.js(&safe(59)).await;
+    t.until("(() => { const b = document.querySelector('#board').getBoundingClientRect(), s = document.querySelector('#stage').getBoundingClientRect(); return b.left >= 59 && b.right <= innerWidth - 59 && b.top >= s.top && b.bottom <= innerHeight; })()")
+        .await;
+    t.picture("board-phone-camera").await;
+    t.click("#keys-open").await;
+    t.until("document.querySelector('#keys').getBoundingClientRect().right <= innerWidth - 59")
+        .await;
+    t.click("#keys-open").await;
+    t.js(&safe(0)).await;
     t.size(360, 740, true).await;
     t.until("document.querySelectorAll('#board [data-key]').length < 60")
         .await;
