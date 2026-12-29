@@ -13,6 +13,7 @@ import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
 import { Live } from "./live.js";
 import { closeNetwork, fillNetwork, sendWifi, sendWifiOff, sendWired, showNetwork } from "./network.js";
+import { closePaste, followPaste, setPaste } from "./paste.js";
 import { Peek } from "./peek.js";
 import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from "./passkeys.js";
 import { openSettings, route, setSettings } from "./settings.js";
@@ -56,6 +57,7 @@ function show(screen) {
     keysPanel.hidePopover();
     powerPanel.hidePopover();
     drivePanel.hidePopover();
+    closePaste();
     /** @type {HTMLElement | null} */ (screen.querySelector("input:not([hidden]), button:not([hidden])"))?.focus();
   }
 }
@@ -170,6 +172,8 @@ get("card-retry", HTMLButtonElement).addEventListener("click", start);
 const live = new Live(get("video", HTMLVideoElement), get("canvas", HTMLCanvasElement), showState, showControl);
 const input = new InputSender(stage, (data) => { if (may("input")) live.send(data); }, () => live.size(), () => get("keys-open", HTMLElement).focus());
 
+setPaste(live);
+
 function openLive() {
   show(livePage);
   if (may("watch")) {
@@ -194,7 +198,7 @@ function backToScreen() {
 settings.addEventListener("close", backToScreen);
 settings.addEventListener("close", closeCodes);
 settings.addEventListener("close", closeToken);
-for (const panel of [keysPanel, powerPanel, drivePanel]) {
+for (const panel of [keysPanel, powerPanel, drivePanel, get("paste", HTMLElement)]) {
   panel.addEventListener("toggle", (e) => {
     if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
   });
@@ -325,7 +329,7 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 // Where the bar shows only icons, the mouse finds the words. style.css knows this width too.
-const icons = matchMedia("(max-width: 56rem)");
+const icons = matchMedia("(max-width: 62rem)");
 function nameTools() {
   for (const b of livePage.querySelectorAll(".tools button")) {
     if (icons.matches) b.setAttribute("title", b.querySelector(".word")?.textContent ?? "");
@@ -429,8 +433,9 @@ function showControl(control) {
   take.hidden = mine;
   take.textContent = taken && who?.program ? "Take control back" : "Take control";
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
-  for (const id of ["keyboard", "keys-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
-  for (const id of ["keyboard", "keys-open"]) get(id, HTMLButtonElement).hidden = !usb;
+  followPaste(works && may("input") && Boolean(usb));
+  for (const id of ["keyboard", "keys-open", "paste-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
+  for (const id of ["keyboard", "keys-open", "paste-open"]) get(id, HTMLButtonElement).hidden = !usb;
   const usbTexts = {
     none: "Keyboard and mouse for the computer are not set up on this device.",
     unplugged: "The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.",

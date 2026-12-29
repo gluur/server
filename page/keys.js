@@ -41,6 +41,9 @@ const SIGNS = [0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38]
 [..."-=[]\\;'`,./"].forEach((c, i) => LETTERS.set(c, [0, SIGNS[i]]));
 [..."_+{}|:\"~<>?"].forEach((c, i) => LETTERS.set(c, [SHIFT, SIGNS[i]]));
 
+/** Whether a US keyboard has a key for exactly this one. @param {string} c */
+export const hasKey = (c) => LETTERS.has(c);
+
 /** @param {string} c */
 export function letter(c) {
   // Phones like to type curly quotes and long dashes.

@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -14,13 +14,15 @@ use gluur_core::power::{Busy, Computer, Press, Usb};
 use gluur_core::sizes::COMMON;
 use gluur_core::video::{Quality, Signal, Why};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
 use crate::App;
 use crate::auth::SignedIn;
+use crate::keys::Key;
 use crate::hub::{Desk, Direct, NoRtc, PICTURES_WAITING, PageId, Screen, ToHub, Who};
 use crate::rights::{Need, Rights};
+use crate::typing::{self, End};
 
 /// The largest message from a page. An offer is a few kilobytes.
 pub const MESSAGE_MAX: usize = 32 * 1024;
@@ -36,6 +38,11 @@ const LATE: Duration = Duration::from_millis(500);
 /// A page that does not say in this time that it knows of a new input role has to connect again, and then it is new for that role. This is
 /// for a page of an older version that is still open after an update, because it does not know that question.
 const HEARD: Duration = Duration::from_secs(10);
+
+/// One that was stopped and may not have ended yet, and the next one.
+const TEXTS: usize = 2;
+/// How often a page hears how far its text is.
+const PROGRESS: Duration = Duration::from_millis(200);
 
 /// Close codes that the page knows.
 const CLOSE_SESSION: u16 = 4001;
@@ -82,6 +89,14 @@ enum FromPage {
     Quality {
         quality: QualityName,
     },
+    /// Types a text that somebody pasted.
+    Paste {
+        /// The page chooses it, to know which text an answer is about.
+        id: u32,
+        text: String,
+    },
+    /// Ends that at once.
+    Stop,
 }
 
 impl FromPage {
@@ -96,6 +111,7 @@ impl FromPage {
             FromPage::Press { .. } => Need::All(Rights::POWER),
             FromPage::Insert { .. } | FromPage::Eject { .. } => Need::All(Rights::DRIVE),
             FromPage::Quality { .. } => Need::All(Rights::SETTINGS),
+            FromPage::Paste { .. } | FromPage::Stop => Need::All(Rights::INPUT),
         }
     }
 }
@@ -227,6 +243,14 @@ enum ToPage {
     },
     /// The offer was no good; the page should ask for a direct connection.
     Refused,
+    /// How far a pasted text is.
+    Typing {
+        id: u32,
+        done: usize,
+        all: usize,
+        /// `None`: it goes on.
+        end: Option<End>,
+    },
     Signal {
         /// It was measured. Without that, a width of 0 means nothing.
         known: bool,
@@ -473,6 +497,51 @@ pub async fn run(
                 }
             }
         };
+        // A pasted text that is being typed. The number changes when it has to stop, and says why.
+        let (texts_in, mut texts) = mpsc::channel::<(u32, Vec<Key>, u32)>(TEXTS);
+        let (stop, stops) = watch::channel((0u32, End::Stopped));
+        let waiting = AtomicUsize::new(0);
+        let types = async {
+            while let Some((id, keys, number)) = texts.recv().await {
+                let (typed, all) = (AtomicUsize::new(0), keys.len());
+                let so_far = |end| {
+                    let done = typed.load(Ordering::Relaxed);
+                    text(&ToPage::Typing { id, done, all, end })
+                };
+                let mut stops = stops.clone();
+                let mut progress = interval(PROGRESS);
+                let work = typing::paste(&app, page, &keys, &typed);
+                tokio::pin!(work);
+                let end = loop {
+                    tokio::select! {
+                        biased;
+                        // Whoever stopped it has also released everything.
+                        Ok(why) = stops.wait_for(|(n, _)| *n != number) => break why.1,
+                        end = &mut work => {
+                            if end != End::Done {
+                                let event = ToInput::Release;
+                                let _ = app.hub.send(ToHub::Input { page, event }).await;
+                            }
+                            break end;
+                        }
+                        // One less does not matter when the network is slow.
+                        _ = progress.tick() => { let _ = replies_in.try_send(so_far(None)); }
+                    }
+                };
+                waiting.fetch_sub(1, Ordering::Relaxed);
+                if replies_in.send(so_far(Some(end))).await.is_err() {
+                    return;
+                }
+            }
+        };
+        // Nothing of the text comes after this, and what waits for the computer is thrown away.
+        let stop_typing = async |why| {
+            if waiting.load(Ordering::Relaxed) > 0 {
+                stop.send_modify(|s| *s = (s.0.wrapping_add(1), why));
+                let event = ToInput::Release;
+                let _ = app.hub.send(ToHub::Input { page, event }).await;
+            }
+        };
         let receive = async {
             let mut touched = Instant::now();
             // Pings are answered by the browser itself, so silence means that it is gone.
@@ -487,7 +556,12 @@ pub async fn run(
                     // Our page does not send what the user may not do.
                     Message::Binary(_) if !who.rights.has(Rights::INPUT) => return CLOSE_BAD,
                     Message::Binary(b) => match event(&b) {
-                        Some(event) => ToHub::Input { page, event },
+                        Some(event) => {
+                            if typing::is_by_hand(&event) {
+                                stop_typing(End::Keys).await;
+                            }
+                            ToHub::Input { page, event }
+                        }
                         None => return CLOSE_BAD,
                     },
                     Message::Text(t) => match serde_json::from_str::<FromPage>(&t) {
@@ -522,6 +596,25 @@ pub async fn run(
                             page,
                             press: press.into(),
                         },
+                        Ok(FromPage::Paste { id, text }) => {
+                            let Some(keys) = typing::keys(&text) else {
+                                return CLOSE_BAD;
+                            };
+                            // Our page stops the first one before it sends the next.
+                            if waiting.fetch_add(1, Ordering::Relaxed) >= TEXTS {
+                                return CLOSE_BAD;
+                            }
+                            who.log("types a pasted text");
+                            let number = stop.borrow().0;
+                            if texts_in.send((id, keys, number)).await.is_err() {
+                                return CLOSE_BAD;
+                            }
+                            continue;
+                        }
+                        Ok(FromPage::Stop) => {
+                            stop_typing(End::Stopped).await;
+                            continue;
+                        }
                         Ok(FromPage::Offer { sdp }) => {
                             let (answer_in, answer) = oneshot::channel();
                             let reached = local.ip().to_canonical();
@@ -557,6 +650,7 @@ pub async fn run(
         let both = async {
             tokio::select! {
                 () = send => CLOSE_BAD,
+                () = types => CLOSE_BAD,
                 c = receive => c,
             }
         };
@@ -606,7 +700,7 @@ mod tests {
     #[test]
     fn every_message_against_every_permission() {
         let all = Rights::NAMES.map(|(_, name)| name);
-        let table: [(&str, &str, &[&str]); 11] = [
+        let table: [(&str, &str, &[&str]); 13] = [
             ("offer", r#","sdp":"""#, &["watch"]),
             ("direct", r#","why":"udp""#, &["watch"]),
             ("meanwhile", "", &["watch"]),
@@ -618,6 +712,8 @@ mod tests {
             ("insert", r#","name":"a.iso","cd":true"#, &["drive"]),
             ("eject", "", &["drive"]),
             ("quality", r#","quality":"slow""#, &["settings"]),
+            ("paste", r#","id":1,"text":"a""#, &["input"]),
+            ("stop", "", &["input"]),
         ];
         // The parser itself knows all that there are.
         let error = serde_json::from_str::<FromPage>(r#"{"type":"?"}"#).err();
@@ -653,6 +749,9 @@ mod tests {
             r#"{"type":"press","press":"short","seconds":60}"#,
             r#"{"type":"quality"}"#,
             r#"{"type":"quality","quality":"best"}"#,
+            r#"{"type":"paste","id":1}"#,
+            r#"{"type":"paste","text":"a"}"#,
+            r#"{"type":"paste","id":1,"text":"a","layout":"de"}"#,
             r#"{"type":"quality","quality":"smooth","fps":240}"#,
         ] {
             assert!(serde_json::from_str::<FromPage>(bad).is_err(), "{bad}");

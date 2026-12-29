@@ -30,6 +30,7 @@ mod rights;
 mod send;
 mod still;
 mod system;
+mod typing;
 mod update;
 
 use std::io;

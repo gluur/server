@@ -213,7 +213,7 @@ impl Server {
             .unwrap();
     }
 
-    /// Turns the simulated computer `on ` or `off`.
+    /// Turns the simulated computer `on ` or `off`. `nap`: it sleeps until a key comes, `zzz`: longer.
     pub fn computer(&self, state: &str) {
         std::fs::write(self.dir.0.join("sim/sim-computer"), state).unwrap();
     }

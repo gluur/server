@@ -21,6 +21,7 @@ use crate::keys::Key;
 use crate::live;
 use crate::rights::Rights;
 use crate::still::{self, Area};
+use crate::typing;
 
 /// Who does nothing for so long gives control back.
 const IDLE: Duration = Duration::from_secs(120);
@@ -29,8 +30,6 @@ const PICTURE: Duration = Duration::from_secs(8);
 /// So much longer while the board looks for the size of the screen.
 const SEARCH: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(2);
-/// The time for one key report, as in the input role.
-const PACE: Duration = Duration::from_millis(5);
 /// So many reports are sent at once. In between control can go to somebody else.
 const REPORTS: usize = 40;
 /// Between the parts of a click: programs overlook a mouse that is too fast.
@@ -369,16 +368,8 @@ impl Agent {
     /// Presses the keys one after the other, and holds each for this long.
     pub async fn press(&self, keys: &[Key], hold: Duration) -> Result<(), Problem> {
         let page = self.hands().await?;
-        for some in keys.chunks(REPORTS / 2) {
-            self.still(page)?;
-            for k in some {
-                self.events(page, [k.down()]).await?;
-                sleep(hold).await;
-                self.events(page, [Key::UP]).await?;
-            }
-            sleep(PACE * 2 * some.len() as u32).await;
-        }
-        self.still(page)
+        let still = || self.still(page);
+        typing::press(&self.app.hub, page, keys, hold, REPORTS / 2, still, |_| {}).await
     }
 
     fn mouse(at: (u16, u16), buttons: u8, wheel: i8) -> ToInput {

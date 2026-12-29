@@ -55,6 +55,19 @@ what was not is at the end.
 - A drive that the computer has locked keeps its image, and the page says so. We never disconnect USB to force it.
 - What the computer ejects itself is noticed within a second.
 
+## Paste a text
+
+"Paste text" in the page sends a text of up to 10,000 characters to the server, which types it with the code and the pace of `type_text` for programs (`gluur-web/src/typing.rs`).
+
+- There is only the US keyboard. The page shows each character without a key, and types nothing until the person has removed them. The server checks it again and ends the
+  connection when a page sends such a text.
+- The server sees neither the layout of the computer nor Caps Lock, so the page says what must be set. With another layout other characters appear, and nobody hears of it.
+- It stops with "Stop", with a key of the person, when the panel or the page closes, when the connection, the login or control is gone, and when the computer or the input role
+  no longer listens. Then everything is released, and what waits for the computer is thrown away. The number of characters that the page shows can be 4 too low.
+- A computer that sleeps loses the first keys, so the text would have a hole. A Shift key wakes it first. When that takes more than a second, nothing is typed: then
+  the whole computer was asleep, and nobody knows what is on its screen now.
+- The text is only in the field and in the memory of the server while it types. It is not stored. The log says that somebody typed a pasted text, without the text or its length.
+
 ## Found by these tests
 
 - **The web role lost keys of a long text.** It had room for 256 messages that wait for the input role; now 16,384. The simulation never showed this. There is a test now.

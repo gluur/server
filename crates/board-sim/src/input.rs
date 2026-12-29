@@ -33,6 +33,15 @@ impl SimInput {
 
 impl InputSink for SimInput {
     fn send(&mut self, event: &ToInput, _: Instant) -> io::Result<()> {
+        if self.usb() == Some(Usb::Asleep) {
+            // As with a real one, the key that wakes it does not arrive.
+            let mut state = [0; 3];
+            let light = self.computer.read_at(&mut state, 0).is_ok() && state == *b"nap";
+            if light && matches!(event, ToInput::Keyboard { .. }) {
+                self.computer.write_all_at(b"on ", 0)?;
+            }
+            return Ok(());
+        }
         match event {
             ToInput::Keyboard { modifiers, keys } => {
                 write!(self.record, "keyboard {modifiers:02x}")?;
@@ -68,8 +77,13 @@ impl InputSink for SimInput {
     fn usb(&self) -> Option<Usb> {
         let mut state = [0; 3];
         let read = self.computer.read_at(&mut state, 0);
-        let off = read.is_ok() && state == *b"off";
-        Some(if off { Usb::Unplugged } else { Usb::Ready })
+        Some(match &state {
+            _ if read.is_err() => Usb::Ready,
+            b"off" => Usb::Unplugged,
+            // `nap` ends with a key, `zzz` does not.
+            b"nap" | b"zzz" => Usb::Asleep,
+            _ => Usb::Ready,
+        })
     }
 }
 

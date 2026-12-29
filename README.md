@@ -9,7 +9,7 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 ## Features
 
 - **Video:** H.264 over WebRTC, with a WebSocket as the fallback. If a firewall is in between, open the [UDP port for WebRTC](notes/network.md#ports) too. You choose between sharp, smooth, and slow network.
-- **Control:** keyboard, mouse, touch, and the power and reset buttons. One person or program has control at a time, the page says who, and others can watch.
+- **Control:** keyboard, mouse, touch, and the power and reset buttons. Paste a text, and the device types it. One person or program has control at a time, the page says who, and others can watch.
 - **Virtual drive:** upload a CD or disk image and start the computer from it.
 - **Users:** a password and permissions for each user, with optional passkeys and two-factor authentication.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.

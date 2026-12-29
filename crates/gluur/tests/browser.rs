@@ -1456,22 +1456,23 @@ async fn the_bar_fits_and_every_button_has_a_name() {
         (480, false),
         (700, false),
         (820, true),
-        (896, false),
-        (897, false),
+        (992, false),
+        (993, false),
         (1024, true),
         (1280, false),
     ] {
         t.size(width, 760, touch).await;
         t.fits(width).await;
-        let words = width > 896;
-        let mut names = vec!["Keys", "Power", "Disk"];
+        let words = width > 992;
+        let mut names = vec!["Keys", "Paste text", "Power", "Disk"];
         if touch {
             names.insert(0, "Keyboard");
         } else {
             names.push("Full screen");
         }
         names.push("Settings");
-        t.until(&format!("{bar}.every((b) => b.word === {words})"))
+        // The browser tells the page of the new width a moment later.
+        t.until(&format!("{bar}.every((b) => b.word === {words} && (b.title === '') === {words})"))
             .await;
         let all = t.js(bar).await;
         let all = all.as_array().unwrap();
@@ -1510,7 +1511,7 @@ async fn the_bar_fits_and_every_button_has_a_name() {
         .filter(|n| n["role"]["value"] == "button" && n["ignored"] != true)
         .map(|n| n["name"]["value"].as_str().unwrap_or_default())
         .collect();
-    for name in ["Keys", "Power", "Disk", "Full screen"] {
+    for name in ["Keys", "Paste text", "Power", "Disk", "Full screen"] {
         assert!(buttons.contains(&name), "{name} {buttons:?}");
     }
     assert!(
@@ -1534,6 +1535,165 @@ async fn the_bar_fits_and_every_button_has_a_name() {
     t.until("document.fullscreenElement === null && document.querySelector('#fullscreen').title === 'Full screen'")
         .await;
     t.no_errors(&[]);
+}
+
+async fn paste(t: &mut Tab, text: &str) {
+    t.write("#paste-text", text).await;
+}
+
+/// The panel in both colours, on a screen and on a phone.
+async fn paste_everywhere(t: &mut Tab, name: &str) {
+    for dark in [false, true] {
+        let light = if dark { "dark" } else { "light" };
+        t.dark(dark).await;
+        t.picture(&format!("paste-{name}-{light}")).await;
+        t.size(390, 844, true).await;
+        t.fits(390).await;
+        t.picture(&format!("phone-paste-{name}-{light}")).await;
+        t.size(1280, 800, false).await;
+    }
+    t.dark(false).await;
+}
+
+/// Somebody pastes a text, sees what cannot be typed, stops it, and nothing of it stays.
+#[tokio::test]
+#[ignore = "needs a browser"]
+async fn a_person_pastes_a_text() {
+    let server = Server::start();
+    let c = server.owner().await;
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.write("#login-name", "admin").await;
+    t.write("#login-password", PASSWORD).await;
+    t.click("#login button").await;
+    t.sees("1280 \u{d7} 720").await;
+    let open = "document.querySelector('#paste').matches(':popover-open')";
+    let can = "!document.querySelector('#paste-type').disabled";
+    t.click("#paste-open").await;
+    t.until(open).await;
+    t.until("document.activeElement === document.querySelector('#paste-text')")
+        .await;
+    assert_eq!(t.js(can).await, false);
+
+    // Every character of a US keyboard, and exactly these.
+    let all: String = (' '..='~').chain(['\t', '\n']).collect();
+    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i)).size) no.push(i); return [0x3000 - no.length, without('a\u201c\u{1f600}\u{1f600}').get('\u{1f600}')]; })";
+    assert_eq!(t.js(same).await, json!([97, 2]));
+    paste(&mut t, &all).await;
+    t.until(can).await;
+    t.sees("97 characters").await;
+    t.click("#paste-type").await;
+    t.sees("97 characters typed.").await;
+    let downs = || {
+        let typed = server.typed();
+        let keys = typed.iter().filter(|l| l.starts_with("keyboard") && l.len() > 11);
+        keys.cloned().collect::<Vec<_>>()
+    };
+    let first = downs();
+    assert_eq!(first.len(), 97);
+    assert_eq!(first[95..], ["keyboard 00 2b", "keyboard 00 28"]);
+    assert_eq!(t.js("document.querySelector('#paste-text').value").await, "");
+
+    // Nothing is typed as long as something has no key, and nothing goes away by itself.
+    paste(&mut t, "caf\u{e9} \u{e9}\u{20ac}\u{201c}\u{a0}\u{200b}ls\n").await;
+    t.sees("Gluur cannot type these characters").await;
+    assert_eq!(
+        t.js("[...document.querySelectorAll('#paste-signs li')].map((e) => e.textContent)")
+            .await,
+        json!(["\u{e9} 2 times", "\u{20ac}", "\u{201c}", "U+00A0", "U+200B"])
+    );
+    assert_eq!(t.js(can).await, false);
+    t.js("document.querySelector('#paste-form').requestSubmit()")
+        .await;
+    paste_everywhere(&mut t, "wrong").await;
+    t.click("#paste-remove").await;
+    assert_eq!(
+        t.js("document.querySelector('#paste-text').value").await,
+        "caf ls\n"
+    );
+    t.until(&format!(
+        "{can} && !document.querySelector('#paste-wrong').checkVisibility()"
+    ))
+    .await;
+    common::a_moment().await;
+    assert_eq!(downs().len(), 97);
+    paste_everywhere(&mut t, "ready").await;
+    t.js("document.querySelector('#paste-text').value = 'a'.repeat(10001); document.querySelector('#paste-text').dispatchEvent(new Event('input'))").await;
+    t.sees("10,001 characters. Gluur can type 10,000 at a time.")
+        .await;
+    assert_eq!(t.js(can).await, false);
+
+    // Stop, and the text is still there to go on with.
+    let long = "document.querySelector('#paste-text').value = 'echo secret-word\\n'.repeat(400); document.querySelector('#paste-text').dispatchEvent(new Event('input'))";
+    t.js(long).await;
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0.02")
+        .await;
+    assert_eq!(
+        t.js("document.activeElement === document.querySelector('#paste-stop') && document.querySelector('#paste-text').readOnly").await,
+        true
+    );
+    paste_everywhere(&mut t, "typing").await;
+    t.click("#paste-stop").await;
+    t.sees("Stopped after about ").await;
+    let count = downs().len();
+    common::a_moment().await;
+    assert_eq!(downs().len(), count);
+    assert!(server.record().ends_with("release\n"));
+    assert_eq!(
+        t.js("document.querySelector('#paste-text').value.length").await,
+        6800
+    );
+    paste_everywhere(&mut t, "stopped").await;
+
+    // Closing the panel stops it too, and the text is gone. The next one is not mistaken for it.
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.js("{ const p = document.querySelector('#paste'); p.hidePopover(); p.showPopover(); const f = document.querySelector('#paste-text'); window.left = f.value; f.value = 'zz'; f.dispatchEvent(new Event('input')); document.querySelector('#paste-form').requestSubmit(); }").await;
+    t.sees("2 characters typed.").await;
+    assert_eq!(t.js("window.left").await, "");
+    let end = downs();
+    assert_eq!(end[end.len() - 2..], ["keyboard 00 1d", "keyboard 00 1d"]);
+    let secret = "document.documentElement.outerHTML.includes('secret-word') || JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes('secret-word')";
+    assert_eq!(t.js(secret).await, false);
+
+    // A key of the person goes to the computer only when the panel is closed, by Esc or a click beside it.
+    t.js(long).await;
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0").await;
+    t.key("keyDown", "Escape", "Escape", 0).await;
+    t.key("keyUp", "Escape", "Escape", 0).await;
+    t.until(&format!("!{open} && document.activeElement === document.querySelector('#stage')"))
+        .await;
+    let count = downs().len();
+    common::a_moment().await;
+    assert_eq!(downs().len(), count);
+
+    // Somebody else takes control in the middle.
+    t.click("#paste-open").await;
+    t.js(long).await;
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0").await;
+    let mut page = c.page().await;
+    common::ask(&mut page, json!({ "type": "control" })).await;
+    t.sees("because this page does not control the computer now")
+        .await;
+    assert_eq!(t.js(can).await, false);
+    common::ask(&mut page, json!({ "type": "control" })).await;
+    t.click("#take-control").await;
+    t.until("!document.querySelector('#paste-open').disabled").await;
+
+    // The connection goes away.
+    t.click("#paste-open").await;
+    t.js(long).await;
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0").await;
+    common::signal(&server, "web", rustix::process::Signal::KILL);
+    t.sees("because the connection was lost").await;
+    let log = server.output.text();
+    assert!(log.contains("types a pasted text") && !log.contains("secret-word"));
+
+    t.no_errors(&["ERR_", "WebSocket", "401"]);
 }
 
 #[tokio::test]

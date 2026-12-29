@@ -16,6 +16,7 @@ const MEANWHILE = 1000;
 /** @typedef {"slow" | "sharp" | "smooth"} Quality */
 /** @typedef {{ computer: "unknown" | "on" | "off" | "blinking", pressing: Press | null, waiting: boolean, button: boolean, reset: boolean }} Power */
 /** @typedef {{ program: boolean, own: boolean, name?: string, token?: string }} Who as far as this user may know */
+/** @typedef {"done" | "stopped" | "keys" | "control" | "lost" | "usb" | "asleep" | "connection"} End how a pasted text ended */
 /** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
@@ -34,6 +35,8 @@ export class Live {
     this.onstate = onstate;
     this.oncontrol = oncontrol;
     this.control = NOBODY;
+    /** How far a pasted text is. @type {(id: number, done: number, all: number, end: End | null) => void} */
+    this.ontyping = () => {};
     /** This page had control when it lost the connection. */
     this.resume = false;
     /** @type {State} */
@@ -114,6 +117,15 @@ export class Live {
     this.ask({ type: "quality", quality });
   }
 
+  /** Types this on the computer. @param {number} id @param {string} text */
+  paste(id, text) {
+    this.ask({ type: "paste", id, text });
+  }
+
+  stopPaste() {
+    this.ask({ type: "stop" });
+  }
+
   /** @param {object} m */
   ask(m) {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(m));
@@ -163,6 +175,7 @@ export class Live {
     socket.onclose = (e) => {
       if (socket !== this.socket || this.stopped) return;
       this.closeVideo();
+      this.ontyping(0, 0, 0, "connection");
       this.resume ||= this.control.mine;
       this.setControl(NOBODY);
       if (e.code === 4001) return this.set("login");
@@ -190,6 +203,8 @@ export class Live {
     } else if (m.type === "answer") {
       this.port = /^a=candidate:(?:\S+ ){5}(\d+) /m.exec(m.sdp)?.[1] ?? "";
       this.peer?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => this.useDirect("answer"));
+    } else if (m.type === "typing") {
+      this.ontyping(m.id, m.done, m.all, m.end);
     } else if (m.type === "refused") {
       this.useDirect("refused");
     }

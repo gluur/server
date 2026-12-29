@@ -399,6 +399,7 @@ const ASSETS: &[Asset] = assets! {
     "/live.js" "live.js" "text/javascript; charset=utf-8",
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/paste.js" "paste.js" "text/javascript; charset=utf-8",
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
     "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
