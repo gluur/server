@@ -181,7 +181,10 @@ export class Board {
     const hidden = !this.wanted || !this.works;
     if (hidden && !this.element.hidden) this.letGo();
     this.element.hidden = hidden;
-    get("board-word", HTMLElement).textContent = this.wanted ? "Hide keyboard" : "Show keyboard";
+    const word = this.wanted ? "Hide keyboard" : "Show keyboard";
+    get("board-word", HTMLElement).textContent = word;
+    // On a narrow screen there is only room for "Keyboard".
+    this.open.setAttribute("aria-label", word);
     this.open.setAttribute("aria-pressed", String(this.wanted));
     this.put();
   }

@@ -1814,8 +1814,9 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     t.until(&format!("!{there}")).await;
 
     // The first two buttons of the panel are there without scrolling.
-    let menu = "['board-open', 'paste-open'].every((id) => { const b = document.getElementById(id).getBoundingClientRect(), k = document.querySelector('#keys').getBoundingClientRect(); return b.top >= k.top && b.bottom <= k.bottom && b.top >= 0 && b.bottom <= innerHeight; }) && document.querySelector('#keys').scrollTop === 0";
+    let menu = "['board-open', 'paste-open'].every((id) => { const b = document.getElementById(id).getBoundingClientRect(), k = document.querySelector('#keys').getBoundingClientRect(), e = document.getElementById(id); return b.height < 50 && e.scrollWidth <= e.clientWidth && [...e.children].every((c) => c.getBoundingClientRect().height < 30) && b.top >= k.top && b.bottom <= k.bottom && b.top >= 0 && b.bottom <= innerHeight; }) && document.querySelector('#keys').scrollTop === 0";
     for (width, height, phone) in [
+        (360, 740, true),
         (320, 568, true),
         (740, 360, true),
         (390, 844, true),
@@ -1825,6 +1826,11 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
         t.click("#keys-open").await;
         t.until(menu).await;
         t.fits(width).await;
+        assert_eq!(
+            t.js("document.querySelector('#board-open').ariaLabel")
+                .await,
+            "Show keyboard"
+        );
         t.picture(&format!("keys-{width}")).await;
         t.click("#keys-open").await;
         t.until("!document.querySelector('#keys').matches(':popover-open')")
