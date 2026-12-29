@@ -5,6 +5,7 @@ use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 use crate::node::{Code, Format};
+use gluur_core::video::{Colours, Small};
 
 /// A picture in the format `YU12`, without room between the lines. Both sides are even.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,58 @@ pub struct Yuv {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+}
+
+/// A small copy of a picture from a device. It reads only what it needs, because the memory of an input has no cache: on the RV1106 each
+/// read takes about 0.2 us. `None` if there is too little data, or the format is another one.
+pub fn small(from: &[u8], f: &Format, room: (u16, u16)) -> Option<Small> {
+    let (w, h, stride) = (
+        f.width as usize & !1,
+        f.height as usize & !1,
+        f.stride as usize,
+    );
+    let colours = colours(f);
+    match f.code {
+        Code::UYVY | Code::YUYV if stride >= 2 * w && from.len() >= stride * h => {
+            // The places of brightness, blue and red.
+            let [y, u, v] = if f.code == Code::UYVY {
+                [1, 0, 2]
+            } else {
+                [0, 1, 3]
+            };
+            let dots = from.as_chunks::<4>().0;
+            // Lines begin at whole dots, or this is no format that we know.
+            stride.is_multiple_of(4).then_some(())?;
+            Small::make((w, h), room, colours, |x, line| {
+                let p = dots[(line * stride + 2 * x) / 4];
+                [p[y], p[u], p[v]]
+            })
+        }
+        Code::NV12 if stride >= w => {
+            let below = stride * f.height as usize;
+            if from.len() < below + stride * (h / 2) {
+                return None;
+            }
+            Small::make((w, h), room, colours, |x, line| {
+                let c = below + line / 2 * stride + x;
+                [from[line * stride + x], from[c], from[c + 1]]
+            })
+        }
+        _ => None,
+    }
+}
+
+/// What the numbers of a picture mean. If nobody says it, pictures from 720 lines on are as for HDTV.
+pub fn colours(f: &Format) -> Colours {
+    let [space, matrix, range, _] = f.colours;
+    Colours {
+        new: match (matrix, space) {
+            (1, _) => false,
+            (2, _) | (0, 3) => true,
+            _ => f.height >= 720,
+        },
+        full: range == 1,
+    }
 }
 
 /// A place in a list, for the borrow of three parts at once.
@@ -114,6 +167,16 @@ impl Yuv {
             }
         }
         true
+    }
+
+    /// A small copy for the screen on the device.
+    pub fn small(&self, room: (u16, u16), colours: Colours) -> Option<Small> {
+        let (y, u, v) = self.parts();
+        let w = self.width;
+        Small::make((w, self.height), room, colours, |x, line| {
+            let c = line / 2 * (w / 2) + x / 2;
+            [y[line * w + x], u[c], v[c]]
+        })
     }
 
     /// Writes it into a buffer of an encoder, which may want room behind each line and more lines. `false` if it does not fit.

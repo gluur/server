@@ -71,6 +71,19 @@ impl Colors {
         c
     }
 
+    /// Copies a picture with 16 bits for each dot to this place. What does not fit is left out.
+    pub fn copy_dots(&mut self, (x, y): (i32, i32), width: usize, dots: &[u16]) {
+        for (line, dots) in (y..).zip(dots.chunks(width.max(1))) {
+            for (column, dot) in (x..).zip(dots) {
+                if (0..self.width as i32).contains(&column)
+                    && (0..self.height as i32).contains(&line)
+                {
+                    self.pixels[line as usize * self.width + column as usize] = *dot;
+                }
+            }
+        }
+    }
+
     /// A line of another picture that is as wide.
     pub fn copy_line(&mut self, y: i32, from: &Colors, line: i32) {
         assert_eq!(self.width, from.width, "another width");

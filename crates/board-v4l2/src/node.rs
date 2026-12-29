@@ -130,6 +130,8 @@ impl Code {
     pub const NV12: Code = Code(*b"NV12");
     pub const YU12: Code = Code(*b"YU12");
     pub const MJPG: Code = Code(*b"MJPG");
+    /// 16 bits for each dot, red in the highest ones.
+    pub const RGBP: Code = Code(*b"RGBP");
     pub const H264: Code = Code(*b"H264");
 }
 
@@ -234,7 +236,7 @@ pub struct Done {
 pub enum Fill<'a> {
     /// The driver writes into its own buffer.
     Empty,
-    /// The driver writes into the memory of another device.
+    /// The driver writes into the memory of another device, or reads all of it.
     Into(BorrowedFd<'a>, usize),
     /// So many bytes for the driver, and their time in microseconds.
     Full(usize, u64),
@@ -300,6 +302,11 @@ pub struct Map {
 }
 
 impl Map {
+    /// The memory of a buffer that another device owns.
+    pub fn of(memory: BorrowedFd<'_>, length: usize) -> io::Result<Self> {
+        Map::new(&File::from(memory.try_clone_to_owned()?), 0, length)
+    }
+
     pub(crate) fn new(file: &File, offset: u64, length: usize) -> io::Result<Self> {
         let how = ProtFlags::READ | ProtFlags::WRITE;
         // SAFETY: a new mapping at a place that the kernel chooses.
@@ -826,9 +833,15 @@ impl Node for Device {
             Fill::Into(fd, length) => {
                 let fd = fd.as_raw_fd() as u32;
                 if self.planes {
+                    if way == Way::Out {
+                        put(&mut plane, 0, length as u32);
+                    }
                     put(&mut plane, 4, length as u32);
                     put(&mut plane, 8, fd);
                 } else {
+                    if way == Way::Out {
+                        put(&mut b, 8, length as u32);
+                    }
                     put(&mut b, 64, fd);
                     put(&mut b, BUFFER_LENGTH, length as u32);
                 }

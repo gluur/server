@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gluur_core::board::Touch;
 use gluur_core::power::{Computer, Press};
 use gluur_core::screen::{Facts, Keys, Main, Place, Seen};
+use gluur_core::video::Small;
 use tiny_screen::Rect;
 
 use crate::Keeper;
@@ -70,6 +72,9 @@ enum Finger {
     },
 }
 
+/// The highest live picture. This is what 16:9 needs on 240 pixels.
+const LIVE: u16 = 136;
+
 /// A finger that goes so far, in pixels, changes the page. That is about 5 mm.
 const SWIPE: i32 = 40;
 /// One that goes less far than this taps: no finger is quite still.
@@ -113,6 +118,8 @@ pub struct Touched {
     pub(crate) start: Instant,
     pub(crate) facts: Facts,
     pub(crate) diary: Diary,
+    /// What the attached computer shows.
+    pub(crate) live: Option<Arc<Small>>,
 }
 
 /// The two keys of the page for power, on a screen with this width.
@@ -137,12 +144,24 @@ impl Touched {
             start: now,
             facts: Facts::default(),
             diary: Diary::new(now),
+            live: None,
         }
     }
 
     /// What was measured now. Call it at regular times.
     pub fn measured(&mut self, vitals: Vitals) {
         self.diary.measured(vitals);
+    }
+
+    /// The room for a picture of the attached computer, if that is to be seen now.
+    pub fn room(&self, now: Instant) -> Option<(u16, u16)> {
+        let lit = self.light(now) != Light::Off;
+        let is = lit && self.view == View::Picture && !self.is_busy();
+        is.then(|| (self.size.0.clamp(16, 320) as u16, LIVE))
+    }
+
+    pub fn live(&mut self, small: Option<Small>) {
+        self.live = small.map(Arc::new);
     }
 
     pub fn facts(&mut self, facts: Facts) {
@@ -262,6 +281,10 @@ impl Touched {
             && (self.light(now) != Light::Bright || self.keys() == Keys::NONE)
         {
             self.view = self.home;
+        }
+        if self.view != View::Picture || self.light(now) == Light::Off {
+            // It would be old when somebody comes back.
+            self.live = None;
         }
         // The face came because of something, and that is over.
         let used = self.keeper.control.is_some();
@@ -437,6 +460,7 @@ impl Touched {
             settings: self.facts.settings,
             ..Facts::default()
         };
+        self.live = None;
         // Nobody could take what a finger wants now.
         if let Some(s) = &mut self.keeper.seen {
             (s.keys, s.update) = (Keys::NONE, None);

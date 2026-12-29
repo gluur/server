@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::VideoSource;
 use gluur_core::sizes::Size;
-use gluur_core::video::{Mode, Picture, Rate, Signal, Why};
+use gluur_core::video::{Colours, Mode, Picture, Rate, Signal, Small, Why};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::edid::edid;
@@ -15,7 +15,8 @@ use crate::encoder::{Chip, Encoder, Raw, Shared};
 use crate::media::Chain;
 use crate::node::{Code, Device, Fill, Format, Map, Node, Timings, Way};
 use crate::pattern::Pattern;
-use crate::picture::{Jpeg, Yuv};
+use crate::picture::{self, Jpeg, Yuv};
+use crate::scaler::{self, Scaler};
 use crate::software::Software;
 
 /// The largest picture that we take from an input.
@@ -33,6 +34,10 @@ const FLUENT: u32 = 20;
 /// Drivers have no message for every change of the signal.
 const LOOK: Duration = Duration::from_secs(1);
 const BUFFERS: u32 = 4;
+/// Between two small pictures. The processor makes them, so not more than somebody needs to see what happens.
+const SMALL: Duration = Duration::from_millis(100);
+/// And for so many times as long as one takes, so that the rest has enough time.
+const REST: u32 = 9;
 /// Without a picture for so long something is wrong. A computer that changes its picture size needs less.
 const SILENCE: Duration = Duration::from_secs(5);
 
@@ -57,6 +62,8 @@ struct Stream {
     format: Format,
     /// Without these the pictures go directly into the memory of the encoder.
     maps: Vec<Map>,
+    /// The memory of the encoder, once a small picture was wanted.
+    theirs: Vec<Map>,
     /// When the next picture is due, in microseconds, and the time between two of them.
     due: u64,
     step: u64,
@@ -102,6 +109,12 @@ struct Video {
     copies: bool,
     jpeg: Jpeg,
     yuv: Yuv,
+    /// The room for small pictures, when the next one is due, and the last one.
+    room: Option<(u16, u16)>,
+    made: Option<Instant>,
+    small: Option<Small>,
+    /// `None`: this board has none, or it failed.
+    scaler: Option<Scaler>,
     /// The last complaint about a picture, to write each only once.
     complaint: String,
 }
@@ -254,6 +267,10 @@ pub fn open(settings: Settings) -> io::Result<Box<dyn VideoSource>> {
         copies: false,
         jpeg: Jpeg::default(),
         yuv: Yuv::new(0, 0),
+        room: None,
+        made: None,
+        small: None,
+        scaler: scaler::find(),
         complaint: String::new(),
     }))
 }
@@ -360,6 +377,9 @@ impl Video {
         }
         // First those who use its memory.
         let _ = self.device.request(Way::In, 0, false);
+        if let Some(s) = &mut self.scaler {
+            s.stop();
+        }
         self.encoder.stop();
         self.wanted = true;
     }
@@ -450,6 +470,7 @@ impl Video {
         self.stream = Some(Stream {
             format,
             maps,
+            theirs: Vec::new(),
             due: 0,
             step: 1_000_000 / u64::from(rate.fps),
             last: Instant::now(),
@@ -539,6 +560,50 @@ impl Video {
             }
         }
         let Some(done) = newest else { return Ok(()) };
+        let start = Instant::now();
+        let room = self.room.filter(|_| self.made.is_none_or(|t| start >= t));
+        if let Some(room) = room {
+            let scaled = match (&mut self.scaler, self.encoder.shared()) {
+                (Some(s), Some(shared)) if foreign => {
+                    s.begin(&shared, done.index, &stream.format, room)
+                }
+                _ => Err(io::ErrorKind::Unsupported.into()),
+            };
+            if let Err(e) = &scaled
+                && let Some(mut s) = self.scaler.take_if(|_| foreign)
+            {
+                gluur_core::log!("video: the processor makes the small pictures: {e}");
+                s.stop();
+            }
+            if foreign && scaled.is_err() && stream.theirs.is_empty() {
+                let shared = self.encoder.shared();
+                let maps = shared.map(|s| {
+                    s.memory
+                        .iter()
+                        .map(|m| Map::of(m.as_fd(), s.length))
+                        .collect()
+                });
+                match maps.unwrap_or(Ok(Vec::new())) {
+                    Ok(maps) => stream.theirs = maps,
+                    Err(e) => {
+                        gluur_core::log!("video: no picture for the screen on the device: {e}");
+                        self.room = None;
+                    }
+                }
+            }
+            let maps = if foreign {
+                &stream.theirs
+            } else {
+                &stream.maps
+            };
+            if scaled.is_err()
+                && let Some(map) = maps.get(done.index as usize)
+            {
+                let new = picture::small(map, &stream.format, room);
+                self.small = new.or(self.small.take());
+            }
+            self.made = Some(start + SMALL.max((REST + 1) * start.elapsed()));
+        }
         if foreign {
             return self.encoder.encode_shared(done.index, done.used, done.time);
         }
@@ -550,7 +615,17 @@ impl Video {
                 let data = &map[..done.used.min(map.len())];
                 if stream.format.code == Code::MJPG {
                     match self.jpeg.decode(data, &mut self.yuv) {
-                        Ok(()) => self.encoder.encode(Raw::Ours(&self.yuv), done.time),
+                        Ok(()) => {
+                            if let Some(room) = room {
+                                // Pictures of a stick are JPEG, and those have all values.
+                                let colours = Colours {
+                                    new: false,
+                                    full: true,
+                                };
+                                self.small = self.yuv.small(room, colours);
+                            }
+                            self.encoder.encode(Raw::Ours(&self.yuv), done.time)
+                        }
                         Err(e) => {
                             // Cheap sticks send a broken one now and then.
                             if e != self.complaint {
@@ -687,6 +762,22 @@ impl VideoSource for Video {
             self.rate = rate;
             self.halt();
         }
+    }
+
+    fn want_small(&mut self, room: Option<(u16, u16)>) {
+        (self.room, self.small) = (room, None);
+    }
+
+    fn small(&mut self) -> Option<Small> {
+        match self.scaler.as_mut().map(Scaler::take) {
+            None | Some(Ok(None)) => {}
+            Some(Ok(new)) => self.small = new,
+            Some(Err(e)) => {
+                gluur_core::log!("video: the processor makes the small pictures: {e}");
+                self.scaler = None;
+            }
+        }
+        self.small.take()
     }
 
     fn pause(&mut self) {

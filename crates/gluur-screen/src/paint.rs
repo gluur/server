@@ -189,7 +189,7 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             p.middle(&REGULAR, 225., 19., WHITE, time);
         }
         Scene::Vitals {
-            face: f,
+            hot,
             temperature,
             memory,
             up,
@@ -202,17 +202,17 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             stroke(&mut c, &gauge(1.), 12., LINE);
             if let Some(t) = temperature {
                 let part = (*t as f32 - 20.) / 80.;
-                let color = if f.mood == Mood::Worried { RED } else { YELLOW };
+                let color = if *hot { RED } else { YELLOW };
                 stroke(&mut c, &gauge(part.clamp(0.02, 1.)), 12., color);
             }
-            face(&mut c, *f, (x, 77.), 0.29, YELLOW, INK);
             let mut p = Pen { c: &mut c };
             let t = temperature.map_or("?".into(), |t| t.to_string());
-            p.text((&BOLD, 30., YELLOW), (x, 139.), Align::Middle, &t, 80.);
+            let color = if *hot { RED } else { YELLOW };
+            p.text((&BOLD, 46., color), (x, 101.), Align::Middle, &t, 90.);
             if temperature.is_some() {
                 // The letters have no sign for degrees.
-                let right = x + BOLD.width(30., &t) / 2. + 6.;
-                stroke(p.c, &Shape::new().arc(right, 121., 4., 0., 4.), 2.5, YELLOW);
+                let right = x + BOLD.width(46., &t) / 2. + 7.;
+                stroke(p.c, &Shape::new().arc(right, 73., 5., 0., 4.), 3., color);
             }
             let (left, room) = (w * 0.64, w * 0.36 - 10.);
             let label = (&REGULAR, 16., GREY);
@@ -287,6 +287,26 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             Pen { c: &mut c }.middle(&BOLD, 231., 20., WHITE, address);
         }
         Scene::Picture {
+            live: Some(small),
+            title,
+            watching,
+            pictures,
+            data,
+            ..
+        } => {
+            all(&mut c, INK);
+            let left = (i32::from(width) - i32::from(small.width)) / 2;
+            c.copy_dots((left, 22), small.width.into(), &small.dots);
+            let mut p = Pen { c: &mut c };
+            p.middle(&BOLD, 188., 26., YELLOW, title);
+            p.middle(&BOLD, 210., 17., WHITE, watching);
+            let grey = (&REGULAR, 16., GREY);
+            p.text(grey, (12., 230.), Align::Left, pictures, w / 2.);
+            p.text(grey, (w - 12., 230.), Align::Right, data, w / 2. - 20.);
+        }
+        Scene::Picture {
+            face: f,
+            live: None,
             lit,
             title,
             watching,
@@ -305,8 +325,7 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             fill(&mut c, &Shape::rounded(m - 70., 30., 140., 82., 6.), back);
             fill(&mut c, &Shape::rounded(m - 12., 118., 24., 14., 0.1), text);
             fill(&mut c, &Shape::rounded(m - 38., 130., 76., 8., 4.), text);
-            let mood = if *lit { Mood::Awake } else { Mood::Asleep };
-            face(&mut c, Face::still(mood), (m, 78.), 0.36, text, back);
+            face(&mut c, *f, (m, 77.), 0.28, text, back);
             let mut p = Pen { c: &mut c };
             p.middle(&BOLD, 176., 34., text, title);
             let nobody = pictures.is_empty();
@@ -659,7 +678,7 @@ mod tests {
     use gluur_core::board::Touch;
     use gluur_core::power::{Computer, Locks, Usb};
     use gluur_core::screen::{Facts, Keys, Place, Seen, Setup, Space};
-    use gluur_core::video::Signal;
+    use gluur_core::video::{Signal, Small};
 
     use super::*;
     use crate::keeper::tests::nothing;
@@ -782,6 +801,7 @@ mod tests {
             ("5-traffic-port", Some(long), Some(watched), 65535, 2, None),
             ("5-picture", Some(place()), Some(on), 443, 3, None),
             ("5-picture-lit", Some(place()), Some(watched), 443, 3, None),
+            ("5-picture-live", Some(place()), Some(watched), 443, 3, None),
             ("5-storage", Some(place()), Some(on), 443, 4, None),
             ("5-computer", Some(place()), Some(on), 443, 5, None),
             ("5-events", Some(place()), Some(on), 443, 6, None),
@@ -815,6 +835,7 @@ mod tests {
                     k.seen(Seen { logins: 9, ..s }, false, t);
                 }
                 k.facts(facts());
+                let live = name == "5-picture-live";
                 for i in 0..90u32 {
                     let wave = |by: u32| (i * by) % 17 * 3 + i % 5;
                     k.measured(Vitals {
@@ -834,6 +855,18 @@ mod tests {
                     k.touch(Touch::At(5, 235), t);
                     k.touch(Touch::Up, t);
                 }
+                if live {
+                    let room = k.room(t).unwrap();
+                    let dots = (0..240 * 135).map(|i| i as u16 ^ 0x5a5a).collect();
+                    assert_eq!(room, (width, 136));
+                    k.live(Some(Small {
+                        width: 240,
+                        height: 135,
+                        dots,
+                    }));
+                } else {
+                    assert_eq!(k.room(t).is_some(), name.starts_with("5-picture"));
+                }
                 let mut now = t;
                 if let Some(time) = hold {
                     k.touch(Touch::At(60, 100), t);
@@ -844,10 +877,11 @@ mod tests {
                 assert_eq!(sheet, k.sheet(now));
                 let p = show(&sheet, width, 240);
                 assert!(!seen.contains(&p), "{name} looks like another one");
-                // Only graphs touch the sides.
+                // Only graphs and live pictures touch the sides.
                 let edge = p.get(0, 20);
                 assert!(
-                    (14..28).all(|y| p.get(0, y) == edge && p.get(i32::from(width) - 1, y) == edge),
+                    live || (14..28)
+                        .all(|y| p.get(0, y) == edge && p.get(i32::from(width) - 1, y) == edge),
                     "{name}"
                 );
                 if let Some(f) = &folder {

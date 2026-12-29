@@ -82,12 +82,20 @@ pub enum ToVideo {
     Keyframe,
     /// Only a choice and no numbers, so that the web role cannot ask for something that the hardware does not take.
     Quality(Quality),
+    /// The screen on the device wants small pictures that fit into this, also if nobody watches. `None`: no more.
+    Small(Option<(u16, u16)>),
 }
 
 impl Message for ToVideo {
-    const MAX: usize = 1;
+    const MAX: usize = 5;
 
     fn write(&self, out: &mut Vec<u8>) {
+        if let ToVideo::Small(Some((width, height))) = self {
+            out.push(7);
+            out.extend(width.to_le_bytes());
+            out.extend(height.to_le_bytes());
+            return;
+        }
         out.push(match self {
             ToVideo::Start => 1,
             ToVideo::Stop => 2,
@@ -95,6 +103,7 @@ impl Message for ToVideo {
             ToVideo::Quality(Quality::Slow) => 4,
             ToVideo::Quality(Quality::Sharp) => 5,
             ToVideo::Quality(Quality::Smooth) => 6,
+            ToVideo::Small(_) => 8,
         });
     }
 
@@ -106,6 +115,14 @@ impl Message for ToVideo {
             4 => ToVideo::Quality(Quality::Slow),
             5 => ToVideo::Quality(Quality::Sharp),
             6 => ToVideo::Quality(Quality::Smooth),
+            7 => {
+                let room = (f.u16()?, f.u16()?);
+                if !Small::may_be(room) {
+                    return Err(Bad::Value("small picture"));
+                }
+                ToVideo::Small(Some(room))
+            }
+            8 => ToVideo::Small(None),
             k => return Err(Bad::Kind(k)),
         })
     }
@@ -178,11 +195,149 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// A small copy of the picture, for the screen on the device. Each dot has 16 bits: 5 red, 6 green, 5 blue.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Small {
+    pub width: u16,
+    pub height: u16,
+    pub dots: Vec<u16>,
+}
+
+impl std::fmt::Debug for Small {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Small({}x{})", self.width, self.height)
+    }
+}
+
+/// How the brightness and the two colours become red, green and blue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colours {
+    /// BT.709, and not BT.601.
+    pub new: bool,
+    /// From 0 to 255, and not from 16 to 235.
+    pub full: bool,
+}
+
+impl Small {
+    /// The largest one, for all displays that we know.
+    pub const MOST: (u16, u16) = (320, 240);
+    /// In bytes of a message.
+    pub const BYTES: usize = 4 + 2 * Self::MOST.0 as usize * Self::MOST.1 as usize;
+
+    /// Whether a display may ask for that.
+    pub fn may_be((width, height): (u16, u16)) -> bool {
+        (16..=Self::MOST.0).contains(&width) && (16..=Self::MOST.1).contains(&height)
+    }
+
+    /// The size of a small one in this room, with the same shape.
+    pub fn fit((width, height): (usize, usize), room: (u16, u16)) -> Option<(usize, usize)> {
+        if width < 16 || height < 16 || !Self::may_be(room) {
+            return None;
+        }
+        let (w, h) = (
+            usize::from(room.0).min(width),
+            usize::from(room.1).min(height),
+        );
+        Some(if w * height > h * width {
+            ((h * width / height).max(1), h)
+        } else {
+            (w, (w * height / width).max(1))
+        })
+    }
+
+    /// Makes one that fits into `room`. `at` gives brightness, blue and red for a place, which has an even `x`. It looks at two places
+    /// for each dot, on two lines: that is enough to see what is there, and all of them would take too long.
+    pub fn make(
+        (width, height): (usize, usize),
+        room: (u16, u16),
+        colours: Colours,
+        at: impl Fn(usize, usize) -> [u8; 3],
+    ) -> Option<Small> {
+        let (w, h) = Self::fit((width, height), room)?;
+        let mut dots = Vec::with_capacity(w * h);
+        for y in 0..h {
+            // At a quarter and at three quarters of the part that becomes one dot.
+            let lines = [1, 3].map(|q| (4 * y + q) * height / (4 * h));
+            for x in 0..w {
+                let columns = [1, 3].map(|q| ((4 * x + q) * width / (4 * w)) & !1);
+                let mut sum = [0i32; 3];
+                for (line, column) in lines.into_iter().zip(columns) {
+                    for (s, v) in sum.iter_mut().zip(at(column, line)) {
+                        *s += i32::from(v);
+                    }
+                }
+                dots.push(colours.dot(sum));
+            }
+        }
+        Some(Small {
+            width: w as u16,
+            height: h as u16,
+            dots,
+        })
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.reserve(4 + 2 * self.dots.len());
+        out.extend(self.width.to_le_bytes());
+        out.extend(self.height.to_le_bytes());
+        out.extend(self.dots.iter().flat_map(|d| d.to_le_bytes()));
+    }
+
+    fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
+        let (width, height) = (f.u16()?, f.u16()?);
+        let data = f.rest();
+        let dots = usize::from(width) * usize::from(height);
+        if width > Self::MOST.0 || height > Self::MOST.1 || dots == 0 || data.len() != 2 * dots {
+            return Err(Bad::Value("small picture"));
+        }
+        let dots = data.as_chunks::<2>().0;
+        Ok(Small {
+            width,
+            height,
+            dots: dots.iter().map(|d| u16::from_le_bytes(*d)).collect(),
+        })
+    }
+
+    /// None is sent as one byte.
+    pub fn write_maybe(small: Option<&Self>, out: &mut Vec<u8>) {
+        out.push(small.is_some().into());
+        if let Some(s) = small {
+            s.write(out);
+        }
+    }
+
+    pub fn read_maybe(f: &mut Fields<'_>) -> Result<Option<Self>, Bad> {
+        f.flag()?.then(|| Self::read(f)).transpose()
+    }
+}
+
+impl Colours {
+    /// From the sums of two places. The factors are those of ITU-R BT.601 and BT.709, times 1024.
+    fn dot(self, [y, blue, red]: [i32; 3]) -> u16 {
+        let y = if self.full { 1024 * y } else { 1192 * (y - 32) };
+        let (u, v) = (blue - 256, red - 256);
+        let [rv, gu, gv, bu] = match (self.new, self.full) {
+            (true, false) => [1836, 218, 546, 2163],
+            (false, false) => [1634, 401, 832, 2066],
+            (true, true) => [1613, 192, 479, 1900],
+            (false, true) => [1436, 352, 731, 1815],
+        };
+        let byte = |v: i32| ((v + 1024) >> 11).clamp(0, 255) as u16;
+        let (r, g, b) = (
+            byte(y + rv * v),
+            byte(y - gu * u - gv * v),
+            byte(y + bu * u),
+        );
+        (r >> 3) << 11 | (g >> 2) << 5 | b >> 3
+    }
+}
+
 /// From the video role to the web role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromVideo {
     Signal(Signal),
     Picture(Picture),
+    Small(Small),
 }
 
 impl Message for FromVideo {
@@ -204,6 +359,10 @@ impl Message for FromVideo {
                 out.extend_from_slice(&mode.fps.to_le_bytes());
                 out.extend_from_slice(&s.width.to_le_bytes());
                 out.extend_from_slice(&s.height.to_le_bytes());
+            }
+            FromVideo::Small(s) => {
+                out.push(6);
+                s.write(out);
             }
             FromVideo::Picture(p) => {
                 out.reserve(p.data.len() + 10);
@@ -255,6 +414,7 @@ impl Message for FromVideo {
                 FromVideo::Signal(Signal::Unusable(Mode { why, size, fps }))
             }
             5 => FromVideo::Signal(Signal::Unknown),
+            6 => FromVideo::Small(Small::read(f)?),
             k => return Err(Bad::Kind(k)),
         })
     }
@@ -281,6 +441,44 @@ mod tests {
         let mut inbox = Inbox::default();
         inbox.space().extend_from_slice(&bytes);
         assert_eq!(inbox.next(), Ok(Some(m)));
+    }
+
+    #[test]
+    fn small_pictures_keep_the_shape_and_the_colours() {
+        let new = Colours {
+            new: true,
+            full: false,
+        };
+        // The left half is white, the right one red, and the last line of all is black.
+        let at = |x: usize, y: usize| match (x, y) {
+            (_, 1079) => [16, 128, 128],
+            (0..960, _) => [235, 128, 128],
+            _ => [63, 102, 240],
+        };
+        let s = Small::make((1920, 1080), (240, 136), new, at).unwrap();
+        assert_eq!((s.width, s.height, s.dots.len()), (240, 135, 240 * 135));
+        assert_eq!(
+            (s.dots[0], s.dots[119], s.dots[120]),
+            (0xffff, 0xffff, 0xf800)
+        );
+        // Higher than wide, and one that is not made larger.
+        let s = Small::make((1080, 1920), (240, 136), new, at).unwrap();
+        assert_eq!((s.width, s.height), (76, 136));
+        let s = Small::make((64, 48), (240, 136), new, at).unwrap();
+        assert_eq!((s.width, s.height), (64, 48));
+        assert_eq!(Small::make((1920, 1080), (4, 4), new, at), None);
+        for (level, full, wanted) in [(16, false, 0), (0, true, 0), (255, true, 0xffff)] {
+            for new in [false, true] {
+                let grey = |_, _| [level, 128, 128];
+                let s = Small::make((64, 48), (16, 16), Colours { new, full }, grey).unwrap();
+                assert_eq!(s.dots[0], wanted);
+            }
+        }
+        round(FromVideo::Small(s));
+        let mut fields = [2, 0, 1, 0, 9, 9];
+        assert!(Small::read(&mut Fields(&fields)).is_err());
+        fields[0] = 1;
+        assert!(Small::read(&mut Fields(&fields)).is_ok());
     }
 
     #[test]
@@ -325,7 +523,7 @@ mod tests {
             read(&[3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7]),
             Err(Bad::Value("picture"))
         );
-        assert_eq!(ToVideo::read(&mut Fields(&[7])), Err(Bad::Kind(7)));
+        assert_eq!(ToVideo::read(&mut Fields(&[9])), Err(Bad::Kind(9)));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::media::Image;
 use crate::net::{Link, Settings, Station};
 use crate::power::{Button, Computer, Locks, Press, Usb};
 use crate::sizes::Next;
-use crate::video::{Picture, Rate, Signal};
+use crate::video::{Picture, Rate, Signal, Small};
 
 /// Captures and encodes the screen of the attached computer.
 pub trait VideoSource {
@@ -31,6 +31,14 @@ pub trait VideoSource {
 
     /// Pictures from now on are made like this. The next one is complete.
     fn set_rate(&mut self, rate: Rate);
+
+    /// From now on also make small pictures that fit into this, a few in each second. `None`: no more.
+    fn want_small(&mut self, _room: Option<(u16, u16)>) {}
+
+    /// The newest small one, if it was not taken yet. They come from the same pictures as `next_picture`.
+    fn small(&mut self) -> Option<Small> {
+        None
+    }
 
     /// Nobody watches: stop the hardware until the next call of `next_picture`.
     fn pause(&mut self) {}

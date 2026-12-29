@@ -690,6 +690,8 @@ fn tell_when_stuck(control: &OwnedFd) -> io::Result<()> {
 fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let mut link: Option<Link<ToVideo>> = None;
     let (mut watched, mut complete) = (false, false);
+    // The screen on the device shows small pictures, so capture goes on for that too.
+    let mut small = None;
     let mut told = None;
     // The starting process was asked for a new start, and ends us in a moment.
     let mut leaving = false;
@@ -697,7 +699,7 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
     let (mut next_try, mut pause_after_error) = (Instant::now(), RETRY);
     loop {
         // While somebody watches, the wait is inside `next_picture`.
-        let try_now = watched && Instant::now() >= next_try;
+        let try_now = (watched || small.is_some()) && Instant::now() >= next_try;
         let pause = if try_now {
             Duration::ZERO
         } else {
@@ -708,8 +710,9 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
         }
         if link.as_mut().is_none_or(|l| std::mem::take(&mut l.new)) {
             told = None;
-            if watched {
-                watched = false;
+            if watched || small.is_some() {
+                (watched, small) = (false, None);
+                source.want_small(None);
                 source.pause();
             }
         }
@@ -721,7 +724,16 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
                 ToVideo::Start => (watched, complete) = (true, true),
                 ToVideo::Stop => {
                     watched = false;
-                    source.pause();
+                    if small.is_none() {
+                        source.pause();
+                    }
+                }
+                ToVideo::Small(room) => {
+                    if small.is_some() && room.is_none() && !watched {
+                        source.pause();
+                    }
+                    small = room;
+                    source.want_small(room);
                 }
                 ToVideo::Keyframe => complete = true,
             }
@@ -747,12 +759,14 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
             told = Some(signal);
             sent = link::send(&mut l.socket, &FromVideo::Signal(signal));
         }
-        if watched && sent.is_ok() && Instant::now() >= next_try {
+        if (watched || small.is_some()) && sent.is_ok() && Instant::now() >= next_try {
             match source.next_picture(complete, Duration::from_millis(100)) {
                 Ok(Some(p)) => {
                     complete = false;
                     pause_after_error = RETRY;
-                    sent = link::send(&mut l.socket, &FromVideo::Picture(p));
+                    if watched {
+                        sent = link::send(&mut l.socket, &FromVideo::Picture(p));
+                    }
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -762,6 +776,11 @@ fn video(control: &OwnedFd, source: &mut dyn VideoSource) -> io::Result<()> {
                     next_try = Instant::now() + pause_after_error;
                     pause_after_error = (2 * pause_after_error).min(16 * RETRY);
                 }
+            }
+            if sent.is_ok()
+                && let Some(s) = source.small()
+            {
+                sent = link::send(&mut l.socket, &FromVideo::Small(s));
             }
         }
         if sent.is_err() {

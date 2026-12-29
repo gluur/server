@@ -27,6 +27,9 @@ pub const SCREEN_KEYS: &str = "screen-power";
 /// How far the picture on that screen is turned, in degrees clockwise.
 pub const SCREEN_TURN: &str = "screen-turn";
 
+/// Whether that screen may show what the attached computer shows: `on`, or anything else.
+pub const SCREEN_LIVE: &str = "screen-live";
+
 /// The page on that screen that comes first.
 pub const SCREEN_MAIN: &str = "screen-main";
 

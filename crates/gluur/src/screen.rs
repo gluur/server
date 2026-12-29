@@ -560,6 +560,8 @@ struct Web {
     inbox: Inbox<ToScreen>,
     first: bool,
     told: Option<bool>,
+    /// The room for a live picture that the web role knows.
+    room: Option<(u16, u16)>,
 }
 
 /// Passes on what somebody at the touch screen wants. The web role decides whether that is allowed.
@@ -613,6 +615,14 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
             w.told = Some(works);
             // Only a few bytes, so there is always room, and a closed link shows below.
             let _ = link::send(&mut w.socket, &FromScreen::Works(works));
+        }
+
+        if let (Some(w), Brain::Colors { touched, .. }) = (&mut web, &brain) {
+            let room = touched.room(now).filter(|_| shown.works == Some(true));
+            if w.room != room {
+                w.room = room;
+                let _ = link::send(&mut w.socket, &FromScreen::Small(room));
+            }
         }
 
         // A display that does not answer needs no pictures before the next try.
@@ -707,6 +717,11 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
                             touched.facts(facts);
                         }
                     }
+                    Ok(Some(ToScreen::Small(small))) => {
+                        if let Brain::Colors { touched, .. } = &mut brain {
+                            touched.live(small);
+                        }
+                    }
                     Ok(Some(ToScreen::Main(main))) => match &mut brain {
                         Brain::Tiny(k) => k.main(main, now),
                         Brain::Colors { touched, .. } => touched.main(main, now),
@@ -746,6 +761,7 @@ pub fn run(control: &OwnedFd, parts: Parts, options: &Options) -> io::Result<()>
                         inbox: Inbox::default(),
                         first: true,
                         told: None,
+                        room: None,
                     });
                 }
                 Some(ToRole::Place(p)) => brain.place(p, now),

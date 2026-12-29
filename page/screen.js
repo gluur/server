@@ -8,6 +8,7 @@ const power = get("panel-power", HTMLInputElement);
 /** People can touch it. */
 let touch = false;
 const rotation = get("panel-rotation", HTMLSelectElement);
+const live = get("panel-live", HTMLInputElement);
 const main = get("panel-main", HTMLSelectElement);
 /** @type {Record<string, string>} */
 const NAMES = { face: "Face", vitals: "Device health", traffic: "Network traffic", picture: "Picture", storage: "Storage", computer: "Computer", events: "What happened", address: "Address", status: "Status" };
@@ -18,7 +19,7 @@ function hint() {
   get("panel-burn", HTMLElement).hidden = touch || choice.value !== "0";
 }
 
-/** @param {{ possible: boolean, button: boolean, touch: boolean, minutes: number, works: boolean | null, can_press: boolean, power_buttons: boolean, rotation: number, main: string, mains: string[] }} now */
+/** @param {{ possible: boolean, button: boolean, touch: boolean, minutes: number, works: boolean | null, can_press: boolean, power_buttons: boolean, rotation: number, main: string, mains: string[], live: boolean }} now */
 function show(now) {
   choice.value = String(now.minutes);
   get("panel-button", HTMLElement).hidden = !now.button;
@@ -26,6 +27,8 @@ function show(now) {
   get("panel-touch", HTMLElement).hidden = !touch;
   get("panel-alone", HTMLElement).hidden = touch;
   get("panel-power-part", HTMLElement).hidden = !now.can_press;
+  get("panel-live-part", HTMLElement).hidden = !touch;
+  live.checked = now.live;
   main.replaceChildren(...now.mains.map((m) => new Option(NAMES[m] ?? m, m)));
   main.value = now.main;
   rotation.value = String(now.rotation);
@@ -51,6 +54,13 @@ choice.addEventListener("change", async () => {
   if (r.ok) return void (wrong.textContent = "");
   await showPanel(true);
   wrong.textContent = problem(r, "The time could not be saved.");
+});
+
+live.addEventListener("change", async () => {
+  const r = await call("POST", "/api/screen", { live: live.checked });
+  if (r.ok) return void (wrong.textContent = "");
+  await showPanel(true);
+  wrong.textContent = problem(r, "That could not be saved.");
 });
 
 main.addEventListener("change", async () => {

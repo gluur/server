@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 use crate::link::Message;
 use crate::power::{Computer, Locks, Press, Usb};
 use crate::sizes::Size;
-use crate::video::Signal;
+use crate::video::{Signal, Small};
 use crate::wire::{Bad, Fields};
 
 /// How long the screen stays on after somebody pressed its button, or something happened that a person at the device should see.
@@ -156,6 +156,8 @@ pub enum ToScreen {
     /// How far the picture is turned, in quarters clockwise.
     Turn(u8),
     Main(Main),
+    /// What the attached computer shows now. `None`: there is no picture, or nobody may see it here.
+    Small(Option<Small>),
 }
 
 /// The page that comes first: when somebody wakes the screen, and when nothing else is more important.
@@ -202,7 +204,7 @@ impl Main {
 }
 
 impl Message for ToScreen {
-    const MAX: usize = 128;
+    const MAX: usize = 2 + Small::BYTES;
 
     fn write(&self, out: &mut Vec<u8>) {
         match self {
@@ -235,6 +237,10 @@ impl Message for ToScreen {
             }
             ToScreen::Turn(n) => out.extend([2, *n]),
             ToScreen::Main(m) => out.extend([3, *m as u8]),
+            ToScreen::Small(s) => {
+                out.push(4);
+                Small::write_maybe(s.as_ref(), out);
+            }
         }
     }
 
@@ -248,6 +254,9 @@ impl Message for ToScreen {
                 n @ 0..=3 => Ok(ToScreen::Turn(n)),
                 _ => Err(Bad::Value("turn")),
             };
+        }
+        if kind == 4 {
+            return Small::read_maybe(f).map(ToScreen::Small);
         }
         if kind == 3 {
             let n = f.u8()?;
@@ -390,6 +399,8 @@ pub enum FromScreen {
     Works(bool),
     /// Somebody at the device wants this, since [`monotonic`] was `at`. The web role checks whether that is allowed.
     Press { press: Press, at: u64 },
+    /// It wants to show what the attached computer shows, in this room. `None`: not any more.
+    Small(Option<(u16, u16)>),
 }
 
 /// Milliseconds of a clock that never jumps and is the same in all processes.
@@ -408,6 +419,12 @@ impl Message for FromScreen {
                 out.extend([1, press.number()]);
                 out.extend(at.to_le_bytes());
             }
+            FromScreen::Small(room) => {
+                let (width, height) = room.unwrap_or((0, 0));
+                out.push(2);
+                out.extend(width.to_le_bytes());
+                out.extend(height.to_le_bytes());
+            }
         }
     }
 
@@ -418,6 +435,11 @@ impl Message for FromScreen {
                 press: Press::from_number(f.u8()?)?,
                 at: f.u64()?,
             }),
+            2 => match (f.u16()?, f.u16()?) {
+                (0, 0) => Ok(FromScreen::Small(None)),
+                room if Small::may_be(room) => Ok(FromScreen::Small(Some(room))),
+                _ => Err(Bad::Value("small picture")),
+            },
             _ => Err(Bad::Value("kind")),
         }
     }
@@ -456,6 +478,12 @@ mod tests {
             ToScreen::Turn(3),
             ToScreen::Main(Main::Face),
             ToScreen::Main(Main::Status),
+            ToScreen::Small(None),
+            ToScreen::Small(Some(Small {
+                width: 320,
+                height: 240,
+                dots: vec![0x1234; 320 * 240],
+            })),
         ];
         for m in all {
             let mut out = Vec::new();

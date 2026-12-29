@@ -1114,7 +1114,7 @@ async fn go_back(
 async fn show_screen(State(app): State<Arc<App>>, _: SignedIn) -> Result<Response, Refusal> {
     let p = &app.panel;
     let mains: Vec<_> = p.mains().iter().map(|m| m.name()).collect();
-    let info = json!({ "possible": p.is_possible(), "button": p.button, "touch": p.touch, "minutes": p.dark().minutes(), "works": p.works(), "can_press": p.can_press, "power_buttons": p.may_press(), "rotation": p.turned(), "main": p.main().name(), "mains": mains });
+    let info = json!({ "possible": p.is_possible(), "button": p.button, "touch": p.touch, "minutes": p.dark().minutes(), "works": p.works(), "can_press": p.can_press, "power_buttons": p.may_press(), "rotation": p.turned(), "main": p.main().name(), "mains": mains, "live": p.is_live() });
     Ok(Json(info).into_response())
 }
 
@@ -1127,6 +1127,8 @@ struct NewScreen {
     rotation: Option<u16>,
     /// The page that comes first.
     main: Option<String>,
+    /// Whether it may show the picture of the attached computer.
+    live: Option<bool>,
     /// Turn it on now. There is no way to turn it off.
     #[serde(default)]
     on: bool,
@@ -1145,6 +1147,7 @@ async fn new_screen(
         && b.power_buttons.is_none()
         && b.rotation.is_none()
         && b.main.is_none()
+        && b.live.is_none()
         && !b.on
     {
         return Err(wrong);
@@ -1177,6 +1180,18 @@ async fn new_screen(
             "turns the picture on the screen of the device to {} degrees",
             app.panel.turned()
         ));
+    }
+    if let Some(on) = b.live {
+        if !app.panel.touch {
+            return Err(Refusal(StatusCode::CONFLICT, "no-touch", None));
+        }
+        let saved = app.panel.set_live(on);
+        saved.map_err(|_| Refusal::from(Denied::Storage))?;
+        who.log(if on {
+            "allows the picture of the computer on the screen of the device"
+        } else {
+            "removes the picture of the computer from the screen of the device"
+        });
     }
     if let Some(on) = b.power_buttons {
         if !app.panel.can_press {

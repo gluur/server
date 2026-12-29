@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gluur_core::power::{Computer, Press, Usb};
 use gluur_core::screen::{Keys, Setup, Space};
-use gluur_core::video::Signal;
+use gluur_core::video::{Signal, Small};
 
 use crate::touched::{FORCE, HOLD, Key, View};
 use crate::{Light, Page, Touched};
@@ -63,7 +64,8 @@ pub enum Scene {
         time: String,
     },
     Vitals {
-        face: Face,
+        /// It is so warm that somebody should know.
+        hot: bool,
         temperature: Option<i32>,
         memory: Option<(u32, u32)>,
         up: String,
@@ -81,6 +83,9 @@ pub enum Scene {
         graphs: [Vec<u16>; 2],
     },
     Picture {
+        face: Face,
+        /// Small, from the attached computer. There is no face then.
+        live: Option<Arc<Small>>,
         lit: bool,
         title: String,
         watching: String,
@@ -377,11 +382,7 @@ impl Touched {
             View::Vitals => {
                 let v = &self.diary.now;
                 Scene::Vitals {
-                    // It is warm, so it sweats.
-                    face: face(match v.temperature {
-                        Some(HOT..) => Mood::Worried,
-                        _ => Mood::Awake,
-                    }),
+                    hot: v.temperature.is_some_and(|t| t >= HOT),
                     temperature: v.temperature,
                     memory: v.memory,
                     up: long(v.up),
@@ -405,6 +406,8 @@ impl Touched {
                 let is = matches!(signal, Signal::Active { .. });
                 let (data, unit) = rate(self.facts.kilobits);
                 Scene::Picture {
+                    face: face(if is { Mood::Awake } else { Mood::Asleep }),
+                    live: self.live.clone().filter(|_| is),
                     lit: is,
                     title: match signal {
                         Signal::None => "No picture".into(),
@@ -529,9 +532,9 @@ impl Touched {
             Scene::Setup { face, .. }
             | Scene::Main { face, .. }
             | Scene::InUse { face, .. }
-            | Scene::Vitals { face, .. }
-                if matches!(face.mood, Mood::Awake | Mood::Aside) =>
-            {
+            | Scene::Picture {
+                face, live: None, ..
+            } if matches!(face.mood, Mood::Awake | Mood::Aside) => {
                 let t = now.saturating_duration_since(self.start).as_millis() as u64;
                 Some(now + still_for(t))
             }
@@ -542,7 +545,7 @@ impl Touched {
     }
 }
 
-/// From here on the face is worried. The chip slows down at 85 or more.
+/// From here on it is red. The chip slows down at 85 or more.
 const HOT: i32 = 75;
 
 fn or_none(address: String) -> String {

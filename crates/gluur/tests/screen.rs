@@ -252,7 +252,7 @@ async fn the_time_can_be_chosen_and_stays() {
         get(&mut c).await,
         (
             StatusCode::OK,
-            json!({ "possible": true, "button": true, "touch": false, "minutes": 5, "works": true, "can_press": false, "power_buttons": false, "rotation": 0, "main": "address", "mains": ["address", "status", "face"] })
+            json!({ "possible": true, "button": true, "touch": false, "minutes": 5, "works": true, "can_press": false, "power_buttons": false, "rotation": 0, "main": "address", "mains": ["address", "status", "face"], "live": false })
         )
     );
     is(&server, false, 1);

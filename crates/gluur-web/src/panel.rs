@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, watch};
 use crate::App;
 use crate::files;
 use crate::hub::ToHub;
-use crate::import::{SCREEN, SCREEN_KEYS, SCREEN_MAIN, SCREEN_TURN, dark_text, keys_text};
+use crate::import::{
+    SCREEN, SCREEN_KEYS, SCREEN_LIVE, SCREEN_MAIN, SCREEN_TURN, dark_text, keys_text,
+};
 
 /// Whether there is a user can change without a message, so look from time to time.
 const LOOK: Duration = Duration::from_secs(1);
@@ -46,6 +48,10 @@ pub struct Panel {
     /// In quarters clockwise.
     turn: watch::Sender<u8>,
     main: watch::Sender<Main>,
+    /// It may show the picture of the attached computer.
+    live: watch::Sender<bool>,
+    /// The room that it has for that now.
+    room: watch::Sender<Option<(u16, u16)>>,
     /// For the free space in it.
     folder: PathBuf,
     /// `None`: it has not said yet.
@@ -76,6 +82,9 @@ impl Panel {
         let turn = std::fs::read_to_string(&turn_file).unwrap_or_default();
         let turn = turn.trim().parse().ok().and_then(quarters);
         let main = std::fs::read_to_string(folder.join(SCREEN_MAIN)).unwrap_or_default();
+        // Off is the safe side.
+        let live = std::fs::read_to_string(folder.join(SCREEN_LIVE));
+        let live = touch && live.is_ok_and(|t| t.trim() == "on");
         let mains = mains(touch);
         let main = mains.iter().find(|m| m.name() == main.trim());
         let (links, new) = mpsc::channel(4);
@@ -84,6 +93,8 @@ impl Panel {
             turn_file,
             turn: watch::channel(turn.unwrap_or(0)).0,
             main: watch::channel(*main.unwrap_or(&mains[0])).0,
+            live: watch::channel(live).0,
+            room: watch::channel(None).0,
             folder: folder.to_owned(),
             possible,
             button,
@@ -156,6 +167,17 @@ impl Panel {
         let text = format!("{}\n", main.name());
         files::save(&self.folder.join(SCREEN_MAIN), text.as_bytes())?;
         self.main.send_replace(main);
+        Ok(())
+    }
+
+    /// Whether people at the device may see what the attached computer shows.
+    pub fn is_live(&self) -> bool {
+        *self.live.borrow()
+    }
+
+    pub fn set_live(&self, on: bool) -> io::Result<()> {
+        files::save(&self.folder.join(SCREEN_LIVE), keys_text(on).as_bytes())?;
+        self.live.send_replace(on);
         Ok(())
     }
 
@@ -305,6 +327,8 @@ pub async fn run(app: Arc<App>, mut links: mpsc::Receiver<UnixStream>) {
         tokio::select! {
             _ = talk(&app, link) => {
                 app.panel.works.send_replace(None);
+                app.panel.room.send_replace(None);
+                let _ = app.hub.send(ToHub::Small(None)).await;
                 match links.recv().await {
                     Some(l) => link = l,
                     None => return,
@@ -328,6 +352,10 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
         let (mut logins, mut wanted) = (app.panel.logins.subscribe(), app.panel.wanted.subscribe());
         let mut turn = app.panel.turn.subscribe();
         let mut main = app.panel.main.subscribe();
+        let (mut live, mut room) = (app.panel.live.subscribe(), app.panel.room.subscribe());
+        let mut small = app.small.clone();
+        small.mark_unchanged();
+        let mut told_room = None;
         let mut told = None;
         let mut told_main = None;
         let mut told_turn = None;
@@ -355,6 +383,20 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                 encode(&ToScreen::Main(first), &mut out);
                 to.write_all(&out).await?;
                 told_main = Some(first);
+            }
+            let may = *live.borrow_and_update();
+            let here = room.borrow_and_update().filter(|_| may);
+            if told_room != here {
+                // This also takes the last picture away.
+                let _ = app.hub.send(ToHub::Small(here)).await;
+                told_room = here;
+            }
+            if small.has_changed().unwrap_or(false) {
+                let new = small.borrow_and_update().clone();
+                let new = new.filter(|_| here.is_some()).map(Arc::unwrap_or_clone);
+                out.clear();
+                encode(&ToScreen::Small(new), &mut out);
+                to.write_all(&out).await?;
             }
             if app.panel.touch && (told_facts.is_none() || count.at.elapsed() >= LOOK) {
                 if looked.is_none_or(|t| t.elapsed() >= SPACE) {
@@ -396,6 +438,9 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                 Ok(()) = wanted.changed() => {}
                 Ok(()) = turn.changed() => {}
                 Ok(()) = main.changed() => {}
+                Ok(()) = live.changed() => {}
+                Ok(()) = room.changed() => {}
+                Ok(()) = small.changed() => small.mark_changed(),
                 () = tokio::time::sleep(LOOK) => {}
             }
         }
@@ -407,6 +452,9 @@ async fn talk(app: &App, link: UnixStream) -> io::Result<()> {
                 match message {
                     FromScreen::Works(works) => {
                         app.panel.works.send_replace(Some(works));
+                    }
+                    FromScreen::Small(room) => {
+                        app.panel.room.send_replace(room);
                     }
                     // The other side checks this too, but only we know what counts now.
                     // A press that comes some time later is worse than none.
@@ -455,6 +503,11 @@ mod tests {
         }
         assert_eq!(load().turned(), 0);
         assert_eq!(load().main(), Main::Face);
+        assert!(!load().is_live());
+        load().set_live(true).unwrap();
+        assert!(load().is_live());
+        load().set_live(false).unwrap();
+        assert!(!load().is_live());
         for m in Main::COLORS {
             load().set_main(*m).unwrap();
             assert_eq!(load().main(), *m);

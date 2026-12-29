@@ -10,7 +10,7 @@ use gluur_core::board::VideoSource;
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
 use gluur_core::sizes::{COMMON, Next, Pace, Search, Seen, Size};
-use gluur_core::video::{Mode, Picture, Rate, Signal, Why};
+use gluur_core::video::{Colours, Mode, Picture, Rate, Signal, Small, Why};
 use gluur_core::wire::Fields;
 
 use crate::drive;
@@ -63,6 +63,8 @@ pub struct SimVideo {
     search: Search,
     /// The computer had another size for a while. The real capture does not go on by itself then.
     broken: bool,
+    room: Option<(u16, u16)>,
+    small: Option<Small>,
 }
 
 impl SimVideo {
@@ -106,6 +108,8 @@ impl SimVideo {
             size,
             search: Search::new(COMMON.into(), start, PACE),
             broken: false,
+            room: None,
+            small: None,
         })
     }
 }
@@ -149,6 +153,14 @@ impl VideoSource for SimVideo {
             self.encoder = H264Encoder::new(width.into(), height.into(), rate.fps);
             self.tick = (self.start.elapsed().as_nanos() / self.period().as_nanos()) as u64;
         }
+    }
+
+    fn want_small(&mut self, room: Option<(u16, u16)>) {
+        (self.room, self.small) = (room, None);
+    }
+
+    fn small(&mut self) -> Option<Small> {
+        self.small.take()
     }
 
     fn signal(&mut self) -> Signal {
@@ -233,7 +245,19 @@ impl VideoSource for SimVideo {
         let time = self.start.elapsed();
         self.since += 1;
         let complete = complete || self.since >= self.rate.group;
-        let (mut data, complete) = self.encoder.encode(self.screen.draw(time), complete);
+        let picture = self.screen.draw(time);
+        if let Some(room) = self.room {
+            let colours = Colours {
+                new: true,
+                full: false,
+            };
+            let (w, h) = (picture.width, picture.height);
+            self.small = Small::make((w, h), room, colours, |x, y| {
+                let c = y / 2 * (w / 2) + x / 2;
+                [picture.y[y * w + x], picture.u[c], picture.v[c]]
+            });
+        }
+        let (mut data, complete) = self.encoder.encode(picture, complete);
         if complete {
             self.since = 0;
         }

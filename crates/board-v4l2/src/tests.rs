@@ -755,3 +755,58 @@ fn chip_takes_the_format_of_a_hat() {
         }
     }
 }
+
+/// All formats of an input give the same small picture, also with room behind each line.
+#[test]
+fn small_pictures_are_the_same_from_each_format() {
+    let mut picture = Yuv::new(320, 180);
+    for (i, v) in picture.data.iter_mut().enumerate() {
+        *v = (i / 7 * 31 % 200) as u8 + 20;
+    }
+    let (y, u, v) = picture.parts();
+    let colour = |x: usize, line: usize| {
+        let c = line / 2 * 160 + x / 2;
+        [u[c], v[c]]
+    };
+    let pack = |code: Code, stride: usize| {
+        let mut data = Vec::new();
+        for line in 0..180 {
+            for x in (0..320).step_by(2) {
+                let [a, b] = [y[line * 320 + x], y[line * 320 + x + 1]];
+                let [blue, red] = colour(x, line);
+                match code {
+                    Code::UYVY => data.extend([blue, a, red, b]),
+                    Code::YUYV => data.extend([a, blue, b, red]),
+                    _ => data.extend([a, b]),
+                }
+            }
+            data.resize((line + 1) * stride, 0);
+        }
+        if code == Code::NV12 {
+            for line in 0..90 {
+                data.extend((0..320).step_by(2).flat_map(|x| colour(x, 2 * line)));
+                data.resize((180 + line + 1) * stride, 0);
+            }
+        }
+        data
+    };
+    let format = |code, stride: usize| Format {
+        code,
+        width: 320,
+        height: 180,
+        stride: stride as u32,
+        ..Format::default()
+    };
+    let wanted = picture.small((64, 48), crate::picture::colours(&format(Code::YU12, 320)));
+    assert_eq!(wanted.as_ref().map(|s| (s.width, s.height)), Some((64, 36)));
+    for (code, stride) in [(Code::UYVY, 704), (Code::YUYV, 640), (Code::NV12, 384)] {
+        let data = pack(code, stride);
+        let f = format(code, stride);
+        assert_eq!(
+            crate::picture::small(&data, &f, (64, 48)),
+            wanted,
+            "{code:?}"
+        );
+        assert_eq!(crate::picture::small(&data[1..], &f, (64, 48)), None);
+    }
+}

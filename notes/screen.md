@@ -73,6 +73,12 @@ An administrator can turn the picture by 90, 180 or 270 degrees in the page. Thi
 
 An administrator can choose in the page which screen comes first. It is there after the start, when somebody wakes the display, and after a swipe down. It is kept in the file `screen-main` in the state folder. A new address, somebody who takes control, and an update still show their own page. A touch screen goes back to the main one when it becomes darker and nobody has control.
 
+## Live picture
+
+The page `Picture` of a touch screen can show what the attached computer shows, at most ten times a second, and less often if that would take more than a tenth of the processor. An administrator has to allow that first, because anybody at the device can see it then. It is kept in the file `screen-live` in the state folder.
+
+The screen role asks for it only while that page is to be seen, and the web role passes that on only if it is allowed. The video role then makes a small copy of a captured picture. On the RV1106 the scaler of the chip does that (RGA); without one the processor takes two values for each dot. The web role gives the copy to the screen role. If nobody watches in a browser, capture and encoder run only for as long as the page is open.
+
 ## The name
 
 The display shows a name only if the system says that it announces it. The host name is not enough: on our own system it is made for each device, such as `gluur-1a2b`, while the network knows the device as `gluur.local`, or as `gluur-2.local` if there is another one.

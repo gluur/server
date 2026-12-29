@@ -107,6 +107,7 @@ struct App {
     desk: watch::Receiver<hub::Desk>,
     used: watch::Receiver<hub::Used>,
     made: Arc<hub::Made>,
+    small: watch::Receiver<Option<Arc<gluur_core::video::Small>>>,
     updates: update::Updates,
     system: system::System,
     look: look::Look,
@@ -305,7 +306,7 @@ async fn web(
     let (used_in, used) = watch::channel(hub::Used::default());
     let (crypto, groups) = (config.crypto, config.groups);
     let hub = Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?;
-    let made = hub.made.clone();
+    let (made, small) = (hub.made.clone(), hub.small.subscribe());
     tokio::spawn(hub.run());
     let (panel, panel_links) = panel::Panel::load(
         &config.state,
@@ -324,6 +325,7 @@ async fn web(
         desk,
         used,
         made,
+        small,
         updates: update::Updates::new(&config.state, config.board, config.info, control.clone()),
         system: system::System::new(config.system.then(|| control.clone())),
         look,

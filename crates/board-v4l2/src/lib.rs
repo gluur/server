@@ -9,6 +9,7 @@ mod media;
 mod node;
 mod pattern;
 mod picture;
+mod scaler;
 mod software;
 #[cfg(test)]
 mod tests;

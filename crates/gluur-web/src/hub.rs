@@ -14,7 +14,7 @@ use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
 use gluur_core::power::{Computer, FromInput, Locks, PowerState, Press, Usb};
-use gluur_core::video::{FromVideo, Picture, Quality, Signal, ToVideo};
+use gluur_core::video::{FromVideo, Picture, Quality, Signal, Small, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::UdpSocket;
@@ -260,6 +260,8 @@ pub enum ToHub {
         page: PageId,
         event: ToInput,
     },
+    /// The screen on the device shows small pictures in this room.
+    Small(Option<(u16, u16)>),
     /// Somebody at the touch screen of the device wants this, and may. Nobody needs control for it.
     PressHere(Press),
     /// The same for the power buttons.
@@ -384,6 +386,8 @@ struct VideoRole {
     inbox: Inbox<FromVideo>,
     to: RoleSender<ToVideo>,
     started: bool,
+    /// It makes small pictures for this room.
+    room: Option<(u16, u16)>,
     /// It knows this choice, since then.
     quality: Option<(Quality, Instant)>,
 }
@@ -477,6 +481,9 @@ pub struct Hub {
     /// Pages that watch.
     watching: usize,
     pub made: Arc<Made>,
+    room: Option<(u16, u16)>,
+    /// The newest one.
+    pub small: watch::Sender<Option<Arc<Small>>>,
 }
 
 enum Happened {
@@ -526,6 +533,8 @@ impl Hub {
             group: if groups { PACKETS } else { 1 },
             watching: 0,
             made: Arc::default(),
+            room: None,
+            small: watch::channel(None).0,
         })
     }
 
@@ -813,6 +822,10 @@ impl Hub {
                     self.pass_on(press);
                 }
             }
+            ToHub::Small(room) => {
+                self.room = room;
+                self.small.send_replace(None);
+            }
             ToHub::PressHere(press) => {
                 // No page has to know this role, because none is involved.
                 let press = ToInput::Press(press);
@@ -858,6 +871,7 @@ impl Hub {
                     inbox: Inbox::default(),
                     to: RoleSender::new(to, 256),
                     started: false,
+                    room: None,
                     quality: None,
                 });
             }
@@ -1135,8 +1149,16 @@ impl Hub {
                 match v.inbox.next() {
                     Ok(Some(FromVideo::Signal(s))) => {
                         self.show(|screen| screen.signal = s);
+                        if !matches!(s, Signal::Active { .. }) {
+                            self.small.send_replace(None);
+                        }
                     }
                     Ok(Some(FromVideo::Picture(p))) => self.picture(p, now),
+                    // One can still be on its way when nobody wants it any more.
+                    Ok(Some(FromVideo::Small(s))) if self.room.is_some() => {
+                        self.small.send_replace(Some(Arc::new(s)));
+                    }
+                    Ok(Some(FromVideo::Small(_))) => {}
                     Ok(None) => return,
                     Err(e) => {
                         crate::log(&format!("the video role sent something wrong: {e}"));
@@ -1146,6 +1168,7 @@ impl Hub {
             }
         }
         self.video = None;
+        self.small.send_replace(None);
         // Only the starting process knows whether that is over.
         self.show(|screen| {
             *screen = Screen {
@@ -1256,6 +1279,10 @@ impl Hub {
         {
             v.quality = Some((q, now));
             ok = v.to.send(ToVideo::Quality(q)).is_ok();
+        }
+        if v.room != self.room {
+            v.room = self.room;
+            ok &= v.to.send(ToVideo::Small(self.room)).is_ok();
         }
         if watched != v.started {
             v.started = watched;

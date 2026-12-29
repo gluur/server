@@ -402,6 +402,50 @@ async fn an_administrator_chooses_the_main_page() {
     shows(&server, "vitals after a start", &scene(SIM, 1));
 }
 
+/// The display shows what the computer shows only if an administrator allows it, and only on that page.
+#[tokio::test]
+async fn the_live_picture_needs_an_administrator() {
+    let server = start(&[]);
+    let mut c = server.owner().await;
+    let mut anna = user(&mut c, "Anna", &["watch", "input", "power"]).await;
+    let set = async |c: &mut Client, on: bool| {
+        let what = json!({ "live": on });
+        c.call("POST", "/api/screen", Some(what)).await.0
+    };
+    assert_eq!(set(&mut anna, true).await, StatusCode::FORBIDDEN);
+    shows(&server, "ready", &scene(SIM, 0));
+    for _ in 0..3 {
+        tap(&server);
+    }
+    shows(&server, "drawn", &scene(SIM, 3));
+    // Longer than a small picture needs.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shows(&server, "still drawn", &scene(SIM, 3));
+    // The drawing has its eyes there, and nothing at the sides.
+    let file = server.dir.0.join("sim/sim-display.png");
+    let shown = || std::fs::read(&file).unwrap_or_default();
+    let drawn = shown();
+    assert_eq!(set(&mut c, true).await, StatusCode::OK);
+    let mut all = std::collections::HashSet::new();
+    eventually("pictures that change", || {
+        all.insert(shown());
+        (all.len() > 8).then_some(())
+    });
+    assert_eq!(set(&mut c, false).await, StatusCode::OK);
+    shows(&server, "drawn again", &scene(SIM, 3));
+    assert!(!drawn.is_empty());
+    if let Some(folder) = std::env::var_os("GLUUR_PICTURES").map(std::path::PathBuf::from) {
+        let largest = all.iter().max_by_key(|p| p.len()).unwrap();
+        std::fs::write(folder.join("live.png"), largest).unwrap();
+    }
+    // And with somebody who watches: both work at the same time.
+    assert_eq!(set(&mut c, true).await, StatusCode::OK);
+    let mut page = c.page().await;
+    has_control(&mut page).await;
+    let before = shown();
+    eventually("another picture", || (shown() != before).then_some(()));
+}
+
 /// Nobody should unplug the device now, so the screen says that, and stops when nothing more comes.
 #[tokio::test]
 async fn an_update_is_shown_as_long_as_it_goes_on() {
