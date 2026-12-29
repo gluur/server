@@ -400,6 +400,7 @@ const ASSETS: &[Asset] = assets! {
     "/input.js" "input.js" "text/javascript; charset=utf-8",
     "/board.js" "board.js" "text/javascript; charset=utf-8",
     "/keys.js" "keys.js" "text/javascript; charset=utf-8",
+    "/layout.js" "layout.js" "text/javascript; charset=utf-8",
     "/layouts.js" "layouts.js" "text/javascript; charset=utf-8",
     "/paste.js" "paste.js" "text/javascript; charset=utf-8",
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",

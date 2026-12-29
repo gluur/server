@@ -38,6 +38,7 @@ const noticeButton = get("notice-button", HTMLButtonElement);
 const peek = new Peek(get("peek", HTMLElement));
 const typing = get("typing", HTMLTextAreaElement);
 const keysPanel = get("keys", HTMLElement);
+const pastePanel = get("paste", HTMLElement);
 const settings = get("settings", HTMLDialogElement);
 const powerPanel = get("power", HTMLElement);
 const drivePanel = get("drive", HTMLElement);
@@ -179,6 +180,12 @@ get("board-open", HTMLButtonElement).addEventListener("click", () => {
   board.want(!board.wanted);
   keysPanel.hidePopover();
 });
+// Each takes the place of the other one.
+get("paste-open", HTMLButtonElement).addEventListener("click", () => pastePanel.showPopover());
+get("paste-back", HTMLButtonElement).addEventListener("click", () => {
+  keysPanel.showPopover();
+  get("paste-open", HTMLElement).focus();
+});
 
 function openLive() {
   show(livePage);
@@ -204,9 +211,13 @@ function backToScreen() {
 settings.addEventListener("close", backToScreen);
 settings.addEventListener("close", closeCodes);
 settings.addEventListener("close", closeToken);
-for (const panel of [keysPanel, powerPanel, drivePanel, get("paste", HTMLElement)]) {
+const panels = [keysPanel, pastePanel, powerPanel, drivePanel];
+for (const panel of panels) {
   panel.addEventListener("toggle", (e) => {
-    if (/** @type {ToggleEvent} */ (e).newState === "closed" && !settings.open) backToScreen();
+    if (/** @type {ToggleEvent} */ (e).newState !== "closed" || settings.open || panels.some((p) => p.matches(":popover-open"))) return;
+    // The button that opened this one is in another panel, so the browser does not go back to it.
+    if (panel === pastePanel && document.activeElement === document.body) get("keys-open", HTMLElement).focus();
+    backToScreen();
   });
 }
 
@@ -335,7 +346,7 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 // Where the bar shows only icons, the mouse finds the words. style.css knows this width too.
-const icons = matchMedia("(max-width: 62rem)");
+const icons = matchMedia("(max-width: 56rem)");
 function nameTools() {
   for (const b of livePage.querySelectorAll(".tools button")) {
     if (icons.matches) b.setAttribute("title", b.querySelector(".word")?.textContent ?? "");
@@ -441,8 +452,8 @@ function showControl(control) {
   get("drive-open", HTMLButtonElement).disabled = !works && !may("images");
   board.follow(works && may("input") && Boolean(usb));
   followPaste(works && may("input") && Boolean(usb));
-  for (const id of ["keyboard", "keys-open", "paste-open", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
-  for (const id of ["keyboard", "keys-open", "paste-open"]) get(id, HTMLButtonElement).hidden = !usb;
+  for (const id of ["keyboard", "keys-open", "paste-back", "power-open"]) get(id, HTMLButtonElement).disabled = !works;
+  for (const id of ["keyboard", "keys-open", "paste-back"]) get(id, HTMLButtonElement).hidden = !usb;
   const usbTexts = {
     none: "Keyboard and mouse for the computer are not set up on this device.",
     unplugged: "The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.",

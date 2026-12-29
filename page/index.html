@@ -84,7 +84,6 @@
     <div class="tools">
       <button id="keyboard" type="button" class="touch-only" data-needs="input"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg><span class="word">Keyboard</span></button>
       <button id="keys-open" type="button" data-needs="input" popovertarget="keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8.5 16 3.5-8 3.5 8m-6-2.5h5"/></svg><span class="word">Keys</span></button>
-      <button id="paste-open" type="button" data-needs="input" popovertarget="paste"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 11h8m-8 5h5"/></svg><span class="word">Paste text</span></button>
       <button id="power-open" type="button" data-needs="power" popovertarget="power" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M7 6a8 8 0 1 0 10 0"/></svg><span class="word">Power</span></button>
       <button id="drive-open" type="button" data-needs="drive images" popovertarget="drive" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 6a6 6 0 0 1 6 6"/></svg><span class="word">Disk</span></button>
       <button id="fullscreen" type="button" data-needs="watch"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="larger" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path class="smaller" d="M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5"/></svg><span class="word">Full screen</span></button>
@@ -126,7 +125,8 @@
   </div>
   <section id="board" class="board" aria-labelledby="board-title" hidden>
     <header>
-      <button id="board-move" type="button" title="Move" aria-label="Move the keyboard. The arrow keys move it too."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg><span id="board-title">On-screen keyboard, US</span></button>
+      <button id="board-move" type="button" title="Move" aria-label="Move the keyboard. The arrow keys move it too."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg><span id="board-title">Keyboard</span></button>
+      <select id="board-layout" aria-label="Keyboard layout of the computer"></select>
       <button id="board-close" type="button" title="Close" aria-label="Close the keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </header>
     <div id="board-keys" class="board__keys"></div>
@@ -135,13 +135,14 @@
 </div>
 
 <div id="keys" class="keys" popover>
+  <div class="grid two">
+    <button id="board-open" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg><span id="board-word">Show keyboard</span></button>
+    <button id="paste-open" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 11h8m-8 5h5"/></svg>Paste text</button>
+  </div>
   <h2>Send keys</h2>
   <div id="combos" class="grid"></div>
   <h2>Hold for the next key</h2>
   <div id="holds" class="grid four"></div>
-  <h2 class="apart">On-screen keyboard</h2>
-  <button id="board-open" type="button" aria-pressed="false">Show keyboard</button>
-  <p class="hint">For keys that yours does not have. Drag it where you want it. It holds on to the edges.</p>
   <div id="capture-part">
     <h2>Mouse</h2>
     <button id="capture" type="button">Capture mouse</button>
@@ -150,7 +151,10 @@
 </div>
 
 <div id="paste" class="keys" popover>
-  <h2>Paste text</h2>
+  <div class="back">
+    <button id="paste-back" type="button" aria-label="Back to Keys"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>Keys</button>
+    <h2>Paste text</h2>
+  </div>
   <p id="paste-about">Gluur types it on the computer. Each new line is the Enter key, so <strong>a command runs at once</strong>.</p>
   <form id="paste-form">
     <label for="paste-layout">Keyboard layout of the computer</label>

@@ -284,6 +284,13 @@ impl Tab {
             .await;
     }
 
+    /// "Paste text" is in the panel "Keys", and takes its place.
+    async fn open_paste(&mut self) {
+        self.click("#keys-open").await;
+        self.click("#paste-open").await;
+        self.until("document.querySelector('#paste').matches(':popover-open') && !document.querySelector('#keys').matches(':popover-open')").await;
+    }
+
     async fn write(&mut self, selector: &str, text: &str) {
         self.click(selector).await;
         self.call("Input.insertText", json!({ "text": text })).await;
@@ -1456,15 +1463,15 @@ async fn the_bar_fits_and_every_button_has_a_name() {
         (480, false),
         (700, false),
         (820, true),
-        (992, false),
-        (993, false),
+        (896, false),
+        (897, false),
         (1024, true),
         (1280, false),
     ] {
         t.size(width, 760, touch).await;
         t.fits(width).await;
-        let words = width > 992;
-        let mut names = vec!["Keys", "Paste text", "Power", "Disk"];
+        let words = width > 896;
+        let mut names = vec!["Keys", "Power", "Disk"];
         if touch {
             names.insert(0, "Keyboard");
         } else {
@@ -1513,7 +1520,7 @@ async fn the_bar_fits_and_every_button_has_a_name() {
         .filter(|n| n["role"]["value"] == "button" && n["ignored"] != true)
         .map(|n| n["name"]["value"].as_str().unwrap_or_default())
         .collect();
-    for name in ["Keys", "Paste text", "Power", "Disk", "Full screen"] {
+    for name in ["Keys", "Power", "Disk", "Full screen"] {
         assert!(buttons.contains(&name), "{name} {buttons:?}");
     }
     assert!(
@@ -1721,7 +1728,7 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
 
     // A key that is down there does not stop a pasted text.
     t.click(&key("ShiftLeft")).await;
-    t.click("#paste-open").await;
+    t.open_paste().await;
     t.write("#paste-text", "ab").await;
     t.click("#paste-type").await;
     t.sees("2 characters typed.").await;
@@ -1767,6 +1774,130 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     last(count, &["keyboard 01 3e", "keyboard 01", "keyboard 00"]);
     t.click("#board-close").await;
     t.until(&format!("!{there}")).await;
+
+    // The first two buttons of the panel are there without scrolling.
+    let menu = "['board-open', 'paste-open'].every((id) => { const b = document.getElementById(id).getBoundingClientRect(), k = document.querySelector('#keys').getBoundingClientRect(); return b.top >= k.top && b.bottom <= k.bottom && b.top >= 0 && b.bottom <= innerHeight; }) && document.querySelector('#keys').scrollTop === 0";
+    for (width, height, phone) in [
+        (320, 568, true),
+        (740, 360, true),
+        (390, 844, true),
+        (1280, 800, false),
+    ] {
+        t.size(width, height, phone).await;
+        t.click("#keys-open").await;
+        t.until(menu).await;
+        t.fits(width).await;
+        t.picture(&format!("keys-{width}")).await;
+        t.click("#keys-open").await;
+        t.until("!document.querySelector('#keys').matches(':popover-open')")
+            .await;
+    }
+
+    // The letters are those of the layout that somebody chose, here or for a pasted text. The numbers that are sent stay the same.
+    t.click("#keys-open").await;
+    t.click("#board-open").await;
+    let choose = |id: &str| {
+        format!(
+            "{{ const s = document.querySelector('#board-layout'); s.value = '{id}'; s.dispatchEvent(new Event('change')); }}"
+        )
+    };
+    let sign = |code: &str| {
+        format!(
+            "[...document.querySelector('{}').children].map((e) => e.textContent).join(' ')",
+            key(code)
+        )
+    };
+    // Nothing sticks out of its key or lies on another one.
+    let good = "(() => { const all = [...document.querySelectorAll('#board [data-key]')].map((b) => [b, b.getBoundingClientRect()]); const bad = []; for (const [b, r] of all) { if (r.width < 24 || b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1) bad.push(b.dataset.key); for (const [c, q] of all) if (b !== c && r.left < q.right - .5 && q.left < r.right - .5 && r.top < q.bottom - .5 && q.top < r.bottom - .5) bad.push(b.dataset.key + c.dataset.key); } return bad; })()";
+    let layouts = t
+        .js("[...document.querySelector('#board-layout').options].map((o) => o.value)")
+        .await;
+    assert_eq!(layouts.as_array().unwrap().len(), 8);
+    for one in layouts.as_array().unwrap() {
+        let id = one.as_str().unwrap();
+        t.js(&choose(id)).await;
+        assert_eq!(
+            t.js("document.querySelector('#paste-layout').value").await,
+            id
+        );
+        t.size(1280, 800, false).await;
+        t.until("document.querySelector('#board [data-key=F12]') !== null && document.querySelector('#board [data-key=PrintScreen]') !== null").await;
+        assert_eq!(t.js(good).await, json!([]), "{id}");
+        assert_eq!(
+            t.js("document.querySelectorAll('#board [data-key]').length")
+                .await,
+            if id == "us" { 86 } else { 87 }
+        );
+        t.picture(&format!("board-{id}-wide")).await;
+        t.size(390, 844, true).await;
+        t.until("document.querySelector('#board [data-key=side]') !== null")
+            .await;
+        t.fits(390).await;
+        // Each key of the wide one is on one of the two sides, but for five that a phone has no room for.
+        let mut seen = Vec::new();
+        for side in ["letters", "signs"] {
+            assert_eq!(t.js(good).await, json!([]), "{id} {side}");
+            t.picture(&format!("board-{id}-phone-{side}")).await;
+            let codes = t
+                .js("[...document.querySelectorAll('#board [data-key]')].map((b) => b.dataset.key)")
+                .await;
+            seen.extend(
+                codes
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.as_str().unwrap().to_owned()),
+            );
+            t.click(&key("side")).await;
+        }
+        seen.sort();
+        seen.dedup();
+        let signs = "import('/layouts.js').then(({ LAYOUTS }) => LAYOUTS[document.querySelector('#board-layout').value].keys[0].join('').replaceAll(' ', '').length)";
+        let named = [
+            "Key", "Digit", "Bracket", "Backs", "Backq", "Intl", "Minus", "Equal", "Semi", "Quote",
+            "Comma", "Period", "Slash",
+        ];
+        let there = seen
+            .iter()
+            .filter(|c| *c != "Backspace" && named.iter().any(|n| c.starts_with(n)))
+            .count();
+        assert_eq!(t.js(signs).await, there, "{id}");
+        t.size(320, 568, true).await;
+        t.fits(320).await;
+    }
+    t.size(1280, 800, false).await;
+    t.js(&choose("de")).await;
+    t.until("document.querySelector('#board [data-key=IntlBackslash]') !== null && document.querySelector('#board [data-key=F12]') !== null").await;
+    for (code, signs) in [
+        ("KeyY", "Z"),
+        ("KeyQ", "Q @"),
+        ("Digit7", "/ 7 {"),
+        ("BracketLeft", "\u{dc}"),
+        ("IntlBackslash", "> < |"),
+        ("Backslash", "' #"),
+    ] {
+        assert_eq!(t.js(&sign(code)).await, signs);
+    }
+    let count = keyboard().len();
+    t.click(&key("KeyY")).await;
+    t.click(&key("AltRight")).await;
+    t.click(&key("IntlBackslash")).await;
+    last(
+        count,
+        &[
+            "keyboard 00 1c",
+            "keyboard 00",
+            "keyboard 40",
+            "keyboard 40 64",
+            "keyboard 40",
+            "keyboard 00",
+        ],
+    );
+    t.click(&key("Enter")).await;
+    t.call("Page.reload", json!({})).await;
+    t.sees("1280 \u{d7} 720").await;
+    t.until("document.querySelector('#board-layout')?.value === 'de' && document.querySelector('#paste-layout')?.value === 'de'")
+        .await;
     t.no_errors(&[]);
 }
 
@@ -1802,7 +1933,7 @@ async fn a_person_pastes_a_text() {
     t.sees("1280 \u{d7} 720").await;
     let open = "document.querySelector('#paste').matches(':popover-open')";
     let can = "!document.querySelector('#paste-type').disabled";
-    t.click("#paste-open").await;
+    t.open_paste().await;
     t.until(open).await;
     t.until("document.activeElement === document.querySelector('#paste-text')")
         .await;
@@ -1882,10 +2013,7 @@ async fn a_person_pastes_a_text() {
         "02 1a", "00 12", "02 2f", "00 08", "00 2c", "00 1f", "40 08", "00 2f", "00 2c", "00 28",
     ];
     assert_eq!(downs()[97..], keys.map(|k| format!("keyboard {k}")));
-    assert_eq!(
-        t.js("localStorage.getItem('gluur-paste-layout')").await,
-        "be"
-    );
+    assert_eq!(t.js("localStorage.getItem('gluur-layout')").await, "be");
     // Page and server have the same rule for what can be typed.
     let sizes = "Promise.all([import('/paste.js'), import('/layouts.js')]).then(([{ typable }, { LAYOUTS }]) => Object.keys(LAYOUTS).map((l) => [l, [...typable(l)].join('')]))";
     let sizes = t.js(sizes).await;
@@ -1957,8 +2085,26 @@ async fn a_person_pastes_a_text() {
     common::a_moment().await;
     assert_eq!(downs().len(), count);
 
+    // Back to the other keys stops it as well.
+    t.open_paste().await;
+    t.js(long).await;
+    t.click("#paste-type").await;
+    t.until("document.querySelector('#paste-bar').value > 0")
+        .await;
+    t.click("#paste-back").await;
+    t.until(&format!("!{open} && document.querySelector('#keys').matches(':popover-open') && document.activeElement === document.querySelector('#paste-open') && document.querySelector('#paste-text').value === ''")).await;
+    common::a_moment().await;
+    let count = downs().len();
+    common::a_moment().await;
+    assert_eq!(downs().len(), count);
+    assert_eq!(t.js("document.activeElement.id").await, "paste-open");
+    t.key("keyDown", "Escape", "Escape", 0).await;
+    t.key("keyUp", "Escape", "Escape", 0).await;
+    t.until("!document.querySelector('#keys').matches(':popover-open') && document.activeElement === document.querySelector('#stage')")
+        .await;
+
     // Somebody else takes control in the middle.
-    t.click("#paste-open").await;
+    t.open_paste().await;
     t.js(long).await;
     t.click("#paste-type").await;
     t.until("document.querySelector('#paste-bar').value > 0")
@@ -1970,11 +2116,11 @@ async fn a_person_pastes_a_text() {
     assert_eq!(t.js(can).await, false);
     common::ask(&mut page, json!({ "type": "control" })).await;
     t.click("#take-control").await;
-    t.until("!document.querySelector('#paste-open').disabled")
+    t.until("!document.querySelector('#keys-open').disabled")
         .await;
 
     // The connection goes away.
-    t.click("#paste-open").await;
+    t.open_paste().await;
     t.js(long).await;
     t.click("#paste-type").await;
     t.until("document.querySelector('#paste-bar').value > 0")

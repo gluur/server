@@ -59,9 +59,9 @@ what was not is at the end.
 
 ## Paste a text
 
-"Paste text" in the page sends a text of up to 10,000 characters to the server, which types it with the code and the pace of `type_text` for programs (`gluur-web/src/typing.rs`).
+"Paste text", in the panel "Keys" of the page, sends a text of up to 10,000 characters to the server, which types it with the code and the pace of `type_text` for programs (`gluur-web/src/typing.rs`).
 
-- The person chooses the keyboard layout of the computer: US, UK, German, French, Spanish or Belgian. The browser remembers it. The table is `page/layouts.js`, for page and
+- The person chooses the keyboard layout of the computer: US, UK, German, French, Spanish or Belgian. The browser remembers it, and the on-screen keyboard has the letters of the same layout. The table is `page/layouts.js`, for page and
   server. `tools/check-layouts.py` compares it with the Windows layouts in Unicode's CLDR and the Linux ones in xkeyboard-config: every entry is the same in both. In French and
   Spanish `~` waits for the next key on Windows and not on Linux, so these have a choice for each. No layout was compared with macOS or tried on a real computer.
 - Some letters need two keys, such as `^` and `e`. When it stops between these two, the computer still waits for the second one, and the next key that somebody presses

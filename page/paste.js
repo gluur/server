@@ -3,20 +3,19 @@
 // the panel is open.
 
 import { get } from "./dom.js";
+import { changed, layout, offer } from "./layout.js";
 import { LAYOUTS } from "./layouts.js";
 
 /** The server takes no longer text at once. */
 const MAX = 10_000;
 /** More different ones than this are only counted. */
 const SHOWN = 24;
-/** Where the browser keeps which layout it was. */
-const LAYOUT = "gluur-paste-layout";
 /** What comes from a key that waits for the next one, and a space. The server has the same rule in `layouts.rs`. */
 const ALONE = "^~`";
 
 const panel = get("paste", HTMLElement);
 const field = get("paste-text", HTMLTextAreaElement);
-const layout = get("paste-layout", HTMLSelectElement);
+const list = get("paste-layout", HTMLSelectElement);
 const send = get("paste-type", HTMLButtonElement);
 const going = get("paste-going", HTMLElement);
 const stop = get("paste-stop", HTMLButtonElement);
@@ -63,9 +62,9 @@ const written = () => field.value.normalize("NFC");
 function check() {
   const text = written();
   const length = [...text].length;
-  const wrong = without(text, layout.value);
+  const wrong = without(text, layout());
   get("paste-count", HTMLElement).textContent = length > MAX ? `${characters(length)}. Gluur can type ${MAX.toLocaleString("en")} at a time.` : length ? characters(length) : "";
-  const list = [...wrong].slice(0, SHOWN).map(([c, n]) => {
+  const signs = [...wrong].slice(0, SHOWN).map(([c, n]) => {
     const [item, sign] = [document.createElement("li"), document.createElement("b")];
     sign.textContent = shown(c);
     item.append(sign, n > 1 ? ` ${n} times` : "");
@@ -74,16 +73,16 @@ function check() {
   if (wrong.size > SHOWN) {
     const more = document.createElement("li");
     more.textContent = `and ${wrong.size - SHOWN} more`;
-    list.push(more);
+    signs.push(more);
   }
-  get("paste-signs", HTMLElement).replaceChildren(...list);
+  get("paste-signs", HTMLElement).replaceChildren(...signs);
   get("paste-wrong", HTMLElement).hidden = !wrong.size;
   send.disabled = !works || !length || length > MAX || wrong.size > 0 || all > 0;
 }
 
 function draw() {
   going.hidden = !all;
-  send.hidden = field.readOnly = layout.disabled = all > 0;
+  send.hidden = field.readOnly = list.disabled = all > 0;
   get("paste-far", HTMLElement).textContent = `${done.toLocaleString("en")} of ${characters(all)}`;
   get("paste-bar", HTMLProgressElement).value = all ? done / all : 0;
   check();
@@ -145,17 +144,12 @@ function forget() {
 
 function choose() {
   // The table for the other ones was compared with Windows and Linux only.
-  get("paste-mac", HTMLElement).hidden = layout.value === "us";
+  get("paste-mac", HTMLElement).hidden = layout() === "us";
   check();
 }
 
-layout.append(...Object.entries(LAYOUTS).map(([id, { name }]) => new Option(name, id)));
-try {
-  const last = localStorage.getItem(LAYOUT) ?? "";
-  if (Object.hasOwn(LAYOUTS, last)) layout.value = last;
-} catch { /* this browser keeps nothing */ }
-layout.addEventListener("change", () => {
-  try { localStorage.setItem(LAYOUT, layout.value); } catch { /* then it is US the next time */ }
+offer(list);
+changed.addEventListener("change", () => {
   result.textContent = "";
   choose();
 });
@@ -164,7 +158,7 @@ field.addEventListener("input", () => {
   check();
 });
 get("paste-remove", HTMLButtonElement).addEventListener("click", () => {
-  const can = typable(layout.value);
+  const can = typable(layout());
   field.value = [...written()].filter((c) => can.has(c)).join("");
   check();
   field.focus();
@@ -178,7 +172,7 @@ get("paste-form", HTMLFormElement).addEventListener("submit", (e) => {
   done = 0;
   result.textContent = "";
   release();
-  live?.paste(++turn, layout.value, text);
+  live?.paste(++turn, layout(), text);
   draw();
   stop.focus();
 });

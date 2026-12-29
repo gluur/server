@@ -1,9 +1,11 @@
 // @ts-check
 // A keyboard on the screen, for keys that the own one does not have. It says which key is pressed and not which character: that depends on the
-// computer. It can be moved, and holds on to the edges.
+// computer. The letters on it are those of the layout that the person chose. It can be moved, and holds on to the edges.
 
 import { get } from "./dom.js";
 import { MODIFIERS } from "./keys.js";
+import { changed, layout, offer } from "./layout.js";
+import { LAYOUTS } from "./layouts.js";
 
 /** So near to an edge it jumps there. */
 const NEAR = 28;
@@ -12,53 +14,78 @@ const STEP = 32;
 const PLACE = "gluur-keyboard-place";
 
 /**
- * Rows of keys: the name in `keys.js`, what is on it, with a second line after a space, and how wide it is. `-` is a gap.
- * @typedef {[string, string, number?][]} Row
+ * Rows of keys: the name in `keys.js`, how wide it is, and what is on it if the layout does not say that. `-` is a gap.
+ * @typedef {[string, number?, string?][]} Row
  */
 
-/** @param {string} letters @returns {Row} */
-const letters = (letters) => [...letters].map((c) => [`Key${c}`, c]);
+/** The keys that differ between layouts, in the order of `layouts.js`. */
+const ROWS = [
+  ["Backquote", ..."1234567890".split("").map((c) => `Digit${c}`), "Minus", "Equal"],
+  [..."QWERTYUIOP".split("").map((c) => `Key${c}`), "BracketLeft", "BracketRight"],
+  [..."ASDFGHJKL".split("").map((c) => `Key${c}`), "Semicolon", "Quote", "Backslash"],
+  ["IntlBackslash", ..."ZXCVBNM".split("").map((c) => `Key${c}`), "Comma", "Period", "Slash"],
+];
+
+/** What is on each of them alone, with Shift and with AltGr. @returns {Map<string, string[]>} */
+function signs() {
+  const { keys } = LAYOUTS[layout()];
+  return new Map(ROWS.flatMap((row, r) => row.map((code, i) => [code, keys.map((level) => [...level[r]][i].trim())])));
+}
+
+/** @param {string[]} codes @returns {Row} */
+const plain = (codes) => codes.map((c) => [c]);
+/** @param {number} from @param {number} to @returns {Row} */
+const functions = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => [`F${from + i}`, 1, `F${from + i}`]);
 
 /** @type {Row} */
-const NUMBERS = [..."1234567890"].map((c, i) => [`Digit${c}`, `${"!@#$%^&*()"[i]} ${c}`]);
-/** @param {number} from @param {number} to @returns {Row} */
-const functions = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => [`F${from + i}`, `F${from + i}`]);
+const LAST = [["ControlLeft", 1.25, "Ctrl"], ["MetaLeft", 1.25, "Win"], ["AltLeft", 1.25, "Alt"], ["Space", 7.5, "Space"], ["AltRight", 1.25, "AltGr"], ["ContextMenu", 1.25, "Menu"], ["ControlRight", 1.25, "Ctrl"]];
 
-/** @type {Row[]} */
-const MAIN = [
-  [["Escape", "Esc", 1.5], ...functions(1, 12)],
-  [["Backquote", "~ `"], ...NUMBERS, ["Minus", "_ -"], ["Equal", "+ ="], ["Backspace", "\u232b", 2]],
-  [["Tab", "Tab", 1.5], ...letters("QWERTYUIOP"), ["BracketLeft", "{ ["], ["BracketRight", "} ]"], ["Backslash", "| \\", 1.5]],
-  [["CapsLock", "Caps", 1.75], ...letters("ASDFGHJKL"), ["Semicolon", ": ;"], ["Quote", "\" '"], ["Enter", "Enter", 2.25]],
-  [["ShiftLeft", "Shift", 2.25], ...letters("ZXCVBNM"), ["Comma", "< ,"], ["Period", "> ."], ["Slash", "? /"], ["ShiftRight", "Shift", 2.75]],
-  [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 7.5], ["AltRight", "AltGr", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]],
+/** `more`: the layout has the key beside the left Shift. Then Enter is high, as on such a keyboard. @param {boolean} more @returns {Row[]} */
+const main = (more) => [
+  [["Escape", 1.5, "Esc"], ...functions(1, 12)],
+  [...plain(ROWS[0]), ["Backspace", 2, "\u232b"]],
+  [["Tab", 1.5, "Tab"], ...plain(ROWS[1]), more ? ["Enter", 1.5, "Enter"] : ["Backslash", 1.5]],
+  more
+    ? [["CapsLock", 1.5, "Caps"], ...plain(ROWS[2]), ["-", 1.5]]
+    : [["CapsLock", 1.75, "Caps"], ...plain(ROWS[2].slice(0, -1)), ["Enter", 2.25, "Enter"]],
+  [["ShiftLeft", more ? 1.25 : 2.25, "Shift"], ...plain(ROWS[3].slice(more ? 0 : 1)), ["ShiftRight", 2.75, "Shift"]],
+  LAST,
 ];
 /** @type {Row[]} */
 const MORE = [
-  [["PrintScreen", "PrtSc"], ["ScrollLock", "ScrLk"], ["Pause", "Pause"]],
-  [["Insert", "Ins"], ["Home", "Home"], ["PageUp", "PgUp"]],
-  [["Delete", "Del"], ["End", "End"], ["PageDown", "PgDn"]],
-  [["-", ""]],
-  [["-", ""], ["ArrowUp", "\u2191"], ["-", ""]],
-  [["ArrowLeft", "\u2190"], ["ArrowDown", "\u2193"], ["ArrowRight", "\u2192"]],
+  [["PrintScreen", 1, "PrtSc"], ["ScrollLock", 1, "ScrLk"], ["Pause", 1, "Pause"]],
+  [["Insert", 1, "Ins"], ["Home", 1, "Home"], ["PageUp", 1, "PgUp"]],
+  [["Delete", 1, "Del"], ["End", 1, "End"], ["PageDown", 1, "PgDn"]],
+  [["-"]],
+  [["-"], ["ArrowUp", 1, "\u2191"], ["-"]],
+  [["ArrowLeft", 1, "\u2190"], ["ArrowDown", 1, "\u2193"], ["ArrowRight", 1, "\u2192"]],
 ];
-/** A phone has no room for all at once, so there are two sides. @type {Row[][]} */
-const SMALL = [
-  [
-    NUMBERS,
-    letters("QWERTYUIOP"),
-    [...letters("ASDFGHJKL"), ["Backspace", "\u232b"]],
-    [["ShiftLeft", "Shift", 1.5], ...letters("ZXCVBNM"), ["Enter", "Enter", 1.5]],
-    [["side", "F1 #", 1.25], ["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 3], ["Comma", "< ,"], ["Period", "> ."]],
-  ],
-  [
-    functions(1, 6),
-    functions(7, 12),
-    [["Backquote", "~ `"], ["Minus", "_ -"], ["Equal", "+ ="], ["BracketLeft", "{ ["], ["BracketRight", "} ]"], ["Backslash", "| \\"], ["Semicolon", ": ;"], ["Quote", "\" '"], ["Slash", "? /"]],
-    [["Escape", "Esc"], ["Tab", "Tab"], ["Insert", "Ins"], ["Home", "Home"], ["ArrowUp", "\u2191"], ["End", "End"], ["PageUp", "PgUp"]],
-    [["side", "ABC"], ["ShiftLeft", "Shift"], ["Delete", "Del"], ["ArrowLeft", "\u2190"], ["ArrowDown", "\u2193"], ["ArrowRight", "\u2192"], ["PageDown", "PgDn"]],
-  ],
-];
+
+/** A phone has no room for all at once, so there are two sides. The first one has all letters. @param {Map<string, string[]>} on @returns {Row[][]} */
+function small(on) {
+  const has = (/** @type {string} */ c) => /^\p{Script=Latin}$/u.test(on.get(c)?.[0] ?? "");
+  const [upper, middle] = [ROWS[1], ROWS[2]].map((row) => row.filter((c) => c.startsWith("Key") || has(c)));
+  const first = new Set([...ROWS[0].slice(1, 11), ...upper, ...middle, ...ROWS[3].slice(1, 10)]);
+  /** @type {Row} */
+  const back = [["Backspace", 1, "\u232b"]];
+  const full = middle.length > 9;
+  return [
+    [
+      plain(ROWS[0].slice(1, 11)),
+      plain(upper),
+      [...plain(middle), ...full ? [] : back],
+      [["ShiftLeft", full ? 1.25 : 1.5, "Shift"], ...plain(ROWS[3].slice(1, 8)), ...full ? back : [], ["Enter", full ? 1.25 : 1.5, "Enter"]],
+      [["side", 1.25, "F1 #"], ["ControlLeft", 1.25, "Ctrl"], ["MetaLeft", 1.25, "Win"], ["AltLeft", 1.25, "Alt"], ["Space", 3, "Space"], ["Comma"], ["Period"]],
+    ],
+    [
+      functions(1, 6),
+      functions(7, 12),
+      plain(ROWS.flat().filter((c) => !first.has(c) && on.get(c)?.[0])),
+      [["Escape", 1, "Esc"], ["Tab", 1, "Tab"], ["Insert", 1, "Ins"], ["Home", 1, "Home"], ["ArrowUp", 1, "\u2191"], ["End", 1, "End"], ["PageUp", 1, "PgUp"]],
+      [["side", 1, "ABC"], ["ShiftLeft", 1, "Shift"], ["AltRight", 1, "AltGr"], ["Delete", 1, "Del"], ["ArrowLeft", 1, "\u2190"], ["ArrowDown", 1, "\u2193"], ["ArrowRight", 1, "\u2192"], ["PageDown", 1, "PgDn"]],
+    ],
+  ];
+}
 /** What the signs are called. @type {Record<string, string>} */
 const SPOKEN = { Backspace: "Backspace", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right" };
 
@@ -80,6 +107,17 @@ export class Board {
     /** Where it is: 0 is the left or upper edge and 1 the other one. So it stays at an edge when the window changes. */
     this.place = remembered();
     this.small.addEventListener("change", () => this.draw());
+    const list = get("board-layout", HTMLSelectElement);
+    offer(list);
+    changed.addEventListener("change", () => this.draw());
+    // Whoever chose with the mouse goes on typing. With the keys somebody may still be looking for the right one.
+    let mouse = false;
+    list.addEventListener("pointerdown", () => { mouse = true; });
+    list.addEventListener("keydown", (e) => {
+      mouse = false;
+      if (e.key === "Escape") stage.focus();
+    });
+    list.addEventListener("change", () => { if (mouse) stage.focus(); });
     input.onlatch = () => this.showLatched();
     this.draw();
 
@@ -136,7 +174,7 @@ export class Board {
     const hidden = !this.wanted || !this.works;
     if (hidden && !this.element.hidden) this.letGo();
     this.element.hidden = hidden;
-    this.open.textContent = this.wanted ? "Hide keyboard" : "Show keyboard";
+    get("board-word", HTMLElement).textContent = this.wanted ? "Hide keyboard" : "Show keyboard";
     this.open.setAttribute("aria-pressed", String(this.wanted));
     this.put();
   }
@@ -176,13 +214,15 @@ export class Board {
 
   draw() {
     this.letUp();
-    const parts = this.small.matches ? [SMALL[this.side]] : [MAIN, MORE];
+    const on = signs();
+    const more = Boolean(on.get("IntlBackslash")?.[0]);
+    const parts = this.small.matches ? [small(on)[this.side]] : [main(more), MORE];
     get("board-keys", HTMLElement).replaceChildren(...parts.map((rows) => {
       const part = document.createElement("div");
       part.className = "board__part";
       part.append(...rows.map((row) => {
         const line = document.createElement("div");
-        line.append(...row.map(([code, label, width = 1]) => this.key(code, label, width)));
+        line.append(...row.map(([code, width = 1, label]) => this.key(code, width, label ?? on.get(code) ?? "", more)));
         return line;
       }));
       return part;
@@ -190,26 +230,36 @@ export class Board {
     this.showLatched();
   }
 
-  /** @param {string} code @param {string} label @param {number} width */
-  key(code, label, width) {
-    if (code === "-") return document.createElement("i");
+  /** @param {string} code @param {number} width @param {string | string[]} label what is on it, or all signs of the layout @param {boolean} more */
+  key(code, width, label, more) {
+    if (code === "-") {
+      const gap = document.createElement("i");
+      gap.style.flexGrow = String(width);
+      return gap;
+    }
     const b = document.createElement("button");
     b.type = "button";
     // Whoever has a keyboard to go from one to the next does not need this one.
     b.tabIndex = -1;
     b.dataset.key = code;
     b.style.flexGrow = String(width);
-    const [first, second] = label.split(" ");
-    if (second) {
-      const shifted = document.createElement("small");
-      shifted.textContent = first;
-      b.append(shifted, second);
-      b.setAttribute("aria-label", code === "side" ? "More keys" : second);
+    if (typeof label === "string") {
+      b.textContent = label;
+      b.setAttribute("aria-label", code === "side" ? this.side ? "Letters" : "More keys" : SPOKEN[code] ?? label);
+      if (code !== "Space") b.classList.add("other");
+      if (code === "Enter" && more && !this.small.matches) b.classList.add("high");
     } else {
-      b.textContent = first;
-      b.setAttribute("aria-label", code === "side" ? "Letters" : SPOKEN[code] ?? first);
+      const [alone, shifted, third] = label;
+      // A letter is there once, and large.
+      const once = alone.toUpperCase() === shifted;
+      for (const [text, name] of [[once ? "" : shifted, "small"], [once ? shifted : alone, "span"], [third, "sup"]]) {
+        if (!text) continue;
+        const e = document.createElement(name);
+        e.textContent = text;
+        b.append(e);
+      }
+      b.setAttribute("aria-label", once ? shifted : alone);
     }
-    if (!/^(Key|Digit|Space)/.test(code) && !second || code === "side") b.classList.add("other");
 
     const bit = MODIFIERS[code];
     const set = (/** @type {boolean} */ down) => {
