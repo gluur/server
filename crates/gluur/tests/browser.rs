@@ -1471,7 +1471,8 @@ async fn the_bar_fits_and_every_button_has_a_name() {
             names.push("Full screen");
         }
         names.push("Settings");
-        t.until(&format!("{bar}.every((b) => b.word === {words})"))
+        // The browser tells the page of the new width a moment later.
+        t.until(&format!("{bar}.every((b) => b.word === {words} && (b.title === '') === {words})"))
             .await;
         let all = t.js(bar).await;
         let all = all.as_array().unwrap();
