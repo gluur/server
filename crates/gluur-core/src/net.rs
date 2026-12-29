@@ -55,7 +55,8 @@ impl Address {
     }
 }
 
-fn is_host(a: Ipv4Addr) -> bool {
+/// Whether one device can have this address.
+pub fn is_host(a: Ipv4Addr) -> bool {
     !(a.octets()[0] == 0 || a.is_loopback() || a.is_multicast() || a.octets()[0] >= 240)
 }
 

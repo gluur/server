@@ -13,6 +13,7 @@ The net role refuses the confirmation before the new settings are in use, becaus
 - `page/network.js` → web role (`gluur-web/src/network.rs`) → role `net` (`gluur-net`). The web role has no rights to the network settings. It asks for the password of the owner before each change.
 - The role `net` (user 8105) checks every field again. It runs `ip`, `udhcpc` and `wpa_supplicant` without a shell. It is no root: it has the rights NET_ADMIN, NET_RAW and NET_BIND_SERVICE, and so have the programs that it starts. Its filter for system calls is weaker than the others, because the programs of the system need many calls: it forbids a list instead of allowing one.
 - `udhcpc` starts our own program for its events (`gluur bound` and so on), so nothing that a router sends reaches a shell. Bad addresses are dropped.
+- `udhcpc` also asks for the time servers (DHCP option 42). Their addresses, at most four, are in `/run/gluur-net/ntp`, one in each line, for the system. Without one there is no file.
 - The wireless password never leaves the role: the page only hears that there is one. It is in `<state>/net/settings` and `/run/gluur-net/radio.conf`, both readable only for the role. It is stored as it is, because WPA3 needs it; who can read the memory card can read it.
 
 ## What the image must do
