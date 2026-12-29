@@ -54,10 +54,13 @@ A name that the network makes from the host name, such as `kvm-1.lan` or `kvm-1.
 
 ## The certificate
 
-One that the device made itself gets the new name, so browsers warn once more. It has `gluur.local`, the name, the name with `.local`, and the one that is really in use.
+One that the device made itself gets the new name, so browsers warn once more. It has `gluur.local`, `gluur`, the names of the device, the chosen name, the name with `.local`, and the one that is really in use.
+
+The names of the device stay, also when somebody chooses another name and clears it later: the default of `--hostname-file`, and the one with the chip's digits, such as `gluur-1a2b`. The server takes the second from the host name of the system, and from the
+certificate that it has, because the host name is the chosen one in between. It knows such a name by `gluur-` and at least 4 hex digits. When a certificate has all names already, there is no new one: after clearing a name it usually stays as it is, with the old name in it.
 
 It also follows when another device had the name first. Up to 0.1.0-rc.6 a device that the network knew as `gluur-2.local` had a certificate without that name. The server waits until the name has been the same for 10 seconds. While the
-device keeps its name, the names from before stay in the certificate. So two devices that change places get a new certificate only once. It has 11 names at most: otherwise somebody in the network could take one name after the
+device keeps its name, the names from before stay in the certificate. So two devices that change places get a new certificate only once. It has 13 names at most: otherwise somebody in the network could take one name after the
 other, and make browsers warn each time.
 
 A certificate from the owner is never changed. When the owner deletes it, the one of the device has the new name.
