@@ -35,6 +35,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::yield_now;
@@ -50,7 +51,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, hostname, live, mcp, system};
+use crate::{App, acme, files, hostname, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 use gluur_update::releases::Wanted;
@@ -392,6 +393,7 @@ const ASSETS: &[Asset] = assets! {
     "/style.css" "style.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
     "/api.js" "api.js" "text/javascript; charset=utf-8",
+    "/acme.js" "acme.js" "text/javascript; charset=utf-8",
     "/codes.js" "codes.js" "text/javascript; charset=utf-8",
     "/dom.js" "dom.js" "text/javascript; charset=utf-8",
     "/card.js" "card.js" "text/javascript; charset=utf-8",
@@ -491,6 +493,9 @@ api! {
     // With a certificate whose key somebody else has, that person could read the logins of all others. This one has a larger body.
     post "/api/certificate" ADMINISTRATOR => new_certificate.layer(DefaultBodyLimit::max(2 * cert::SIZE));
     post "/api/certificate/reset" ADMINISTRATOR => reset_certificate;
+    // The same: this gives the device another certificate, and says where it asks for it.
+    get "/api/acme" ADMINISTRATOR => show_acme;
+    post "/api/acme" ADMINISTRATOR => new_acme.layer(DefaultBodyLimit::max(2 * cert::SIZE));
     get "/api/network" SETTINGS => show_network;
     post "/api/network" SETTINGS => new_network;
     post "/api/network/scan" SETTINGS => scan_network;
@@ -918,7 +923,7 @@ async fn certificate(State(app): State<Arc<App>>, _: SignedIn) -> Response {
     let about = app.certificate.about().map(|a| {
         json!({ "name": a.name, "names": a.names, "more": a.more, "from": a.from, "until": a.until })
     });
-    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "renewed": app.certificate.renewed(), "about": about })).into_response()
+    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "acme": app.certificate.is_acme(), "renewed": app.certificate.renewed(), "about": about })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -937,11 +942,14 @@ async fn new_certificate(
 ) -> Result<Response, Refusal> {
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
+    // Otherwise a certificate that arrives now would take its place.
+    app.acme.stop();
     let works = b.text.len() <= cert::SIZE && app.certificate.replace(&b.text).map_err(storage)?;
     if !works {
         let code = StatusCode::UNPROCESSABLE_ENTITY;
         return Err(Refusal(code, "certificate", None));
     }
+    app.acme.forget().map_err(storage)?;
     let fingerprint = app.certificate.info().0;
     who.log(&format!("sets a new certificate, SHA-256 {fingerprint}"));
     Ok(Json(json!({})).into_response())
@@ -955,8 +963,34 @@ async fn reset_certificate(
 ) -> Result<Response, Refusal> {
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
+    app.acme.forget().map_err(storage)?;
     app.certificate.reset().map_err(storage)?;
     who.log("goes back to the certificate that this device made");
+    Ok(Json(json!({})).into_response())
+}
+
+async fn show_acme(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(app.acme.show(&app)).into_response()
+}
+
+/// Without a root certificate it only finds the one of the server, for the person to compare. With one it asks for a certificate, and
+/// [`show_acme`] says how that goes.
+async fn new_acme(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(mut b): Given<acme::Form>,
+) -> Result<Response, Refusal> {
+    let password = std::mem::take(&mut b.password);
+    let plan = b.check();
+    let plan = plan.map_err(|word| Refusal(StatusCode::UNPROCESSABLE_ENTITY, word, None))?;
+    app.auth.check(ends.remote.ip(), &who, password).await?;
+    if !plan.has_root() {
+        who.log(&format!("looks for an ACME server {}", plan.text()));
+        return Ok(Json(app.acme.root(&app, &plan).await).into_response());
+    }
+    who.log(&format!("wants a certificate {}", plan.text()));
+    app.acme.begin(app.clone(), plan);
     Ok(Json(json!({})).into_response())
 }
 
@@ -1978,9 +2012,14 @@ async fn connection(
         let config = tls.for_client(&start.client_hello());
         start.into_stream(config).await
     };
-    let Ok(Ok(stream)) = timeout(HANDSHAKE, in_turn(turns, handshake)).await else {
+    let Ok(Ok(mut stream)) = timeout(HANDSHAKE, in_turn(turns, handshake)).await else {
         return;
     };
+    // An ACME server has seen the proof. Nothing is said over such a connection.
+    if stream.get_ref().1.alpn_protocol() == Some(cert::PROOF) {
+        let _ = timeout(GRACE, stream.shutdown()).await;
+        return;
+    }
     let ends = Ends { remote, local };
     let service = router
         .layer(axum::Extension(ends))

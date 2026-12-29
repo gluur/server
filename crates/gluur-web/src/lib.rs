@@ -3,6 +3,7 @@
 //! It has no rights to any hardware. The video and input roles are reached through sockets that the starting process hands over,
 //! and they check everything this role asks.
 
+mod acme;
 mod agent;
 mod auth;
 mod cert;
@@ -117,6 +118,7 @@ struct App {
     /// Whether programs may come in.
     mcp: mcp::Switch,
     agents: agent::Agents,
+    acme: acme::Acme,
 }
 
 pub(crate) fn log(text: &str) {
@@ -329,9 +331,11 @@ async fn web(
         panel,
         mcp: mcp::Switch::load(&config.state),
         agents: agent::Agents::new(),
+        acme: acme::Acme::load(&config.state, config.hour, control.clone()),
     });
     tokio::spawn(system::keep(app.clone()));
     tokio::spawn(hostname::keep(app.clone()));
+    tokio::spawn(acme::keep(app.clone()));
     tokio::spawn(panel::run(app.clone(), panel_links));
     let looking = app.clone();
     tokio::spawn(async move { looking.look.run(look_links).await });
@@ -379,6 +383,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
             }
             Some(ToRole::Look(fd)) => {
                 app.look.connected(stream(fd)?);
+                continue;
+            }
+            Some(ToRole::Acme(fd)) => {
+                app.acme.connected(stream(fd)?);
                 continue;
             }
             Some(ToRole::Net(fd)) => {

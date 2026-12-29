@@ -56,6 +56,8 @@ pub enum ToRole {
     Task(String),
     /// For the web role: the update that a person wants comes from here.
     Fetch(OwnedFd),
+    /// For the role that gets a certificate from the owner's ACME server, and for the web role: the way from one to the other.
+    Acme(OwnedFd),
 }
 
 /// From the web role.
@@ -75,6 +77,8 @@ pub enum FromWeb {
     Fetch(String),
     /// Change something in the system.
     System(Change),
+    /// Start the role that talks to the ACME server.
+    Acme,
 }
 
 /// Two connected sockets for this link.
@@ -116,6 +120,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Part(fd) => (10, fd),
         ToRole::Look(fd) => (12, fd),
         ToRole::Fetch(fd) => (15, fd),
+        ToRole::Acme(fd) => (16, fd),
         ToRole::Task(text) => {
             rustix::net::send(to, &[&[14], text.as_bytes()].concat(), flags)?;
             return Ok(());
@@ -196,6 +201,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
         (12, Some(fd)) => Ok(Some(ToRole::Look(fd))),
         (15, Some(fd)) => Ok(Some(ToRole::Fetch(fd))),
+        (16, Some(fd)) => Ok(Some(ToRole::Acme(fd))),
         (14, None) => match std::str::from_utf8(&data[1..got.bytes]) {
             Ok(text) => Ok(Some(ToRole::Task(text.to_owned()))),
             Err(_) => bad("bad task"),
@@ -232,6 +238,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
         FromWeb::Back => data.push(5),
         FromWeb::BackSystem => data.push(6),
         FromWeb::Look => data.push(7),
+        FromWeb::Acme => data.push(19),
         FromWeb::Fetch(what) => {
             data.push(15);
             data.extend(what.as_bytes());
@@ -345,6 +352,7 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
         [5] => Ok(Some(FromWeb::Back)),
         [6] => Ok(Some(FromWeb::BackSystem)),
         [7] => Ok(Some(FromWeb::Look)),
+        [19] => Ok(Some(FromWeb::Acme)),
         [8] => Ok(Some(FromWeb::System(Change::SshOn))),
         [9] => Ok(Some(FromWeb::System(Change::SshOff))),
         [10, hash @ ..] => {
@@ -540,6 +548,7 @@ mod tests {
             FromWeb::Back,
             FromWeb::BackSystem,
             FromWeb::Look,
+            FromWeb::Acme,
             FromWeb::System(Change::SshOn),
             FromWeb::System(Change::SshOff),
             FromWeb::System(Change::Locked),

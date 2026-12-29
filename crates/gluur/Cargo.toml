@@ -26,6 +26,7 @@ board-sim.workspace = true
 board-v4l2.workspace = true
 gluur-core.workspace = true
 gluur-look.workspace = true
+gluur-acme.workspace = true
 gluur-net.workspace = true
 gluur-rtc.workspace = true
 gluur-screen.workspace = true

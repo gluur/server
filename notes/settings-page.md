@@ -10,7 +10,7 @@ A window over the picture, with a menu on the left and one page for each part:
 | AI agents | `#settings/agents` | the switch, tokens for programs | everybody; only `settings` turns it on |
 | Network | `#settings/network` | cable and Wi-Fi | `settings` |
 | Time | `#settings/time` | the clock of the device, and the time servers | `settings` |
-| Device | `#settings/device` | name, screen on the device, SSH and its keys, certificate | `settings`; the name and SSH only administrators |
+| Device | `#settings/device` | name, screen on the device, SSH and its keys, certificate, factory reset | `settings`; the name, SSH, another certificate and the factory reset only administrators |
 | Updates | `#settings/updates` | version, installing, looking for updates, going back | `updates` |
 
 "Log out" is below the menu.
@@ -38,7 +38,7 @@ asked. There the page Updates says that the daily look is off. A program that se
 
 ## The certificate
 
-How it is made, and what happens to an older one: [HTTPS: certificate and key exchange](tls.md).
+How it is made, and what happens to an older one: [HTTPS: certificate and key exchange](tls.md). One from an ACME server: [acme.md](acme.md).
 
 The page shows the common name, the names and addresses that browsers compare with the address bar, the days when it is valid, and the SHA-256 fingerprint. The names matter: browsers
 ignore the common name, and many newer certificates have none. The page warns in the last 21 days, and says when a certificate is not valid yet or no longer. For that it uses the clock of

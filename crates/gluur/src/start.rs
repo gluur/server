@@ -656,6 +656,50 @@ impl Looking {
     }
 }
 
+/// The process that gets a certificate from the ACME server of the owner. It exists only while the web role wants something from there.
+#[derive(Default)]
+struct Certifying {
+    role: Option<(Child, OwnedFd)>,
+    tries: Tries,
+}
+
+impl Certifying {
+    fn start(&mut self, web: &Running, options: &Options) -> io::Result<()> {
+        // Nobody waits for the last one any more.
+        self.stop();
+        let (a, b) = handoff::stream_pair()?;
+        web.give(ToRole::Acme(b));
+        // A web role that was taken over must not knock at a server again and again.
+        if options.look.is_none() && !self.tries.one_more(Instant::now()) {
+            gluur_core::log!("start: too many tries to get a certificate");
+            let text = "the device does not ask more than 8 times in 15 minutes";
+            let mut no = gluur_acme::Problem::new(gluur_acme::Why::Limit, text);
+            no.wait = 900;
+            return gluur_acme::say(&mut std::fs::File::from(a), &no.word());
+        }
+        let role = spawn("acme", options, None)?;
+        handoff::send_to_role(&role.1, ToRole::Acme(a))?;
+        self.role = Some(role);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some((mut child, _)) = self.role.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// It ends by itself after a while.
+    fn work(&mut self) {
+        if let Some((child, _)) = &mut self.role
+            && !matches!(child.try_wait(), Ok(None))
+        {
+            self.role = None;
+        }
+    }
+}
+
 /// The processes that get an update that a person chose, one after the other. See [`crate::fetch`].
 #[derive(Default)]
 struct Fetching {
@@ -840,6 +884,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     let mut stuck = Stuck::default();
     let mut looking = Looking::default();
     let mut fetching = Fetching::default();
+    let mut certifying = Certifying::default();
     let mut finder = Finder::new(options.listen, options.name_file.clone());
     let now = Instant::now();
     let mut roles = NAMES.map(|name| Running {
@@ -859,6 +904,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         updating.work(options)?;
         looking.work()?;
         fetching.work(options);
+        certifying.work();
         if watch.too_long() {
             gluur_core::log!("start: a power button is down for too long");
             watch.release();
@@ -940,6 +986,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             // This closes its link, and then it ends at once.
             drop(looking);
             drop(fetching);
+            drop(certifying);
             end(&mut roles, &mut watch);
             return Ok(());
         }
@@ -989,6 +1036,11 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             Ok(Some(FromWeb::Look)) => {
                 if let Err(e) = looking.start(&roles[WEB], options) {
                     gluur_core::log!("start: cannot look for updates: {e}");
+                }
+            }
+            Ok(Some(FromWeb::Acme)) => {
+                if let Err(e) = certifying.start(&roles[WEB], options) {
+                    gluur_core::log!("start: cannot ask for a certificate: {e}");
                 }
             }
             Ok(Some(FromWeb::Fetch(wanted))) => {

@@ -18,6 +18,8 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it.
+- **Certificate:** the device makes its own, takes one that you upload, or gets one from [your own ACME server](notes/acme.md) and renews it.
+- **Factory reset:** administrators can [erase all settings](notes/reset.md), if the system around the server supports it.
 
 The server uses HTTPS only. Plain HTTP on port 80 only leads there. Each part of it runs as a separate process with only the rights it needs.
 
@@ -148,6 +150,7 @@ These limits are known:
 | `crates/gluur-usb` | The USB keyboard, mouse, and drive |
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
+| `crates/gluur-acme` | Getting a certificate from the owner's ACME server |
 | `crates/gluur-look` | The check for updates once a day, if you turn it on, and getting a new version from GitHub |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |

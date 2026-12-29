@@ -49,6 +49,8 @@ const TABLE: &[Row] = &[
     ("get", "/api/certificate", Ok(&["settings"])),
     ("post", "/api/certificate", Ok(&["everything"])),
     ("post", "/api/certificate/reset", Ok(&["everything"])),
+    ("get", "/api/acme", Ok(&["everything"])),
+    ("post", "/api/acme", Ok(&["everything"])),
     ("get", "/api/network", Ok(&["settings"])),
     ("post", "/api/network", Ok(&["settings"])),
     ("post", "/api/network/scan", Ok(&["settings"])),

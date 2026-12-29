@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { sendAcme, showAcme } from "./acme.js";
 import { Board } from "./board.js";
 import { showPanel } from "./screen.js";
 import { showTime } from "./time.js";
@@ -773,14 +774,18 @@ async function showCertificate() {
     ? "Browsers show no warning when they trust it and it is for the name in the address bar."
     : `This device made its own certificate, so browsers show a warning. ${isAdministrator() ? "If you have one for the name of this device, choose it here." : "An administrator can choose another one."}`;
   get("certificate-renewed", HTMLElement).hidden = !r.data.renewed;
-  get("certificate-title", HTMLElement).textContent = r.data.own ? "Your own certificate" : "Made by this device";
+  get("certificate-title", HTMLElement).textContent = r.data.acme ? "From your ACME server" : r.data.own ? "Your own certificate" : "Made by this device";
   showCertificateAbout(r.data.about);
+  // It has a short life, and the device gets the next one by itself. What is wrong with that stands below.
+  if (r.data.acme) get("certificate-late", HTMLElement).textContent = "";
+  get("certificate-reset-acme", HTMLElement).hidden = true;
   // A new line begins only after a colon, and copying gives exactly the fingerprint.
   const pairs = String(r.data.fingerprint).split(/(?<=:)/);
   get("certificate-print", HTMLElement).replaceChildren(...pairs.flatMap((pair) => [pair, document.createElement("wbr")]));
   // Everybody with the permission for the settings sees it.
   get("certificate-new", HTMLElement).hidden = !isAdministrator();
   get("certificate-remove", HTMLElement).hidden = !r.data.own || !isAdministrator();
+  showAcme(isAdministrator());
 }
 
 /** One of the two forms, or none. @param {"certificate" | "certificate-reset" | ""} which */
@@ -813,6 +818,8 @@ onSubmit(get("certificate", HTMLFormElement), async () => {
   const text = (await Promise.all(files.map((f) => f.text()))).join("\n");
   return newCertificate(await call("POST", "/api/certificate", { text, password: value("certificate-password") }));
 });
+
+onSubmit(get("acme", HTMLFormElement), () => sendAcme(value("acme-password")));
 
 onSubmit(get("certificate-reset", HTMLFormElement), async () =>
   newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));

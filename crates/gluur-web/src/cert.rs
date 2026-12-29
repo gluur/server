@@ -1,4 +1,4 @@
-//! The certificate: made at the first start, or given by the owner.
+//! The certificate: made at the first start, given by the owner, or from the ACME server of the owner.
 
 use std::io;
 use std::net::IpAddr;
@@ -11,13 +11,14 @@ use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::ClientHello;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{NamedGroup, ServerConfig};
 use sha2::{Digest, Sha256};
 use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
 
-use crate::{files, hybrid};
+use crate::{acme, files, hybrid};
 
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -60,10 +61,60 @@ pub struct Tls {
     usual: Arc<ServerConfig>,
     /// For clients that have neither of the usual ones.
     p384: Arc<ServerConfig>,
+    proof: Option<Arc<Proof>>,
+}
+
+/// The protocol of RFC 8737.
+pub const PROOF: &[u8] = b"acme-tls/1";
+
+/// Shows an ACME server that a name leads to us. It exists only while such a server wants to see it, and counts for nothing else.
+pub struct Proof {
+    /// The name in the first message of the other side.
+    name: String,
+    config: Arc<ServerConfig>,
+}
+
+impl Proof {
+    /// With a certificate for only this name, which has the sum in it: RFC 8737, 3.
+    pub fn new(name: &str, sum: &[u8]) -> io::Result<Self> {
+        if sum.len() != 32 {
+            return Err(other("a wrong sum"));
+        }
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).map_err(other)?;
+        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).map_err(other)?;
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(sum)];
+        let chain = vec![params.self_signed(&key).map_err(other)?.der().clone()];
+        let key = PrivateKeyDer::try_from(key.serialize_der()).map_err(other)?;
+        let provider = Arc::new(provider(&[X25519, SECP384R1]));
+        let key = provider.key_provider.load_private_key(key).map_err(other)?;
+        // `with_single_cert` refuses this certificate, because `rustls` does not know what the sum in it means.
+        let certified = Arc::new(CertifiedKey::new(chain, key));
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(other)?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));
+        config.alpn_protocols = vec![PROOF.to_vec()];
+        Ok(Proof {
+            name: gluur_acme::name_in_hello(name),
+            config: Arc::new(config),
+        })
+    }
+
+    /// Only this protocol and only this name.
+    fn is_for(&self, hello: &ClientHello<'_>) -> bool {
+        let named = hello.server_name();
+        hello.alpn().is_some_and(|a| a.eq([PROOF]))
+            && named.is_some_and(|n| n.eq_ignore_ascii_case(&self.name))
+    }
 }
 
 impl Tls {
     pub fn for_client(&self, hello: &ClientHello<'_>) -> Arc<ServerConfig> {
+        if let Some(p) = self.proof.as_ref().filter(|p| p.is_for(hello)) {
+            return p.config.clone();
+        }
         let known = hello.named_groups().unwrap_or_default();
         let usual = [NamedGroup::X25519MLKEM768, NamedGroup::X25519];
         if usual.iter().any(|g| known.contains(g)) {
@@ -83,11 +134,7 @@ pub fn settings(text: &str) -> io::Result<(Tls, String)> {
     let first = chain
         .first()
         .ok_or_else(|| other("there is no certificate"))?;
-    let fingerprint = Sha256::digest(first)
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":");
+    let fingerprint = fingerprint(first);
 
     let usual = config(
         &[hybrid::X25519_MLKEM768, X25519],
@@ -99,8 +146,16 @@ pub fn settings(text: &str) -> io::Result<(Tls, String)> {
     let tls = Tls {
         usual: Arc::new(usual),
         p384: Arc::new(p384),
+        proof: None,
     };
     Ok((tls, fingerprint))
+}
+
+/// The SHA-256 sum of a certificate, as browsers show it.
+pub fn fingerprint(der: &[u8]) -> String {
+    let sum = Sha256::digest(der);
+    let sum: Vec<_> = sum.iter().map(|b| format!("{b:02X}")).collect();
+    sum.join(":")
 }
 
 fn config(
@@ -191,7 +246,7 @@ const NAMES_SHOWN: usize = 10;
 const NAME_MAX: usize = 253;
 
 /// `None` if it cannot be read, for example because of a kind of date that nobody uses.
-fn about(text: &str) -> Option<About> {
+pub fn about(text: &str) -> Option<About> {
     let first = CertificateDer::from_pem_slice(text.as_bytes()).ok()?;
     let c = x509_cert::Certificate::from_der(&first).ok()?;
     let c = c.tbs_certificate();
@@ -277,12 +332,16 @@ pub struct Certificate {
     now: Mutex<Now>,
     /// The last wish of [`Certificate::follow`], for a certificate of ours that is not in use now.
     wish: Mutex<(String, String)>,
+    /// While an ACME server wants to see it.
+    proof: Mutex<Option<Arc<Proof>>>,
 }
 
 struct Now {
     tls: Tls,
     fingerprint: String,
     from_owner: bool,
+    /// It is from the ACME server of the owner.
+    acme: bool,
     /// We made it in place of one with a P-256 key.
     renewed: bool,
     about: Option<About>,
@@ -296,10 +355,17 @@ impl Now {
             tls,
             fingerprint,
             from_owner,
+            acme: false,
             renewed: false,
             about: about(text),
             names: dns_names(text),
         })
+    }
+
+    fn from_acme(text: &str) -> io::Result<Self> {
+        let mut now = Now::new(text, true)?;
+        now.acme = true;
+        Ok(now)
     }
 }
 
@@ -314,7 +380,12 @@ impl Certificate {
                 .ok(),
             Err(_) => None,
         };
-        let now = match given {
+        // A file from the owner counts more. It is the newer one: whoever gives one here ends the other way, but gluur.toml brings one too.
+        if given.is_some() {
+            let _ = acme::forget(state);
+        }
+        let from_acme = || Now::from_acme(&acme::certificate(state)?).ok();
+        let now = match given.or_else(from_acme) {
             Some(g) => g,
             None => ours(state, &names)?,
         };
@@ -323,6 +394,7 @@ impl Certificate {
             names,
             now: Mutex::new(now),
             wish: Mutex::default(),
+            proof: Mutex::default(),
         })
     }
 
@@ -331,7 +403,41 @@ impl Certificate {
     }
 
     pub fn tls(&self) -> Tls {
-        self.now().tls.clone()
+        let mut tls = self.now().tls.clone();
+        tls.proof = self.proof().clone();
+        tls
+    }
+
+    fn proof(&self) -> MutexGuard<'_, Option<Arc<Proof>>> {
+        self.proof.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shows this to an ACME server from now on, or nothing.
+    pub fn prove(&self, proof: Option<Proof>) {
+        *self.proof() = proof.map(Arc::new);
+    }
+
+    /// Whether it is from the ACME server of the owner.
+    pub fn is_acme(&self) -> bool {
+        self.now().acme
+    }
+
+    /// Uses this one, which is stored already. It takes the place of a file that the owner gave.
+    pub fn use_acme(&self, text: &str) -> io::Result<()> {
+        *self.now() = Now::from_acme(text)?;
+        files::remove(&self.state.join(GIVEN))
+    }
+
+    /// The one from the ACME server is no longer valid. Then our own one is better: browsers remember it when somebody has accepted it.
+    pub fn end_acme(&self) {
+        if self.is_acme() {
+            crate::log(
+                "the certificate from the ACME server has ended, so the device uses its own one",
+            );
+            if let Err(e) = self.own() {
+                crate::log(&format!("that does not work: {e}"));
+            }
+        }
     }
 
     /// The fingerprint, and whether it is from the owner.
@@ -406,6 +512,11 @@ impl Certificate {
 
     /// Back to the one that we made.
     pub fn reset(&self) -> io::Result<()> {
+        self.own()?;
+        files::remove(&self.state.join(GIVEN))
+    }
+
+    fn own(&self) -> io::Result<()> {
         let mut now = ours(&self.state, &self.names)?;
         // The device may have got another name in the meantime. The old certificate is better than none.
         let wish = self.wish.lock().unwrap_or_else(PoisonError::into_inner);
@@ -418,7 +529,6 @@ impl Certificate {
             let _ = self.with_names(&mut now, &wish.0, &used, false);
         }
         drop(wish);
-        files::remove(&self.state.join(GIVEN))?;
         *self.now() = now;
         Ok(())
     }
