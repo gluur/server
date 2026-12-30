@@ -519,6 +519,53 @@ impl Hands {
         .await;
     }
 
+    /// The computer sees the other speed, and everything works again. The image stays in the drive.
+    async fn speed(&mut self, c: &mut Client) {
+        let (_, now) = c.call("GET", "/api/usb-speed", None).await;
+        // This kernel cannot begin slow and change to fast.
+        let known = json!({ "possible": true, "automatic": false, "speed": "fast", "mbit": 480 });
+        self.r.check(now == known, &format!("the speed: {now}"));
+        for (name, mbit) in [("compatible", 12), ("fast", 480)] {
+            // Any key here would reach another program: nobody has taken the new device yet.
+            self.guarded = false;
+            let (before, role) = (self.usb_number(), self.last["role"].clone());
+            let b = json!({ "speed": name });
+            let (status, _) = c.call("POST", "/api/usb-speed", Some(b)).await;
+            self.r.check(status == 200, &format!("{name}: {status}"));
+            let events = take(&mut self.r, self.computer.as_ref().expect("the numbers")).await;
+            let Some(events) = events else { return };
+            self.events = events;
+            let usb = self.computer().usb().expect("our device");
+            let is = std::fs::read_to_string(usb.join("speed")).unwrap_or_default();
+            self.r.check(
+                is.trim() == mbit.to_string() && self.usb_number() != before,
+                &format!("the computer sees it again, with {} Mbit/s", is.trim()),
+            );
+            self.guarded = true;
+            self.wait_for(PATIENCE, |v| {
+                v["role"] != role && v["ready"] == true && v["usb"] == "ready"
+            })
+            .await;
+            // The new input role puts the pointer into the middle.
+            self.events(9, Duration::from_millis(500)).await;
+            self.key(9).await;
+            self.key(0).await;
+            self.sees("a key arrives", &[(KEY, 33, 1), (KEY, 33, 0)])
+                .await;
+            self.hears_now("the image is still in the drive", |v| {
+                v["drive"]["inserted"] == "b.img"
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (_, now) = c.call("GET", "/api/usb-speed", None).await;
+            self.r.check(
+                now["speed"] == name && now["mbit"] == mbit,
+                &format!("the server says it: {now}"),
+            );
+        }
+        self.guarded = false;
+    }
+
     async fn light(&mut self) {
         // As if the computer goes off and then sleeps: 1 is off.
         let light = self.lines.join("gpio504/value");
@@ -772,6 +819,7 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
         h.guarded = false;
         h.light().await;
         h.drive(&mut c, true).await;
+        h.speed(&mut c).await;
     }
     if part == "letters" {
         letters(&mut h).await;

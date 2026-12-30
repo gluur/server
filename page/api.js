@@ -89,6 +89,7 @@ export function problem(reply, wrong) {
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
     case "no-updates": return "This is not possible on this device.";
     case "no-drive": return "This device cannot open its card as a USB drive.";
+    case "no-usb-speed": return "The speed of the USB port cannot be changed on this device.";
     case "no-network": return "The network cannot be changed on this device.";
     case "network": return "These settings cannot work. The address and the router must be in the same network, and the router needs another address.";
     case "time-server": return "Use at most 4 names or addresses, such as pool.ntp.org or 192.0.2.1.";

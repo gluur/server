@@ -21,6 +21,7 @@ import { openSettings, route, setSettings } from "./settings.js";
 import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
 import { saveHostname, showHostname } from "./hostname.js";
 import { openUsbDrive, setDriveRestart, showUsbDrive } from "./usb-drive.js";
+import { showUsbSpeed } from "./usb-speed.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
 import { changed, closeUser, isAdministrator, listUsers, sendUser, setMe } from "./users.js";
 
@@ -608,6 +609,7 @@ function loadSettings() {
   closeToken();
   showTokens(may("settings"));
   showPanel(may("settings"));
+  showUsbSpeed(may("settings"));
   showTime(may("settings"));
   if (may("users")) listUsers();
   else showSsh(false);

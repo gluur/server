@@ -719,6 +719,22 @@
       <p id="hostname-stay"></p>
     </div>
   </section>
+  <section id="usb-speed" hidden>
+    <h3 id="usb-speed-title">Speed of the USB port</h3>
+    <p>How fast the keyboard, mouse and virtual drive are for the computer.</p>
+    <form id="usb-speed-form">
+      <fieldset class="choice" aria-labelledby="usb-speed-title">
+        <label id="usb-speed-automatic-part"><input type="radio" name="usb-speed" id="usb-speed-automatic"><span>Automatic<small>Starts slow, and changes to fast when the operating system of the computer asks for it.</small></span></label>
+        <label><input type="radio" name="usb-speed" id="usb-speed-fast"><span>Fast<small>Always as fast as the port can.</small></span></label>
+        <label><input type="radio" name="usb-speed" id="usb-speed-compatible"><span>Compatible<small>Always slow. For a computer that beeps or loses the keyboard. The virtual disk is slow then.</small></span></label>
+      </fieldset>
+      <p id="usb-speed-now" class="hint" role="status"></p>
+      <p><strong>When you change this, keyboard, mouse and virtual drive drop out for a moment.</strong> Do not do that while the computer reads from the virtual drive.</p>
+      <p class="problem" role="alert"></p>
+      <button id="usb-speed-save" class="main">Change the speed</button>
+      <p id="usb-speed-saved" role="status"></p>
+    </form>
+  </section>
   <section id="usb-drive" hidden>
     <h3>USB drive</h3>
     <p>The computer at the USB port can get the memory card as a USB drive.</p>

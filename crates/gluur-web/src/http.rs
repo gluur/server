@@ -29,6 +29,7 @@ use gluur_core::hostname::Hostname;
 use gluur_core::net::{FromNet, Refused, ToNet};
 use gluur_core::ssh::{self, Key};
 use gluur_core::usb_drive;
+use gluur_core::usb_speed::Speed;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -409,6 +410,7 @@ const ASSETS: &[Asset] = assets! {
     "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/usb-drive.js" "usb-drive.js" "text/javascript; charset=utf-8",
+    "/usb-speed.js" "usb-speed.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
     "/peek.js" "peek.js" "text/javascript; charset=utf-8",
@@ -501,6 +503,8 @@ api! {
     get "/api/usb-drive" ADMINISTRATOR => show_drive;
     post "/api/usb-drive" ADMINISTRATOR => new_drive_time;
     post "/api/usb-drive/open" ADMINISTRATOR => open_drive;
+    get "/api/usb-speed" SETTINGS => show_usb_speed;
+    post "/api/usb-speed" SETTINGS => new_usb_speed;
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
     // Whoever has SSH and the password of root can do everything.
@@ -1381,6 +1385,47 @@ async fn open_drive(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(json!({})).into_response())
+}
+
+/// How fast our USB device is for the computer.
+fn usb_speed_of(app: &App) -> Value {
+    match app.usb_speed.state() {
+        Some(s) => {
+            json!({ "possible": true, "automatic": s.automatic, "speed": s.chosen.name(), "mbit": s.now })
+        }
+        None => json!({ "possible": false }),
+    }
+}
+
+async fn show_usb_speed(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(usb_speed_of(&app)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewUsbSpeed {
+    speed: String,
+}
+
+async fn new_usb_speed(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<NewUsbSpeed>,
+) -> Result<Response, Refusal> {
+    let now = app.usb_speed.state();
+    let now = now.ok_or(Refusal(StatusCode::CONFLICT, "no-usb-speed", None))?;
+    let speed = Speed::from_name(&b.speed).filter(|s| *s != Speed::Automatic || now.automatic);
+    let speed = speed.ok_or(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "request", None))?;
+    who.log(&format!(
+        "chooses the speed of the USB device: {}",
+        speed.name()
+    ));
+    // It goes on when the browser does not wait for it.
+    let a = app.clone();
+    let work = async move { a.usb_speed.choose(speed).await };
+    let done = tokio::spawn(work).await.map_err(|_| Denied::Busy)?;
+    done.map_err(|_| Refusal(StatusCode::BAD_GATEWAY, "system", None))?;
+    Ok(Json(usb_speed_of(&app)).into_response())
 }
 
 /// The memory card of a device that starts from other storage.

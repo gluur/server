@@ -2885,6 +2885,46 @@ async fn a_person_chooses_who_sets_the_clock() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_chooses_the_speed_of_the_usb_port() {
+    let server = Server::start();
+    let usb = server.dir.0.join("sim/usb");
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.until("document.querySelector('#usb-speed-automatic').checked")
+        .await;
+    t.sees("In use now: fast (480 Mbit/s).").await;
+    t.sees("drop out for a moment").await;
+    everywhere(&mut t, "#usb-speed", "usb-speed").await;
+    t.click("#usb-speed-compatible").await;
+    std::fs::write(usb.join("udc/sim/current_speed"), "full-speed\n").unwrap();
+    // Only the button changes something.
+    t.sees("In use now: slow (12 Mbit/s).").await;
+    assert_eq!(
+        std::fs::read_to_string(usb.join("max_speed")).unwrap(),
+        "super-speed-plus"
+    );
+    t.until("document.querySelector('#usb-speed-compatible').checked")
+        .await;
+    t.click("#usb-speed-save").await;
+    t.sees("Saved. Keyboard, mouse and virtual drive are back in a moment.")
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(usb.join("max_speed")).unwrap(),
+        "full-speed"
+    );
+    // On another kernel there is one choice less.
+    std::fs::remove_file(usb.join("auto_speed")).unwrap();
+    t.click("#usb-speed-fast").await;
+    t.click("#usb-speed-save").await;
+    t.until("document.querySelector('#usb-speed-automatic-part').hidden && document.querySelector('#usb-speed-fast').checked")
+        .await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_opens_the_card_as_a_usb_drive() {
     let d =
         Device::prepared(|dir| std::fs::write(dir.join("gluur-usb-drive"), "minutes 5\n").unwrap());

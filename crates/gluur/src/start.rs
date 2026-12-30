@@ -22,6 +22,7 @@ use crate::fetch::{Found, Task, Tries};
 use crate::sandbox::{self, Role};
 use crate::screen::Finder;
 use crate::system::System;
+use crate::usb_speed::{self, UsbSpeed};
 
 const NAMES: [&str; 6] = ["web", "video", "input", "drive", "net", "screen"];
 const WEB: usize = 0;
@@ -83,15 +84,24 @@ impl Running {
         self.pause = (2 * self.pause).min(LONGEST);
     }
 
-    /// Ends the video role in order and starts it again with this size.
-    fn restart(&mut self, next: Next) {
+    /// Ends the role in order, and then it starts again at once. `false`: it does not run, or it ends already.
+    fn renew(&mut self) -> bool {
         if let Some((_, control)) = &self.running
             && !self.again
             // It reads the end of the link, and we still see what it says until it is gone.
             && rustix::net::shutdown(control, rustix::net::Shutdown::Write).is_ok()
         {
+            self.again = true;
+            return true;
+        }
+        false
+    }
+
+    /// Ends the video role in order and starts it again with this size.
+    fn restart(&mut self, next: Next) {
+        if self.renew() {
             gluur_core::log!("start: the video role starts again for {}", next.size);
-            (self.size, self.again) = (Some(next), true);
+            self.size = Some(next);
         }
     }
 
@@ -353,6 +363,7 @@ fn prepare(options: &Options) -> io::Result<Images> {
                 id,
                 serial,
                 drive_user,
+                speed: usb_speed::stored(&options.state),
             };
             let made = gluur_usb::define(&d);
             made.map_err(|e| gluur_core::log!("start: no USB device: {e}"))
@@ -836,6 +847,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         since: Instant::now(),
         wish: None,
     };
+    let mut speed = UsbSpeed::new(options);
     let mut stuck = Stuck::default();
     let mut looking = Looking::default();
     let mut fetching = Fetching::default();
@@ -865,11 +877,20 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 child.kill()?;
             }
         }
+        if speed.too_long()
+            && let Some((child, _)) = &mut roles[INPUT].running
+        {
+            gluur_core::log!("start: the input role does not let go of the USB device");
+            child.kill()?;
+        }
         for (role, new) in roles.iter_mut().zip(&mut new) {
             let ran = role.running.is_some();
             role.check()?;
             if ran && role.running.is_none() && role.name == "input" {
                 watch.release();
+            }
+            if role.name == "input" && role.running.is_none() && speed.is_waiting() {
+                speed.apply();
             }
             let wanted = match role.name {
                 "video" => options.video,
@@ -898,6 +919,12 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             if let Some(message) = system.work() {
                 roles[WEB].give(message);
             }
+        }
+        if new[WEB] {
+            roles[WEB].give(speed.first());
+        }
+        if let Some(message) = speed.work() {
+            roles[WEB].give(message);
         }
         if new[SCREEN] {
             finder.forget();
@@ -999,6 +1026,11 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             Ok(Some(FromWeb::Keep)) => updating.tell(Wish::Keep),
             Ok(Some(FromWeb::Back)) => updating.back(Wish::Back),
             Ok(Some(FromWeb::BackSystem)) => updating.back(Wish::BackSystem),
+            Ok(Some(FromWeb::UsbSpeed(wish))) => {
+                if speed.choose(wish) {
+                    roles[INPUT].renew();
+                }
+            }
             Ok(Some(FromWeb::System(change))) => match &mut system {
                 Some(s) => s.change(&change),
                 None => gluur_core::log!("start: refused a change of the system"),

@@ -639,6 +639,7 @@ fn wait<M: Message>(
                 | ToRole::Fetch(_)
                 | ToRole::Task(_)
                 | ToRole::System(_)
+                | ToRole::UsbSpeed(_)
                 | ToRole::Answer(_),
             ) => {}
             Some(ToRole::Video(fd) | ToRole::Input(fd) | ToRole::Net(fd)) => {

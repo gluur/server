@@ -45,6 +45,25 @@ what was not is at the end.
 - Only a pressed key wakes a sleeping computer, at most once per second, and the key itself does not arrive.
 - The page says when the computer sleeps or is not connected.
 
+### Speed
+
+Settings > Device has the choice, for everybody with the permission `settings`. It says which speed is in use too, from `current_speed` of the USB controller.
+
+| Choice | `max_speed` of the device | `auto_speed` of the controller |
+|---|---|---|
+| Automatic: slow at first, fast when the operating system asks for it | `super-speed-plus`, which the kernel has by itself | 1 |
+| Fast | the same | 0 |
+| Compatible: always slow, for a computer that beeps or loses the keyboard | `full-speed` | stays as it is |
+
+- `auto_speed` is `/sys/bus/platform/devices/4340000.usb/auto_speed`, which only the kernel for the NanoKVM boards has. Without it there is no "Automatic". Without a choice it is
+  "Automatic" where that exists, and otherwise "Fast". A kernel without `max_speed` has no choice, and the page shows nothing about it.
+- The choice is the file `usb-speed` in the state folder. An older state folder does not have it, and that is as if nobody chose anything.
+- For a change, the starting process ends the input role, which lets go of all keys and buttons. Then it disconnects the device, writes both files, connects it, and starts the input
+  role again: the files of the old keyboard and mice do not work any more. The image stays in the drive, but the computer sees it go and come back. The page says so before.
+- If that fails, the device gets the speed from before. If the input role does not end within 3 s, it is killed.
+- Tested with normal files in `crates/gluur/tests/usb_speed.rs`, and with a kernel without `auto_speed` in `tools/test-hands.sh`. Not tried on a device yet.
+- The simulated board has the same files in `sim/usb` in its state folder.
+
 ## Virtual drive
 
 - A new role `drive` (user 8104) changes the image, because that can wait for the computer and the input role may not. It sees only its own processes
