@@ -133,7 +133,8 @@ could never go to sleep. Now only a new place, a button or the wheel is sent (20
 ## Keeping the screen of the computer on
 
 A switch in the settings, page Device, off after the installation (`crates/gluur-web/src/wiggle.rs`). When nobody has used keyboard or mouse for 30 seconds, also when no
-page is open, the relative mouse goes one step to the right and one back. The lock screen of Windows turns the display off after a minute, so 30 seconds is short enough. A
+page is open, the relative mouse goes one step to the right, and 30 seconds later one to the left. Both at once would
+let the pointer wander on a Raspberry Pi: it asks so seldom that the second step is too old by then, and is dropped (seen on 2026-12-30). The lock screen of Windows turns the display off after a minute, so 30 seconds is short enough. A
 computer that sleeps is left alone, and so is a key or button that is down. The text console of Linux only counts keys, so its screen still turns off.
 
 ## Why the absolute mouse calls itself a mouse

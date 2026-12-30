@@ -548,7 +548,7 @@ async fn the_mouse_moves_a_little_while_nobody_uses_it() {
     assert_eq!(file.unwrap(), "on\n");
     // No page is open.
     let end = Instant::now() + Duration::from_secs(40);
-    while !server.record().ends_with("move 00 1 0 0\nmove 00 -1 0 0\n") {
+    while !server.record().ends_with("move 00 1 0 0\n") {
         assert!(Instant::now() < end, "the mouse did not move");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

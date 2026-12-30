@@ -1271,8 +1271,8 @@ impl Hub {
             (d.usb, d.ready)
         };
         let holds = self.held.since().is_some() || !ready;
-        if self.wiggle.is_due(usb, holds, now) {
-            wiggle::STEPS.into_iter().for_each(|m| self.pass_on(m));
+        if let Some(m) = self.wiggle.step(usb, holds, now) {
+            self.pass_on(m);
         }
         self.control_video(now);
         self.send_packets(now);

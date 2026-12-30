@@ -17,18 +17,6 @@ const FILE: &str = "mouse-wiggle";
 /// The lock screen of Windows turns the display off after a minute.
 const EVERY: Duration = Duration::from_secs(30);
 
-/// One step there and one back. The mouse that says how far it moved does it, because nobody has to know where the pointer is.
-pub const STEPS: [ToInput; 2] = [step(1), step(-1)];
-
-const fn step(dx: i8) -> ToInput {
-    ToInput::Move {
-        buttons: 0,
-        dx,
-        dy: 0,
-        wheel: 0,
-    }
-}
-
 /// The choice of the administrator.
 pub struct Wiggle {
     file: PathBuf,
@@ -61,6 +49,7 @@ impl Wiggle {
         Clock {
             on: self.on.subscribe(),
             last: Instant::now(),
+            back: false,
         }
     }
 }
@@ -70,6 +59,8 @@ pub struct Clock {
     on: watch::Receiver<bool>,
     /// The last time that the computer got something.
     last: Instant,
+    /// The next step is to the left.
+    back: bool,
 }
 
 impl Clock {
@@ -81,13 +72,27 @@ impl Clock {
         self.on.borrow().then(|| self.last + EVERY)
     }
 
+    /// One step to the right, and the next time one to the left. Both at once would not do: a computer that asks for the mouse only every few
+    /// seconds gets the first and not the second, and the pointer would wander off. The mouse that says how far it moved does it, because
+    /// nobody has to know where the pointer is.
+    ///
     /// A computer that sleeps stays asleep. `holds`: a key or button is down, and this must not let go of it.
-    pub fn is_due(&mut self, usb: Option<Usb>, holds: bool, now: Instant) -> bool {
+    pub fn step(&mut self, usb: Option<Usb>, holds: bool, now: Instant) -> Option<ToInput> {
         if self.next().is_none_or(|t| now < t) {
-            return false;
+            return None;
         }
         self.last = now;
-        !holds && !matches!(usb, Some(Usb::Asleep | Usb::Unplugged))
+        if holds || matches!(usb, Some(Usb::Asleep | Usb::Unplugged)) {
+            return None;
+        }
+        let dx = if self.back { -1 } else { 1 };
+        self.back = !self.back;
+        Some(ToInput::Move {
+            buttons: 0,
+            dx,
+            dy: 0,
+            wheel: 0,
+        })
     }
 }
 
@@ -95,31 +100,45 @@ impl Clock {
 mod tests {
     use super::*;
 
+    const READY: Option<Usb> = Some(Usb::Ready);
+
     fn clock(on: bool) -> (watch::Sender<bool>, Clock, Instant) {
         let (to, on) = watch::channel(on);
         let last = Instant::now();
-        (to, Clock { on, last }, last)
+        let back = false;
+        (to, Clock { on, last, back }, last)
+    }
+
+    /// How far it moves then.
+    fn moved(c: &mut Clock, usb: Option<Usb>, holds: bool, now: Instant) -> i8 {
+        match c.step(usb, holds, now) {
+            Some(ToInput::Move { dx, .. }) => dx,
+            None => 0,
+            m => panic!("{m:?}"),
+        }
     }
 
     #[test]
     fn it_waits_until_nobody_uses_the_computer() {
         let (_to, mut c, start) = clock(true);
         let at = |s| start + Duration::from_secs(s);
-        assert!(!c.is_due(Some(Usb::Ready), false, at(29)));
+        assert_eq!(moved(&mut c, READY, false, at(29)), 0);
         c.used(at(29));
-        assert!(!c.is_due(Some(Usb::Ready), false, at(58)));
-        assert!(c.is_due(Some(Usb::Ready), false, at(59)));
-        assert!(!c.is_due(Some(Usb::Ready), false, at(60)));
-        assert!(c.is_due(None, false, at(89)), "not every board knows");
+        assert_eq!(moved(&mut c, READY, false, at(58)), 0);
+        assert_eq!(moved(&mut c, READY, false, at(59)), 1);
+        assert_eq!(moved(&mut c, READY, false, at(60)), 0);
+        // Not every board knows whether the computer is there.
+        assert_eq!(moved(&mut c, None, false, at(89)), -1);
+        assert_eq!(moved(&mut c, READY, false, at(119)), 1);
     }
 
     #[test]
     fn it_wakes_nothing_and_lets_go_of_nothing() {
         let (_to, mut c, start) = clock(true);
         let at = |s| start + Duration::from_secs(s);
-        assert!(!c.is_due(Some(Usb::Asleep), false, at(100)));
-        assert!(!c.is_due(Some(Usb::Unplugged), false, at(200)));
-        assert!(!c.is_due(Some(Usb::Ready), true, at(300)));
+        assert_eq!(moved(&mut c, Some(Usb::Asleep), false, at(100)), 0);
+        assert_eq!(moved(&mut c, Some(Usb::Unplugged), false, at(200)), 0);
+        assert_eq!(moved(&mut c, Some(Usb::Ready), true, at(300)), 0);
         assert!(c.next() > Some(at(300)), "it must not try again at once");
     }
 
@@ -127,8 +146,9 @@ mod tests {
     fn it_is_off_until_somebody_turns_it_on() {
         let (to, mut c, start) = clock(false);
         let late = start + Duration::from_secs(100);
-        assert!(c.next().is_none() && !c.is_due(Some(Usb::Ready), false, late));
+        assert!(c.next().is_none());
+        assert_eq!(moved(&mut c, READY, false, late), 0);
         to.send_replace(true);
-        assert!(c.is_due(Some(Usb::Ready), false, late));
+        assert_eq!(moved(&mut c, READY, false, late), 1);
     }
 }
