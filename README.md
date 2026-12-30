@@ -9,8 +9,9 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 ## Features
 
 - **Video:** H.264 over WebRTC, with a WebSocket as the fallback. If a firewall is in between, open the [UDP port for WebRTC](notes/network.md#ports) too. You choose between sharp, smooth, and slow network.
-- **Control:** keyboard, mouse, touch, and the power and reset buttons. Paste a text, and the device types it. One person or program has control at a time, the page says who, and others can watch.
+- **Control:** keyboard, mouse, touch, and the power and reset buttons. Paste a text, and the device types it for the keyboard layout of the computer. A keyboard on the screen has the keys that yours does not have. One person or program has control at a time, the page says who, and others can watch.
 - **Virtual drive:** upload a CD or disk image and start the computer from it.
+- **USB speed:** slow at first, so that a BIOS can use the keyboard, and fast when the operating system asks for it. You can also [choose one](notes/host-control.md#speed). This needs our kernel for the NanoKVM boards.
 - **Users:** a password and permissions for each user, with optional passkeys and two-factor authentication.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
 - **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button, or on a touch screen with colours. It turns off after a time that you choose.
@@ -87,7 +88,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 | NanoKVM Lite | `nanokvm-lite` | The same. Without power buttons and display |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
-| JetKVM and Luckfox PicoKVM (in development, never tried) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
+| JetKVM and Luckfox PicoKVM (in development, never tried on a JetKVM) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
 | GL.iNet Comet PoE (in development, never tried) | `comet-poe` | A Linux system with open drivers for the video. See [the notes](notes/boards.md#glinet-comet-poe) |
 
 No HDMI HAT, capture stick, or power button has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
@@ -122,19 +123,25 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Part | State |
 |---|---|
 | Video, 1920 × 1080 | Works on the NanoKVM |
-| Video in other screen sizes | Not tried yet with Linux 7.3, which the images have now. With Linux 5.10, a NanoKVM showed 17 more sizes |
+| Video in 17 other [screen sizes](notes/sizes.md) | Works on the NanoKVM |
 | Keyboard, mouse, and drive | Works on the NanoKVM |
+| Pasting a text, and Caps Lock | Works on the NanoKVM |
+| The memory card as a USB drive | Works on the NanoKVM |
+| Time servers from the router | Works on the NanoKVM |
 | Tiny display on the device | Works on the NanoKVM |
 | Name of the device, SSH and its keys, in the page | Works on the NanoKVM |
 | AI agents | Works on the NanoKVM |
 | Updates of the whole system, also with one button | Works on the NanoKVM |
-| Going back to the version before, and updates of the server alone | Not tried on a device yet |
+| Going back to the version before, with the button in the page | Not tried on a device yet |
+| Updates of the server alone | Not tried on a device yet |
 | Looking for updates every day | Not tried on a device yet |
-| Power and reset buttons | Not tried on a computer yet |
+| Reset button | Works on the NanoKVM PCIe |
+| Power button | Not tried on a computer yet |
 | Network settings and Wi-Fi | Not tried on a device yet |
 | Passkeys | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
-| Touch screen with colours, and the memory card of a device with storage of its own | Not tried on a device yet |
+| Touch screen with colours | Works on a PicoKVM |
+| The memory card of a device with storage of its own | Not tried on a device yet |
 
 The automatic tests cover all of these with simulated parts.
 

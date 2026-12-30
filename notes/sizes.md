@@ -14,7 +14,7 @@ The computer chooses the size of its screen, and it changes that while it starts
 | Other sizes up to 1920 × 1080 | If the driver measures the size and the width is a multiple of 32, not tried on a device | The same with a multiple of 8 | Yes |
 | Larger than 1920 × 1080 | No | No | No |
 
-This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. That was with Linux 5.10. With Linux 7.3, which the images have since 0.1.0-rc.4, only 1920 × 1080 was tried on a device.
+This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. That was with Linux 5.10. With Linux 7.3 and the capture driver of 0.1.0-rc.7, all 18 sizes were complete and straight too.
 
 On the NanoKVM boards, a width that does not suit the capture driver gives a slanted picture, and nothing in the device notices that. So the server never uses such a size. It knows the capture driver of Gluur by the text `nanokvm-vi-yuv-stride-v2` in `/sys/module/soph_vi/version`.
 
@@ -43,7 +43,7 @@ The video role cannot do this alone, because it gives up the right to open devic
 - If it gives no pictures either, the server goes through the list as below, and tries the measured size once in each round.
 - A size that is not in the list must be the same in two readings. If the board can take it (see the table above), the server tries it too. Otherwise nothing starts again, and the page names the size and says that it does not work. 1366 × 768 is such a size, because its width is no multiple of 8.
 
-This was not tried on a device with this server yet.
+On a Cube with Linux 7.3, for changes to 8 sizes, the size was known after 8 to 10 seconds, and at 1920 × 1080 after 5. The picture came up to 2 seconds later. For 1366 × 768 the page said after 3 seconds that it does not work.
 
 ### The list
 
@@ -76,6 +76,6 @@ The times in this table are without a measured size.
 | The whole server, with a simulated board that gets no pictures with a wrong size | `cargo test -p gluur --test sizes` |
 | The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` and `the_eyes_say_why_there_is_no_picture` |
 | The rights of a video role that was started again | In a virtual machine, as root: `tools/test-root.sh` |
-| A real device | On the Cube, card tests 15 and 16: all 18 sizes, quick changes, and 1366 × 768. Every picture was straight and complete, no role ended early, and in 9 changes with the shorter tries no right size was given up too soon |
+| A real device | On the Cube with Linux 5.10, card tests 15 and 16: all 18 sizes, quick changes, and 1366 × 768. Every picture was straight and complete, no role ended early, and in 9 changes with the shorter tries no right size was given up too soon |
 
 Not tested on a real device: a cable that is unplugged during a change, a signal that is away for some seconds, and the PCIe card with other sizes.
