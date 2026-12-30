@@ -137,7 +137,7 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .typing { position: fixed; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
 
 /* Keys */
-.keys { margin: 0; inset: 3.5rem .75rem auto auto; width: min(100% - 1.5rem, 26rem); max-height: calc(100dvh - 4.25rem); padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); }
+.keys { margin: 0; inset: 3.5rem max(.75rem, var(--safe-right)) auto auto; width: min(100% - 1.5rem, 26rem); max-height: calc(100dvh - 4.25rem); padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); }
 .usb { position: absolute; inset: auto 0 0; margin: 0; max-width: none; padding: .5rem 1rem; text-align: center; background: rgb(0 0 0 / .72); pointer-events: none; }
 .keys h2 + .grid { margin-top: .5rem; }
 .keys .grid:not(.two) + h2, #capture-part { margin-top: 1.25rem; }
@@ -165,8 +165,10 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 #paste-signs b { padding: 0 .375rem; border: 1px solid var(--line); border-radius: 4px; background: var(--back); font: 1rem ui-monospace, monospace; }
 #paste-result { margin: .75rem 0; }
 #paste-result:empty { display: none; }
-/* The keyboard on the screen. board.js says where it is. */
-.board { position: fixed; top: 0; left: 0; z-index: 1; width: min(100vw, 50rem); padding: 0 .375rem .375rem; border: 1px solid #6d7482; border-radius: 10px; background: #22252c; box-shadow: 0 .25rem 1rem rgb(0 0 0 / .5); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+/* The keyboard on the screen. board.js says where it is, clear of the camera and the round corners of a phone. The bar at
+   the bottom of an iPhone may lie over its lower edge: on its side the phone has no height for more. */
+:root { --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px); }
+.board { position: fixed; top: 0; left: 0; z-index: 1; width: min(100vw - var(--safe-left) - var(--safe-right), 50rem); padding: 0 .375rem .375rem; border: 1px solid #6d7482; border-radius: 10px; background: #22252c; box-shadow: 0 .25rem 1rem rgb(0 0 0 / .5); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
 .board svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .board header { display: flex; align-items: center; }
 #board-layout { width: auto; max-width: 11rem; min-height: 2rem; padding: 0 .25rem; border-color: #6d7482; background: #3a3f4a; color: #fff; font-size: .8125rem; text-overflow: ellipsis; }
@@ -190,6 +192,7 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 @media (pointer: coarse) { /* Lower on a phone that lies on its side, so that all of it is there. */
   .board__keys { --key: min(2.75rem, (100dvh - 9rem) / 6); }
   #board-layout { min-height: 2.75rem; font-size: 1rem; } }
+@media (pointer: coarse) and (max-height: 21rem) { .board__part button { line-height: 1; } }
 .choices { display: grid; gap: 1rem; margin-top: 1rem; }
 .choices button { width: 100%; }
 .confirm { display: grid; gap: .625rem; margin-top: 1rem; }
@@ -205,7 +208,7 @@ progress { accent-color: var(--yellow); }
 button[aria-pressed="true"] { background: var(--yellow); color: var(--ink); border-color: var(--yellow); }
 
 /* Settings */
-dialog { margin: auto; width: min(100% - 1.5rem, 56rem); max-width: none; height: min(100dvh - 1.5rem, 46rem); max-height: none; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); }
+dialog { margin: auto; width: min(100% - 2 * max(.75rem, var(--safe-left), var(--safe-right)), 56rem); max-width: none; height: min(100dvh - 1.5rem, 46rem); max-height: none; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); }
 dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
 dialog header { display: flex; align-items: center; gap: .75rem; padding: .75rem 1.25rem; border-bottom: 1px solid var(--soft); }
@@ -345,6 +348,8 @@ ul.box { list-style: none; padding: 0; }
   .tools .touch-only { display: inline-flex; }
   #fullscreen { display: none; }
   .tools button { min-height: 2.75rem; }
+  /* Safari on an iPhone zooms into a field with smaller letters, and stays there. */
+  .pages textarea, #paste textarea { font-size: 1rem; }
 }
 @media (max-width: 30rem) {
   .bar { gap: .5rem; }

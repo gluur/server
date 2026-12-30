@@ -7,7 +7,9 @@ mod device;
 mod disk;
 mod hid;
 mod reports;
+mod speed;
 
 pub use device::{Device, Id, define, drive_folders, has_port, open_hid};
 pub use disk::Disk;
 pub use hid::{Bus, Hid, Node, Tuning};
+pub use speed::SpeedFiles;

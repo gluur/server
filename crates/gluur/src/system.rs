@@ -1,6 +1,6 @@
-//! The files for the system around the server, `ssh`, `root-password`, `time`, `hostname` and `card`, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password`, `time`, `time-dhcp`, `clock`, `hostname`, `card`, and both for the USB drive, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for nine changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for twelve changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +16,7 @@ use gluur_core::handoff::ToRole;
 use gluur_core::hostname::{Hostname, Naming};
 use gluur_core::ssh::{self, Key};
 use gluur_core::system::{Change, Mark, RootHash, State};
+use gluur_core::usb_drive;
 use rustix::fs::OFlags;
 use rustix::process::{Pid, Signal, geteuid, kill_process_group};
 
@@ -29,6 +30,13 @@ pub const TIME: &str = "time";
 /// What an administrator wants with the memory card. The system removes it before it begins.
 const CARD: &str = "card";
 pub const HOSTNAME: &str = "hostname";
+/// Whether the time servers of the router count too. Beside [`TIME`], whose form an older system must still take after going back.
+const TIME_DHCP: &str = "time-dhcp";
+/// The time of a browser. The system removes it.
+const CLOCK: &str = "clock";
+/// When an unused USB drive closes, and the wish to open one now, which the system removes before it begins.
+const DRIVE_MINUTES: &str = "usb-drive-minutes";
+const DRIVE_NOW: &str = "usb-drive-now";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
@@ -70,8 +78,11 @@ pub fn root(folder: &Path) -> Option<Mark> {
 /// Who sets the clock. Without the file, or when it is damaged, it is as if nobody chose anything.
 pub fn time(folder: &Path) -> clock::Settings {
     let text = read(&folder.join(TIME), clock::FILE_MAX as u64);
-    text.and_then(|t| clock::Settings::read(&t))
-        .unwrap_or_default()
+    let mut settings = text
+        .and_then(|t| clock::Settings::read(&t))
+        .unwrap_or_default();
+    settings.dhcp = small(&folder.join(TIME_DHCP)).as_deref() != Some("off\n");
+    settings
 }
 
 /// The name that somebody chose. A damaged file counts as none, as for the system.
@@ -97,6 +108,7 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
             chosen: hostname(folder),
             ..Naming::default()
         },
+        drive: None,
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -108,7 +120,7 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
 
 /// Replaces a file as a whole. Without a change nothing is written.
 /// The system refuses a file with another owner or mode, so that counts as a change.
-fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+pub fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     let ours = fs::symlink_metadata(path)
         .is_ok_and(|m| m.mode() & 0o7777 == mode && m.uid() == geteuid().as_raw());
     if ours && read(path, text.len() as u64 + 1).as_deref() == Some(text) {
@@ -143,6 +155,9 @@ pub struct System {
     /// The same for the memory card, on a device that has one beside its storage.
     card: Option<card::Status>,
     card_file: Option<PathBuf>,
+    /// The same for the USB drive.
+    drive: Option<u8>,
+    drive_file: PathBuf,
     /// The same for the name: which one it uses by itself, and which one it announces.
     names: (Option<Hostname>, String),
     hostname_file: PathBuf,
@@ -173,6 +188,8 @@ impl System {
             time_file: around.time,
             card: None,
             card_file: around.card,
+            drive: None,
+            drive_file: around.drive,
             names: Default::default(),
             hostname_file: around.hostname,
             announced: around.announced,
@@ -203,23 +220,27 @@ impl System {
         let mut state = state(&self.folder, self.keys.as_deref(), self.done, self.works);
         state.time = self.time.clone();
         state.card = self.card.clone();
+        state.drive = self.drive;
         (state.naming.default, state.naming.used) = self.names.clone();
         state
     }
 
-    /// Returns whether the system says something else about the clock, the card or the name.
+    /// Returns whether the system says something else about the clock, the card, the USB drive or the name.
     fn look(&mut self) -> bool {
         self.looked = Instant::now();
         let text = read(&self.time_file, clock::FILE_MAX as u64);
         let now = text.and_then(|t| clock::Status::read(&t));
         let card = self.card_file.as_ref();
         let card = card.and_then(|f| card::Status::read(&read(f, card::FILE_MAX as u64)?));
+        let drive = read(&self.drive_file, usb_drive::FILE_MAX as u64);
+        let drive = drive.and_then(|t| usb_drive::read(&t));
         let default = small(&self.hostname_file).and_then(|t| Naming::default_in(&t));
         // The role of the screen says in the log when that file cannot be used.
         let used = self.announced.as_deref().map(screen::announced);
         let names = (default, used.and_then(Result::ok).unwrap_or_default());
-        let new = now != self.time || card != self.card || names != self.names;
-        (self.time, self.card, self.names) = (now, card, names);
+        let new =
+            now != self.time || card != self.card || drive != self.drive || names != self.names;
+        (self.time, self.card, self.drive, self.names) = (now, card, drive, names);
         new
     }
 
@@ -270,7 +291,27 @@ impl System {
             ),
             Change::Clock(settings) => (
                 "the settings for the clock are new",
-                file(TIME, &settings.text(), 0o600),
+                file(
+                    TIME_DHCP,
+                    if settings.dhcp { "on\n" } else { "off\n" },
+                    0o600,
+                )
+                .and_then(|()| file(TIME, &settings.text(), 0o600)),
+            ),
+            Change::Now(seconds) => (
+                "the clock gets the time of a browser",
+                file(CLOCK, &format!("{seconds}\n"), 0o600),
+            ),
+            Change::DriveMinutes(minutes) => (
+                "an unused USB drive closes after another time",
+                file(DRIVE_MINUTES, &format!("{minutes}\n"), 0o600),
+            ),
+            Change::DriveOpen => (
+                "the device restarts with the card as a USB drive",
+                match self.drive {
+                    Some(_) => file(DRIVE_NOW, "open\n", 0o600),
+                    None => Err(io::Error::other("this device cannot do that")),
+                },
             ),
             Change::Card(wish) => {
                 let card = self.card.as_ref();
@@ -304,7 +345,7 @@ impl System {
         }
         self.done = self.done.wrapping_add(1);
         self.asked = true;
-        if stored || !matches!(change, Change::Card(_)) {
+        if stored || !matches!(change, Change::Card(_) | Change::DriveOpen) {
             self.apply();
         }
     }
@@ -370,7 +411,8 @@ impl System {
             }
         }
         // Only here: while the program runs, this would look like the answer to a change.
-        let new = self.looked.elapsed() >= LOOK && self.look();
+        // With an answer it looks at once: the program may just have written something new.
+        let new = (self.asked || self.looked.elapsed() >= LOOK) && self.look();
         (std::mem::take(&mut self.asked) || new).then(|| ToRole::System(Box::new(self.state())))
     }
 }

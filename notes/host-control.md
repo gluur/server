@@ -45,6 +45,25 @@ what was not is at the end.
 - Only a pressed key wakes a sleeping computer, at most once per second, and the key itself does not arrive.
 - The page says when the computer sleeps or is not connected.
 
+### Speed
+
+Settings > Device has the choice, for everybody with the permission `settings`. It says which speed is in use too, from `current_speed` of the USB controller.
+
+| Choice | `max_speed` of the device | `auto_speed` of the controller |
+|---|---|---|
+| Automatic: slow at first, fast when the operating system asks for it | `super-speed-plus`, which the kernel has by itself | 1 |
+| Fast | the same | 0 |
+| Compatible: always slow, for a computer that beeps or loses the keyboard | `full-speed` | stays as it is |
+
+- `auto_speed` is `/sys/bus/platform/devices/4340000.usb/auto_speed`, which only the kernel for the NanoKVM boards has. Without it there is no "Automatic". Without a choice it is
+  "Automatic" where that exists, and otherwise "Fast". A kernel without `max_speed` has no choice, and the page shows nothing about it.
+- The choice is the file `usb-speed` in the state folder. An older state folder does not have it, and that is as if nobody chose anything.
+- For a change, the starting process ends the input role, which lets go of all keys and buttons. Then it disconnects the device, writes both files, connects it, and starts the input
+  role again: the files of the old keyboard and mice do not work any more. The image stays in the drive, but the computer sees it go and come back. The page says so before.
+- If that fails, the device gets the speed from before. If the input role does not end within 3 s, it is killed.
+- Tested with normal files in `crates/gluur/tests/usb_speed.rs`, and with a kernel without `auto_speed` in `tools/test-hands.sh`. Not tried on a device yet.
+- The simulated board has the same files in `sim/usb` in its state folder.
+
 ## Virtual drive
 
 - A new role `drive` (user 8104) changes the image, because that can wait for the computer and the input role may not. It sees only its own processes
@@ -110,9 +129,9 @@ The panel "Keys" can show a keyboard over the picture (`page/board.js`), for key
 
 | Where | Real | Not real |
 |---|---|---|
-| `tools/test-hands.sh`, a virtual machine with the program for the card | configfs, HID and mass storage of Linux, its USB host side, keyboard, mouse and disk drivers; lines in sysfs that keep their level; users, own folders and filters | the USB controller (`dummy_hcd`: the machine is plugged into itself); the lines lead nowhere; the light is a line that the test sets; a newer kernel (6.12) without `wakeup_on_write`; "cable out" means that the computer lets go of the device |
+| `tools/test-hands.sh`, a virtual machine with the program for the card | configfs, HID and mass storage of Linux, its USB host side, keyboard, mouse and disk drivers; lines in sysfs that keep their level, under the name and number of a card; users, own folders and filters | the USB controller (`dummy_hcd`: the machine is plugged into itself); the lines lead nowhere; the folders `chip0` and `chip7` with their labels, which Linux has since 6.17; the light is a line that the test sets; a newer kernel (6.12) without `wakeup_on_write`; "cable out" means that the computer lets go of the device |
 | 14 unit tests in `gluur-usb` | nothing | the computer and time are simulated: pauses, sleep, waking, both kinds of errors |
-| 2 unit tests in `board-sg2002`, 1 of the light in `gluur-core` | nothing | ordinary files instead of lines |
+| 5 unit tests in `board-sg2002`, 1 of the light in `gluur-core` | nothing | ordinary files instead of lines |
 | the simulated board and the browser | the page | everything else |
 
 In the virtual machine: 600 letters complete and in order, both mice, keys released after a killed role and after a new connection, both kinds of drive with the

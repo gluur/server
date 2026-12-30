@@ -147,7 +147,17 @@ async fn the_device_and_its_certificate_get_another_name() {
     assert_eq!(mode & 0o777, 0o644);
     // It is there when the answer comes, so the link in the page leads to the right one.
     let after = certificate(&d.server);
-    assert_eq!(after.0, ["gluur.local", "kvm-1", "kvm-1.local"]);
+    assert_eq!(
+        after.0,
+        [
+            "gluur.local",
+            "gluur",
+            "gluur-1a2b",
+            "gluur-1a2b.local",
+            "kvm-1",
+            "kvm-1.local"
+        ]
+    );
     assert_ne!(after.1, before.1);
     d.server
         .output
@@ -174,7 +184,15 @@ async fn the_device_and_its_certificate_get_another_name() {
         (&r.1["used"], &r.1["settled"]),
         (&json!("desk-2.local"), &json!(true))
     );
-    let names = ["gluur.local", "desk", "desk.local", "desk-2.local"];
+    let names = [
+        "gluur.local",
+        "gluur",
+        "gluur-1a2b",
+        "gluur-1a2b.local",
+        "desk",
+        "desk.local",
+        "desk-2.local",
+    ];
     assert_eq!(certificate(&d.server).0, names);
     // It counts on from a number that is there.
     let r = call_it(&mut c, "kvm-1", PASSWORD).await;
@@ -182,21 +200,34 @@ async fn the_device_and_its_certificate_get_another_name() {
         (&r.1["used"], &r.1["settled"]),
         (&json!("kvm-2.local"), &json!(true))
     );
-    let names = ["gluur.local", "kvm-1", "kvm-1.local", "kvm-2.local"];
+    let names = [
+        "gluur.local",
+        "gluur",
+        "gluur-1a2b",
+        "gluur-1a2b.local",
+        "kvm-1",
+        "kvm-1.local",
+        "kvm-2.local",
+    ];
     assert_eq!(certificate(&d.server).0, names);
     fs::remove_file(d.path("taken")).unwrap();
 
-    // Without a name it is the one of the device.
+    // Without a name it is the one of the device. The certificate has it already, so browsers keep their exception.
+    let before = certificate(&d.server);
     let r = call_it(&mut c, "", PASSWORD).await;
     assert_eq!(
         (r.0, &r.1["name"], &r.1["used"]),
         (StatusCode::OK, &json!(""), &json!("gluur-1a2b.local"))
     );
     assert!(!d.path("system/hostname").exists());
-    assert_eq!(
-        certificate(&d.server).0,
-        ["gluur.local", "gluur-1a2b", "gluur-1a2b.local"]
-    );
+    assert_eq!(certificate(&d.server), before);
+    // The same after a restart.
+    let mut d = d;
+    d.restart();
+    let mut c = common::other(&d.server).await;
+    settled(&mut c, "gluur-1a2b.local").await;
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    assert_eq!(certificate(&d.server), before);
 }
 
 #[tokio::test]
@@ -266,13 +297,20 @@ async fn a_name_that_another_device_has_comes_into_the_certificate_by_itself() {
         (r.0, &r.1["used"], &r.1["settled"]),
         (StatusCode::OK, &json!(""), &json!(false))
     );
-    let names = ["gluur.local", "kvm-1", "kvm-1.local"];
+    let names = [
+        "gluur.local",
+        "gluur",
+        "gluur-1a2b",
+        "gluur-1a2b.local",
+        "kvm-1",
+        "kvm-1.local",
+    ];
     assert_eq!(certificate(&d.server).0, names);
     announce("kvm-2.local");
     assert_eq!(settled(&mut c, "kvm-2.local").await["settled"], true);
     let now = has("kvm-2.local");
-    assert_eq!(now.0[..3], names);
-    assert_eq!(now.0.len(), 4);
+    assert_eq!(now.0[..6], names);
+    assert_eq!(now.0.len(), 7);
 }
 
 #[tokio::test]
@@ -347,9 +385,11 @@ async fn a_device_that_is_called_gluur_by_itself_finds_its_way_back() {
     tokio::time::sleep(std::time::Duration::from_secs(12)).await;
     assert_eq!(certificate(&d.server), first);
     assert_eq!(call_it(&mut c, "kvm-1", PASSWORD).await.0, StatusCode::OK);
+    let chosen = certificate(&d.server);
+    assert_eq!(chosen.0, ["gluur.local", "gluur", "kvm-1", "kvm-1.local"]);
     let r = call_it(&mut c, "", PASSWORD).await;
     assert_eq!((r.0, &r.1["used"]), (StatusCode::OK, &json!("gluur.local")));
-    assert_eq!(certificate(&d.server).0, ["gluur.local", "gluur"]);
+    assert_eq!(certificate(&d.server), chosen);
 }
 
 #[tokio::test]
@@ -376,6 +416,13 @@ async fn a_certificate_of_the_owner_stays_as_it_is() {
     assert_eq!(r.0, StatusCode::OK);
     assert_eq!(
         certificate(&d.server).0,
-        ["gluur.local", "desk", "desk.local"]
+        [
+            "gluur.local",
+            "gluur",
+            "gluur-1a2b",
+            "gluur-1a2b.local",
+            "desk",
+            "desk.local"
+        ]
     );
 }

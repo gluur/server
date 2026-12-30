@@ -370,6 +370,9 @@ impl Tab {
     async fn fits(&mut self, width: u32) {
         let r = self.js(&format!("[...document.querySelectorAll('button, input, p, h1, h2')].filter(e => e.checkVisibility() && (e.getBoundingClientRect().right > {width} + 1 || e.getBoundingClientRect().left < -1)).map(e => e.outerHTML)")).await;
         assert_eq!(r, json!([]));
+        // Safari on an iPhone zooms into a field with letters below 16 pixels.
+        let small = self.js("matchMedia('(pointer: coarse)').matches ? [...document.querySelectorAll('input:not([type=radio], [type=checkbox], [type=file]), select, textarea')].filter(e => parseFloat(getComputedStyle(e).fontSize) < 16).map(e => e.id) : []").await;
+        assert_eq!(small, json!([]));
     }
 
     /// Only the answers that the test asked for may be reported as errors.
@@ -1809,8 +1812,8 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     // On a phone it has two sides. Each key is large enough to hit.
     for (width, height) in [(360, 740), (320, 568), (740, 360)] {
         t.size(width, height, true).await;
-        t.until("document.querySelector('#board').getBoundingClientRect().right <= innerWidth")
-            .await;
+        // The page moves it when it hears of the new size.
+        t.until(&format!("{place}.every((n) => n >= 0)")).await;
         t.fits(width).await;
         t.picture(&format!("board-phone-{width}")).await;
         let p = t.js(place).await;
@@ -1822,6 +1825,22 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
             "{width}: {p}"
         );
     }
+    // A phone on its side has the camera at one end, and round corners. Nothing of the keyboard is there.
+    let safe = |side: u32| {
+        format!(
+            "for (const n of ['left', 'right']) document.documentElement.style.setProperty(`--safe-${{n}}`, '{side}px')"
+        )
+    };
+    t.size(874, 300, true).await;
+    t.js(&safe(59)).await;
+    t.until("(() => { const b = document.querySelector('#board').getBoundingClientRect(), s = document.querySelector('#stage').getBoundingClientRect(); return b.left >= 59 && b.right <= innerWidth - 59 && b.top >= s.top && b.bottom <= innerHeight; })()")
+        .await;
+    t.picture("board-phone-camera").await;
+    t.click("#keys-open").await;
+    t.until("document.querySelector('#keys').getBoundingClientRect().right <= innerWidth - 59")
+        .await;
+    t.click("#keys-open").await;
+    t.js(&safe(0)).await;
     t.size(360, 740, true).await;
     t.until("document.querySelectorAll('#board [data-key]').length < 60")
         .await;
@@ -2850,6 +2869,19 @@ async fn a_person_chooses_who_sets_the_clock() {
     t.fits(360).await;
     t.picture("phone-time-servers").await;
     t.size(1280, 800, false).await;
+    t.until("document.querySelector('#time-dhcp').checked")
+        .await;
+    t.click("#time-dhcp").await;
+    t.click("#time-save").await;
+    t.sees("Saved.").await;
+    assert_eq!(d.read("system/time-dhcp").as_deref(), Some("off\n"));
+    t.click("#time-dhcp").await;
+    std::fs::write(
+        d.path("gluur-time"),
+        "state synced\nchecked 1798400000\nserver browser\n",
+    )
+    .unwrap();
+    t.sees("The time is from your browser, set on").await;
     t.click("#time-default").await;
     t.click("#time-automatic").await;
     t.click("#time-save").await;
@@ -2873,6 +2905,78 @@ async fn a_person_chooses_who_sets_the_clock() {
     t.sees("The system of the device sets the clock. It cannot be changed here.")
         .await;
     t.no_errors(&["422 (Unprocessable Entity)"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_chooses_the_speed_of_the_usb_port() {
+    let server = Server::start();
+    let usb = server.dir.0.join("sim/usb");
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.until("document.querySelector('#usb-speed-automatic').checked")
+        .await;
+    t.sees("In use now: fast (480 Mbit/s).").await;
+    t.sees("drop out for a moment").await;
+    everywhere(&mut t, "#usb-speed", "usb-speed").await;
+    t.click("#usb-speed-compatible").await;
+    std::fs::write(usb.join("udc/sim/current_speed"), "full-speed\n").unwrap();
+    // Only the button changes something.
+    t.sees("In use now: slow (12 Mbit/s).").await;
+    assert_eq!(
+        std::fs::read_to_string(usb.join("max_speed")).unwrap(),
+        "super-speed-plus"
+    );
+    t.until("document.querySelector('#usb-speed-compatible').checked")
+        .await;
+    t.click("#usb-speed-save").await;
+    t.sees("Saved. Keyboard, mouse and virtual drive are back in a moment.")
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(usb.join("max_speed")).unwrap(),
+        "full-speed"
+    );
+    // On another kernel there is one choice less.
+    std::fs::remove_file(usb.join("auto_speed")).unwrap();
+    t.click("#usb-speed-fast").await;
+    t.click("#usb-speed-save").await;
+    t.until("document.querySelector('#usb-speed-automatic-part').hidden && document.querySelector('#usb-speed-fast').checked")
+        .await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_opens_the_card_as_a_usb_drive() {
+    let d =
+        Device::prepared(|dir| std::fs::write(dir.join("gluur-usb-drive"), "minutes 5\n").unwrap());
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.until("document.querySelector('#usb-drive-minutes').value === '5'")
+        .await;
+    t.js("const s = document.querySelector('#usb-drive-minutes'); s.value = '15'; s.dispatchEvent(new Event('change'))").await;
+    common::eventually("the time", || {
+        d.read("system/usb-drive-minutes").filter(|m| m == "15\n")
+    });
+    t.click("#usb-drive summary").await;
+    t.sees("Nothing is erased.").await;
+    everywhere(&mut t, "#usb-drive", "usb-drive").await;
+    t.write("#usb-drive-password", "not my password").await;
+    t.click("#usb-drive-form button.main").await;
+    t.sees("The password is not right.").await;
+    assert!(d.read("opened").is_none());
+    t.js("document.querySelector('#usb-drive-password').value = ''")
+        .await;
+    t.write("#usb-drive-password", PASSWORD).await;
+    t.click("#usb-drive-form button.main").await;
+    t.sees("The device restarts as a USB drive").await;
+    t.picture("usb-drive-restart-light").await;
+    common::eventually("the wish", || d.read("opened"));
+    t.no_errors(&["403 (Forbidden)"]);
 }
 
 /// The section of the settings, on a screen and on a phone, light and dark.

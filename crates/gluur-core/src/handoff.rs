@@ -14,6 +14,8 @@ use crate::screen::Place;
 use crate::sizes::{Next, Size};
 use crate::ssh;
 use crate::system::{self, Change, RootHash};
+use crate::usb_drive;
+use crate::usb_speed::{self, Speed};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
@@ -54,6 +56,8 @@ pub enum ToRole {
     System(Box<system::State>),
     /// For the role that looks for updates and for the one that installs them, before the link: what exactly it has to do.
     Task(String),
+    /// For the web role: how fast our USB device is.
+    UsbSpeed(usb_speed::State),
     /// For the web role: the update that a person wants comes from here.
     Fetch(OwnedFd),
 }
@@ -73,6 +77,8 @@ pub enum FromWeb {
     Look,
     /// Get the file of this version, such as `system 1.2.0`.
     Fetch(String),
+    /// Give our USB device another speed.
+    UsbSpeed(Speed),
     /// Change something in the system.
     System(Change),
 }
@@ -128,6 +134,10 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             rustix::net::send(to, &[&[13], &state.encode()[..]].concat(), flags)?;
             return Ok(());
         }
+        ToRole::UsbSpeed(state) => {
+            rustix::net::send(to, &[&[16], &state.encode()[..]].concat(), flags)?;
+            return Ok(());
+        }
         ToRole::Buttons(None) => {
             rustix::net::send(to, &[7], flags)?;
             return Ok(());
@@ -173,6 +183,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
     let bad = |what| Err(io::Error::new(io::ErrorKind::InvalidData, what));
     let fits = match data[0] {
         5 | 11 => got.bytes == 2,
+        16 => got.bytes == 6,
         9 => (7..=7 + Place::NAME_MAX).contains(&got.bytes),
         13 | 14 => got.bytes > 1,
         _ => got.bytes == 1,
@@ -205,6 +216,10 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
             Some(state) => Ok(Some(ToRole::System(Box::new(state)))),
             None => bad("bad state of the system"),
         },
+        (16, None) => match usb_speed::State::decode(&data[1..got.bytes]) {
+            Some(state) => Ok(Some(ToRole::UsbSpeed(state))),
+            None => bad("bad speed of the USB device"),
+        },
         (9, None) => {
             let name = std::str::from_utf8(&data[7..got.bytes]).unwrap_or("\n");
             if !Place::is_name(name) || data[1] > 1 || data[2] > 1 {
@@ -236,6 +251,10 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(15);
             data.extend(what.as_bytes());
         }
+        FromWeb::UsbSpeed(speed) => {
+            data.push(21);
+            data.extend(speed.name().as_bytes());
+        }
         FromWeb::System(Change::SshOn) => data.push(8),
         FromWeb::System(Change::SshOff) => data.push(9),
         FromWeb::System(Change::Root(hash)) => {
@@ -252,9 +271,15 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.extend(key.line().as_bytes());
         }
         FromWeb::System(Change::Clock(settings)) => {
-            data.push(14);
+            data.extend([14, u8::from(settings.dhcp)]);
             data.extend(settings.text().as_bytes());
         }
+        FromWeb::System(Change::Now(seconds)) => {
+            data.push(18);
+            data.extend(seconds.to_le_bytes());
+        }
+        FromWeb::System(Change::DriveMinutes(minutes)) => data.extend([19, *minutes]),
+        FromWeb::System(Change::DriveOpen) => data.push(20),
         FromWeb::System(Change::Card(wish)) => {
             data.push(16);
             data.extend(wish.text().as_bytes());
@@ -369,14 +394,28 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
                 _ => Err(bad()),
             }
         }
-        [14, settings @ ..] => {
+        [14, dhcp @ 0..=1, settings @ ..] => {
             let settings = std::str::from_utf8(settings).ok();
-            let settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
+            let mut settings = settings.and_then(clock::Settings::read).ok_or_else(bad)?;
+            settings.dhcp = *dhcp == 1;
             Ok(Some(FromWeb::System(Change::Clock(settings))))
         }
         [16, wish @ ..] => {
             let wish = std::str::from_utf8(wish).ok().and_then(card::Wish::read);
             Ok(Some(FromWeb::System(Change::Card(wish.ok_or_else(bad)?))))
+        }
+        [18, seconds @ ..] => {
+            let seconds = seconds.try_into().map_err(|_| bad())?;
+            let now = Change::Now(u64::from_le_bytes(seconds));
+            Ok(Some(FromWeb::System(now)))
+        }
+        [19, m] if usb_drive::MINUTES.contains(m) => {
+            Ok(Some(FromWeb::System(Change::DriveMinutes(*m))))
+        }
+        [20] => Ok(Some(FromWeb::System(Change::DriveOpen))),
+        [21, speed @ ..] => {
+            let speed = std::str::from_utf8(speed).ok().and_then(Speed::from_name);
+            Ok(Some(FromWeb::UsbSpeed(speed.ok_or_else(bad)?)))
         }
         [17] => Ok(Some(FromWeb::System(Change::Name(None)))),
         [17, name @ ..] => {
@@ -490,7 +529,14 @@ mod tests {
                 root: mark.filter(|_| n & 8 != 0),
                 built_in: n & 16 != 0,
                 keys: if n & 32 != 0 { keys.clone() } else { vec![] },
-                clock: clock::Settings::new(n & 1 != 0, &servers[..usize::from(n) % 5]).unwrap(),
+                clock: {
+                    let automatic = n & 1 != 0;
+                    let servers = &servers[..usize::from(n) % 5];
+                    let mut clock = clock::Settings::new(automatic, servers).unwrap();
+                    clock.dhcp = n & 2 != 0;
+                    clock
+                },
+                drive: (n & 32 != 0).then_some([0, 1, 5, 15, 60][usize::from(n % 5)]),
                 time: clock::Status::read("state synced\nchecked 5\nserver a\n")
                     .filter(|_| n & 2 != 0),
                 card: card::Status::read("on=card\ncard=used\nid=0123456789\nunseen=3\n")
@@ -520,6 +566,39 @@ mod tests {
     }
 
     #[test]
+    fn the_speed_of_the_usb_device_arrives_as_it_is() {
+        let (starter, role) = pair().unwrap();
+        for n in 0..8u8 {
+            for chosen in Speed::ALL {
+                for now in [None, Some(12), Some(480), Some(5000), Some(10_000)] {
+                    let state = usb_speed::State {
+                        done: 250 + n % 6,
+                        possible: n & 1 != 0,
+                        automatic: n & 2 != 0,
+                        works: n & 4 != 0,
+                        chosen,
+                        now,
+                    };
+                    send_to_role(&starter, ToRole::UsbSpeed(state)).unwrap();
+                    let got = receive_in_role(&role).unwrap();
+                    assert!(matches!(got, Some(ToRole::UsbSpeed(s)) if s == state));
+                }
+            }
+        }
+        for bad in [
+            &[16][..],
+            &[16, 0, 0, 0, 0],
+            &[16, 0, 8, 0, 0, 0],
+            &[16, 0, 0, 3, 0, 0],
+            &[16, 0, 0, 0, 1, 0],
+            &[16, 0, 0, 0, 0, 0, 0],
+        ] {
+            rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
+            assert!(receive_in_role(&role).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn only_known_messages_arrive() {
         let (starter, web) = pair().unwrap();
         let key =
@@ -534,6 +613,9 @@ mod tests {
             FromWeb::Back,
             FromWeb::BackSystem,
             FromWeb::Look,
+            FromWeb::UsbSpeed(Speed::Automatic),
+            FromWeb::UsbSpeed(Speed::Fast),
+            FromWeb::UsbSpeed(Speed::Compatible),
             FromWeb::System(Change::SshOn),
             FromWeb::System(Change::SshOff),
             FromWeb::System(Change::Locked),
@@ -541,6 +623,14 @@ mod tests {
             FromWeb::System(Change::Add(vec![key.clone(), key.clone()])),
             FromWeb::System(Change::Remove(key.clone())),
             FromWeb::System(Change::Clock(clock::Settings::default())),
+            FromWeb::System(Change::Clock({
+                let mut off = clock::Settings::default();
+                off.dhcp = false;
+                off
+            })),
+            FromWeb::System(Change::Now(1_800_000_000)),
+            FromWeb::System(Change::DriveMinutes(15)),
+            FromWeb::System(Change::DriveOpen),
             FromWeb::System(Change::Card(card::Wish::Restart)),
             FromWeb::System(Change::Card(card::Wish::Erase(
                 card::Id::read("0123456789").unwrap(),
@@ -573,6 +663,9 @@ mod tests {
             b"\x11-a",
             b"\x11a\n",
             b"\x11\xff",
+            b"\x15",
+            b"\x15slow",
+            b"\x15fast\n",
             b"\x08x",
             b"\x09\n",
             b"\x0a",

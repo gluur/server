@@ -123,6 +123,33 @@ async fn requests_without_a_login_keep_no_places() {
     assert_eq!(r.0, StatusCode::OK);
 }
 
+/// Behind a proxy or NAT: people who are logged in go on while somebody else there takes all places without a login.
+#[tokio::test]
+async fn a_few_browsers_share_an_address_with_a_flood() {
+    let server = Server::start();
+    let owner = server.owner().await;
+    let to = server.client();
+    let mut all = Vec::new();
+    let mut browsers = Vec::new();
+    for _ in 0..3 {
+        let mut c = server.client();
+        let r = in_time("a login", c.login(common::PASSWORD)).await;
+        assert_eq!(r.0, StatusCode::OK);
+        browsers.push(c);
+    }
+    browsers.push(owner);
+    for _ in 0..32 {
+        all.push(in_time("a connection", silent("127.0.0.1", &to, "/api/login")).await);
+    }
+    for c in &mut browsers {
+        let r = in_time("a browser", c.call("GET", "/api/sessions", None)).await;
+        assert_eq!(r.0, StatusCode::OK);
+    }
+    // A second address gets in too.
+    let r = login_from("127.0.0.2", &to, "admin", common::PASSWORD).await;
+    assert!(r.starts_with("HTTP/1.1 200 "), "{r}");
+}
+
 /// An upload is no small request: it may take long, as long as something comes.
 #[tokio::test]
 async fn an_upload_over_a_slow_network_is_no_silent_connection() {

@@ -83,13 +83,15 @@ of the program, and it has no `unsafe` parts of ours around it. It gets 1184 byt
 | The whole body of a request, except uploads | 10 seconds, then `408` |
 | An upload from which nothing comes | 20 seconds, as before |
 
+- Plain HTTP (port 80) has 16 places, and 8 for one address. One more is closed at once.
 - From an address with too many goes one that only waits for its next request, otherwise the oldest.
 - When all 40 are taken, one goes from the address that has the most. Addresses from which somebody was logged in during the last 24 hours go last.
 - Each request says again whether there is a login. An open page (WebSocket) does not count here, see "Places for pages" in `users.md`.
 - There is only HTTP/1.1, so one connection has one request at a time.
 
 What stays: somebody with more than 40 addresses in the same network, who never stops, can keep out a person whose address the device does not know yet. Behind a proxy all people have the same
-address and share the 8 places until they are logged in.
+address and share the 8 places until they are logged in. That is enough for a few browsers, each with a stream: a logged-in connection has a place of its own, and an open page does not
+count. A larger number would let fewer addresses fill all places.
 
 ## What a connection costs
 

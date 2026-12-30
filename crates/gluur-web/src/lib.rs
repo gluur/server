@@ -33,6 +33,7 @@ mod still;
 mod system;
 mod typing;
 mod update;
+mod usb_speed;
 mod wiggle;
 
 use std::io;
@@ -111,6 +112,7 @@ struct App {
     small: watch::Receiver<Option<Arc<gluur_core::video::Small>>>,
     updates: update::Updates,
     system: system::System,
+    usb_speed: usb_speed::UsbSpeed,
     look: look::Look,
     test_keys: bool,
     images: media::Images,
@@ -226,7 +228,7 @@ fn sockets(
 
 /// Names for the first certificate. It follows later ones, see `hostname.rs`.
 fn names() -> Vec<String> {
-    let mut names = vec!["gluur.local".to_owned()];
+    let mut names = vec!["gluur.local".to_owned(), "gluur".to_owned()];
     let host = rustix::system::uname();
     if let Ok(host) = host.nodename().to_str()
         && !host.is_empty()
@@ -332,6 +334,7 @@ async fn web(
         small,
         updates: update::Updates::new(&config.state, config.board, config.info, control.clone()),
         system: system::System::new(config.system.then(|| control.clone())),
+        usb_speed: usb_speed::UsbSpeed::new(control.clone()),
         look,
         test_keys: config.test_keys,
         images,
@@ -386,6 +389,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
             }
             Some(ToRole::System(state)) => {
                 app.system.told(*state);
+                continue;
+            }
+            Some(ToRole::UsbSpeed(state)) => {
+                app.usb_speed.told(state);
                 continue;
             }
             Some(ToRole::Look(fd)) => {

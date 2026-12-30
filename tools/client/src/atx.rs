@@ -26,14 +26,14 @@ pub fn run(folder: &Path) -> io::Result<()> {
     rustix::io::ioctl_fionbio(&end, true)?;
     let mut line = File::from(end);
 
-    for (n, level) in [(503, "0\n"), (505, "0\n"), (504, "0\n")] {
+    for (n, level) in [(23, "0\n"), (25, "0\n"), (24, "0\n")] {
         let place = folder.join(format!("gpio{n}"));
         std::fs::create_dir_all(&place)?;
         std::fs::write(place.join("value"), level)?;
     }
     let value = |n: u32| folder.join(format!("gpio{n}/value"));
     let open = |n| File::options().write(true).open(value(n));
-    let outputs = [open(503)?, open(505)?];
+    let outputs = [open(23)?, open(25)?];
     std::os::unix::fs::symlink(&name, folder.join("line"))?;
 
     let mut down = [false; 2];
@@ -58,7 +58,7 @@ pub fn run(folder: &Path) -> io::Result<()> {
         for (f, d) in outputs.iter().zip(down) {
             f.write_all_at(&[b'0' + u8::from(d)], 0)?;
         }
-        let dark = std::fs::read(value(504))?.first() == Some(&b'1');
+        let dark = std::fs::read(value(24))?.first() == Some(&b'1');
         let digit = u8::from;
         let report = format!("1{}{}{}\n", digit(dark), digit(down[1]), digit(down[0]));
         if !gone && (report != last || sent.elapsed() >= Duration::from_secs(1)) {

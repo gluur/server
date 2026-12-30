@@ -17,7 +17,7 @@ use crate::kernel::{
     WAIT_ENDED,
 };
 use crate::layout::*;
-use crate::{EncoderNode, Settings, Size, Trial};
+use crate::{EncoderNode, Settings, Size, Trial, Usable};
 
 /// Two blocks for the input and two for the encoder.
 const BLOCKS: u32 = 2;
@@ -142,6 +142,12 @@ const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 })
 /// chip. s6-capture-stop.md, 3 and 5.1: likely, not proven.
 const FIRST: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 2000 });
 
+/// The driver measures the size, so what it says counts at once.
+const PACE: Pace = Pace {
+    steady: Duration::ZERO,
+    ..Pace::BOARD
+};
+
 pub struct Video {
     k: Calls,
     settings: Settings,
@@ -166,11 +172,11 @@ impl Video {
     pub(crate) fn new(
         kernel: Box<dyn Kernel>,
         settings: Settings,
-        sizes: Vec<sizes::Size>,
+        usable: Usable,
         counters: Counters,
     ) -> Result<Self, Fail> {
-        let start = settings.start.unwrap_or(sizes[0].into());
-        if !sizes.contains(&start.size) {
+        let start = settings.start.unwrap_or(usable.list[0].into());
+        if !usable.takes(start.size) {
             let text = format!("{} does not work with this capture driver", start.size);
             return Err(Fail::Io("size", io::Error::other(text)));
         }
@@ -180,7 +186,7 @@ impl Video {
             settings,
             counters,
             size: start.size.into(),
-            search: Search::new(sizes, start, Pace::BOARD),
+            search: Search::new(usable.list, start, PACE).with_others(usable.step),
             ending: false,
             up: false,
             capturing: false,
@@ -638,11 +644,14 @@ impl VideoSource for Video {
         if !self.counters.measured() {
             return None;
         }
+        let told = self.counters.source();
         let seen = Seen {
             starts: self.counters.starts(),
             pictures: self.counters.fps() > 0 || self.counters.arrive(),
-            // No spec says yet how to read it from the bridge for this. When one does, it goes here and is tried first.
-            told: None,
+            // One that nobody expects must be seen twice.
+            told: told
+                .filter(|s| s.twice || self.search.expects(s.size))
+                .map(|s| s.size),
         };
         self.search.look(seen, true, Instant::now())
     }

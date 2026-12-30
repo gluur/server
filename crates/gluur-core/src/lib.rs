@@ -24,6 +24,8 @@ pub mod ssh;
 pub mod steps;
 pub mod stored;
 pub mod system;
+pub mod usb_drive;
+pub mod usb_speed;
 pub mod video;
 pub mod wire;
 

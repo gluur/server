@@ -16,6 +16,8 @@ use crate::attached::{ABSOLUTE, Computer, Event, Fault, INPUTS, KEY, RELATIVE, R
 use crate::{Report, enter, password};
 
 const LEFT: u16 = 272;
+/// The line of the power button on its GPIO chip. The light is line 24.
+const POWER: u32 = 23;
 /// Enough for a slow emulated computer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -519,9 +521,56 @@ impl Hands {
         .await;
     }
 
+    /// The computer sees the other speed, and everything works again. The image stays in the drive.
+    async fn speed(&mut self, c: &mut Client) {
+        let (_, now) = c.call("GET", "/api/usb-speed", None).await;
+        // This kernel cannot begin slow and change to fast.
+        let known = json!({ "possible": true, "automatic": false, "speed": "fast", "mbit": 480 });
+        self.r.check(now == known, &format!("the speed: {now}"));
+        for (name, mbit) in [("compatible", 12), ("fast", 480)] {
+            // Any key here would reach another program: nobody has taken the new device yet.
+            self.guarded = false;
+            let (before, role) = (self.usb_number(), self.last["role"].clone());
+            let b = json!({ "speed": name });
+            let (status, _) = c.call("POST", "/api/usb-speed", Some(b)).await;
+            self.r.check(status == 200, &format!("{name}: {status}"));
+            let events = take(&mut self.r, self.computer.as_ref().expect("the numbers")).await;
+            let Some(events) = events else { return };
+            self.events = events;
+            let usb = self.computer().usb().expect("our device");
+            let is = std::fs::read_to_string(usb.join("speed")).unwrap_or_default();
+            self.r.check(
+                is.trim() == mbit.to_string() && self.usb_number() != before,
+                &format!("the computer sees it again, with {} Mbit/s", is.trim()),
+            );
+            self.guarded = true;
+            self.wait_for(PATIENCE, |v| {
+                v["role"] != role && v["ready"] == true && v["usb"] == "ready"
+            })
+            .await;
+            // The new input role puts the pointer into the middle.
+            self.events(9, Duration::from_millis(500)).await;
+            self.key(9).await;
+            self.key(0).await;
+            self.sees("a key arrives", &[(KEY, 33, 1), (KEY, 33, 0)])
+                .await;
+            self.hears_now("the image is still in the drive", |v| {
+                v["drive"]["inserted"] == "b.img"
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (_, now) = c.call("GET", "/api/usb-speed", None).await;
+            self.r.check(
+                now["speed"] == name && now["mbit"] == mbit,
+                &format!("the server says it: {now}"),
+            );
+        }
+        self.guarded = false;
+    }
+
     async fn light(&mut self) {
         // As if the computer goes off and then sleeps: 1 is off.
-        let light = self.lines.join("gpio504/value");
+        let light = self.lines.join("gpio24/value");
         // A light that was never on could be missing.
         std::fs::write(&light, "0").unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -578,19 +627,19 @@ impl Hands {
     /// The button must come up again whatever happens to our processes.
     async fn power(&mut self) {
         self.ask(json!({ "type": "press", "press": "short" })).await;
-        self.line("the power button goes down", 503, 1, 0, 1000)
+        self.line("the power button goes down", POWER, 1, 0, 1000)
             .await;
-        self.line("and up", 503, 0, 100, 1500).await;
+        self.line("and up", POWER, 0, 100, 1500).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         for (how, most) in [("-9", 300), ("-STOP", 9000)] {
             self.ask(json!({ "type": "press", "press": "long" })).await;
-            self.line("a long press begins", 503, 1, 0, 5000).await;
+            self.line("a long press begins", POWER, 1, 0, 5000).await;
             let process = role("input").unwrap();
             // Messages from before this may still wait, and what is sent to the new one counts only after it was heard of.
             let before = self.last["role"].clone();
             shell(&format!("kill {how} {process}"));
             let what = format!("the button comes up when the input role gets {how}");
-            self.line(&what, 503, 0, 0, most).await;
+            self.line(&what, POWER, 0, 0, most).await;
             self.hears("there is a new input role", |v| {
                 v["role"] != before && v["ready"] == true && v["power"].is_object()
             })
@@ -603,11 +652,11 @@ impl Hands {
     /// Last, because the server is gone after this.
     async fn the_start_process_dies(&mut self) {
         self.ask(json!({ "type": "press", "press": "long" })).await;
-        self.line("a long press begins", 503, 1, 0, 5000).await;
+        self.line("a long press begins", POWER, 1, 0, 5000).await;
         shell("kill -9 $(cat server.pid)");
         self.line(
             "the button comes up when the starting process dies",
-            503,
+            POWER,
             0,
             0,
             500,
@@ -772,6 +821,7 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
         h.guarded = false;
         h.light().await;
         h.drive(&mut c, true).await;
+        h.speed(&mut c).await;
     }
     if part == "letters" {
         letters(&mut h).await;
@@ -789,7 +839,8 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
     // It must see the press: a program that ends at once can take its message with it.
     if let Some(down) = ["hold:low", "hold"].iter().position(|p| *p == part) {
         h.ask(json!({ "type": "press", "press": "long" })).await;
-        h.line("a long press begins", 503, down as _, 0, 5000).await;
+        h.line("a long press begins", POWER, down as _, 0, 5000)
+            .await;
     }
     if all || part == "buttons" {
         h.power().await;

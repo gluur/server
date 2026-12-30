@@ -5,9 +5,9 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use gluur_core::net::{Address, DNS_MAX};
+use gluur_core::net::{Address, DNS_MAX, is_host};
 
-use crate::linux::{clear, set};
+use crate::linux::{clear, set, times};
 
 /// Names in the environment of `udhcpc` that it hands on.
 pub(crate) const METRIC: &str = "GLUUR_METRIC";
@@ -37,8 +37,16 @@ fn use_lease(
     folder: &Path,
     get: impl Fn(&str) -> Option<String>,
 ) -> io::Result<()> {
-    let lease = lease(get).ok_or_else(|| io::Error::other("the router gave a bad address"))?;
-    set(port, metric, folder, &lease)
+    let lease = lease(&get).ok_or_else(|| io::Error::other("the router gave a bad address"))?;
+    set(port, metric, folder, &lease)?;
+    times(port, folder, &time_servers(&get))
+}
+
+/// The time servers of option 42: only addresses that one device can have. They come from the network.
+fn time_servers(get: impl Fn(&str) -> Option<String>) -> Vec<Ipv4Addr> {
+    let text = get("ntpsrv").unwrap_or_default();
+    let all = text.split_whitespace().filter_map(|a| a.parse().ok());
+    all.filter(|a| is_host(*a)).take(4).collect()
 }
 
 /// Takes only what is an address. A router that is not in our own network is left out: we could not reach it.
@@ -98,6 +106,22 @@ mod tests {
             let all = [&[("ip", "10.0.2.15"), mask][..], &rest].concat();
             assert_eq!(read(&all), Some(a.clone()));
         }
+    }
+
+    #[test]
+    fn only_addresses_of_single_devices_are_time_servers() {
+        let read = |text: &str| time_servers(|_| Some(text.to_owned()));
+        let good = |n: u8| Ipv4Addr::new(10, 0, 2, n);
+        assert_eq!(read("10.0.2.1 10.0.2.2"), [good(1), good(2)]);
+        let bad =
+            "0.0.0.0 0.1.2.3 127.0.0.1 224.0.1.1 240.0.0.1 255.255.255.255 pool.ntp.org $(x) ::1";
+        assert_eq!(read(bad), [] as [Ipv4Addr; 0]);
+        assert_eq!(read(&format!("{bad} 10.0.2.1")), [good(1)]);
+        assert_eq!(
+            read("10.0.2.1 10.0.2.2 10.0.2.3 10.0.2.4 10.0.2.5").len(),
+            4
+        );
+        assert!(time_servers(|_| None).is_empty());
     }
 
     #[test]

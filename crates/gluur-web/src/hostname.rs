@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::App;
+use crate::cert::Wanted;
 use crate::system::Failed;
 
 /// So long a name must stay until the certificate follows it by itself. After a start another device may seem to have ours for a moment.
@@ -20,6 +21,15 @@ const ANNOUNCED: Duration = Duration::from_secs(15);
 
 fn naming(app: &App) -> Naming {
     app.system.state().map(|s| s.naming).unwrap_or_default()
+}
+
+/// What the certificate should be for.
+fn wanted<'a>(n: &'a Naming, used: &'a str) -> Wanted<'a> {
+    Wanted {
+        host: n.wanted().map_or("", Hostname::name),
+        used,
+        default: n.default.as_ref().map_or("", Hostname::name),
+    }
 }
 
 /// The system takes a name from us, and says so.
@@ -66,9 +76,9 @@ pub async fn change(app: &App, name: Option<Hostname>) -> Result<(), Failed> {
     let _ = timeout(ANNOUNCED, settled).await;
     let n = naming(app);
     let used = if n.is_settled() { &n.used[..] } else { "" };
-    if let Some(host) = n.wanted() {
+    if n.wanted().is_some() {
         // The name is there, so this is no failure. `keep` tries it again.
-        let _ = app.certificate.follow(host.name(), used, true);
+        let _ = app.certificate.follow(wanted(&n, used), true);
     }
     Ok(())
 }
@@ -83,13 +93,13 @@ pub async fn keep(app: Arc<App>) {
         if n.used != since.0 {
             since = (n.used.clone(), Instant::now() + STAYS);
         }
-        let host = n.wanted().map_or("", Hostname::name);
+        let wanted = wanted(&n, &n.used);
         let changed = async {
             if state.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
         };
-        if n.used.is_empty() || !app.certificate.needs(host, &n.used) {
+        if n.used.is_empty() || !app.certificate.needs(wanted) {
             changed.await;
             continue;
         }
@@ -97,7 +107,7 @@ pub async fn keep(app: Arc<App>) {
             () = changed => continue,
             () = sleep_until(since.1) => {}
         }
-        if app.certificate.follow(host, &n.used, false).is_err() {
+        if app.certificate.follow(wanted, false).is_err() {
             sleep(AGAIN).await;
         }
     }

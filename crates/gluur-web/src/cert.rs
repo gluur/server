@@ -139,31 +139,74 @@ fn dns_names(text: &str) -> Vec<String> {
     .collect()
 }
 
-/// Without a new name it always has this one.
-const ALWAYS: &str = "gluur.local";
+/// Every new certificate of ours has these.
+const ALWAYS: [&str; 2] = ["gluur.local", "gluur"];
 /// So many names a certificate can have in all. Somebody in the network could take one name after the other, and each new certificate makes the
 /// browsers warn.
-const NAMES_MAX: usize = 11;
+const NAMES_MAX: usize = 13;
+
+/// Whether this is a name with the digits of the chip, like `gluur-1a2b`. A number that the network adds, like in `gluur-2`, is shorter.
+fn has_chip_digits(name: &str) -> bool {
+    name.strip_prefix("gluur-")
+        .is_some_and(|d| d.len() >= 4 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The host name of the system, when it is the one with the chip's digits.
+fn chip_name() -> Option<String> {
+    let system = rustix::system::uname();
+    let name = system.nodename().to_str().ok()?.to_ascii_lowercase();
+    has_chip_digits(&name).then_some(name)
+}
+
+/// The names of the device that a certificate is asked for. All may be empty.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wanted<'a> {
+    /// Chosen by a person, or else the one of the device.
+    pub host: &'a str,
+    /// What the system announces now.
+    pub used: &'a str,
+    /// The one of the device, chosen or not.
+    pub default: &'a str,
+}
 
 /// The names for a new certificate of ours, or `None` if the one that has `now` is good enough: for `used`, which may be empty, and with `own`,
-/// when a person chose `host`, also for that.
+/// when a person chose `host`, also for that and for the names of the device.
+///
+/// A new one always has the names of the device: its default, `chip`, and those with the chip's digits that are in `now`. So they stay when
+/// somebody chooses a name and later clears it.
 ///
 /// While the device keeps its name, the names of before stay. Then two devices with one name, which change places now and then, get a new
 /// certificate only once.
-fn new_names(now: &[String], host: &str, used: &str, own: bool) -> Option<Vec<String>> {
-    let (host, used) = (host.to_ascii_lowercase(), used.to_ascii_lowercase());
-    let local = format!("{host}.local");
-    let has = |n: &String| now.contains(n);
-    if (used.is_empty() || has(&used)) && (!own || has(&local) && has(&host)) {
+fn new_names(now: &[String], wanted: Wanted, chip: Option<&str>, own: bool) -> Option<Vec<String>> {
+    let [host, used, default] =
+        [wanted.host, wanted.used, wanted.default].map(str::to_ascii_lowercase);
+    let local = |n: &str| format!("{n}.local");
+    let device: Vec<&str> = [&default[..], chip.unwrap_or_default()]
+        .into_iter()
+        .chain(
+            now.iter()
+                .map(String::as_str)
+                .filter(|n| has_chip_digits(n)),
+        )
+        .filter(|n| !n.is_empty())
+        .collect();
+    let has = |n: &str| now.iter().any(|x| x == n);
+    let has_both = |n: &str| has(n) && has(&local(n));
+    let for_person = || has_both(&host) && device.iter().all(|n| has_both(n));
+    if (used.is_empty() || has(&used)) && (!own || for_person()) {
         return None;
     }
-    let same = host.is_empty() || !own && has(&local);
-    let (mut names, more) = if same {
-        (now.to_vec(), vec![used])
-    } else {
-        (vec![ALWAYS.to_owned(), host], vec![local, used])
-    };
-    // With `gluur` as its name the device has one of them already.
+    let same = host.is_empty() || !own && has(&local(&host));
+    let mut names = if same { now.to_vec() } else { Vec::new() };
+    let mut more: Vec<String> = ALWAYS.map(str::to_owned).to_vec();
+    for n in device {
+        more.extend([n.to_owned(), local(n)]);
+    }
+    if !same {
+        more.extend([host.clone(), local(&host)]);
+    }
+    more.push(used);
+    // With `gluur` as its name the device has some of them already.
     for n in more {
         if !n.is_empty() && !names.contains(&n) {
             names.push(n);
@@ -276,7 +319,7 @@ pub struct Certificate {
     names: Vec<String>,
     now: Mutex<Now>,
     /// The last wish of [`Certificate::follow`], for a certificate of ours that is not in use now.
-    wish: Mutex<(String, String)>,
+    wish: Mutex<(String, String, String)>,
 }
 
 struct Now {
@@ -350,25 +393,30 @@ impl Certificate {
     }
 
     /// Whether [`Self::follow`] would do something.
-    pub fn needs(&self, host: &str, used: &str) -> bool {
+    pub fn needs(&self, wanted: Wanted) -> bool {
         let now = self.now();
         let mut wish = self.wish.lock().unwrap_or_else(PoisonError::into_inner);
-        *wish = (host.to_owned(), used.to_owned());
-        !now.from_owner && new_names(&now.names, host, used, false).is_some()
+        let Wanted {
+            host,
+            used,
+            default,
+        } = wanted;
+        *wish = (host.to_owned(), used.to_owned(), default.to_owned());
+        !now.from_owner && new_names(&now.names, wanted, chip_name().as_deref(), false).is_some()
     }
 
     /// Makes our own certificate new when it is not for `used`, or with `own` not for `host`. One from the owner stays as it is.
-    pub fn follow(&self, host: &str, used: &str, own: bool) -> io::Result<()> {
-        self.needs(host, used);
+    pub fn follow(&self, wanted: Wanted, own: bool) -> io::Result<()> {
+        self.needs(wanted);
         let mut now = self.now();
         if !now.from_owner {
-            self.with_names(&mut now, host, used, own)?;
+            self.with_names(&mut now, wanted, own)?;
         }
         Ok(())
     }
 
-    fn with_names(&self, now: &mut Now, host: &str, used: &str, own: bool) -> io::Result<()> {
-        let Some(names) = new_names(&now.names, host, used, own) else {
+    fn with_names(&self, now: &mut Now, wanted: Wanted, own: bool) -> io::Result<()> {
+        let Some(names) = new_names(&now.names, wanted, chip_name().as_deref(), own) else {
             return Ok(());
         };
         let all = names.join(", ");
@@ -415,7 +463,12 @@ impl Certificate {
                 "" => format!("{}.local", wish.0),
                 used => used.to_owned(),
             };
-            let _ = self.with_names(&mut now, &wish.0, &used, false);
+            let wanted = Wanted {
+                host: &wish.0,
+                used: &used,
+                default: &wish.2,
+            };
+            let _ = self.with_names(&mut now, wanted, false);
         }
         drop(wish);
         files::remove(&self.state.join(GIVEN))?;
@@ -552,37 +605,111 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn list(l: &[&str]) -> Vec<String> {
+        l.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn want<'a>(host: &'a str, used: &'a str) -> Wanted<'a> {
+        Wanted {
+            host,
+            used,
+            default: "",
+        }
+    }
+
     #[test]
     fn new_names_are_needed_only_for_another_name() {
-        let list = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let new = |now: &[String], host: &str, used: &str, own| {
+            new_names(now, want(host, used), None, own)
+        };
         let first = list(&["gluur.local", "gluur-1a", "gluur-1a.local"]);
         for used in ["", "gluur.local", "gluur-1a.local", "GLUUR.local"] {
-            assert_eq!(new_names(&first, "gluur-1a", used, true), None, "{used}");
+            assert_eq!(new(&first, "gluur-1a", used, true), None, "{used}");
         }
         // Somebody else has the name. Then both are in it, so the way back needs no other one.
-        let two = new_names(&first, "gluur-1a", "gluur-2.local", false).unwrap();
+        let two = new(&first, "gluur-1a", "gluur-2.local", false).unwrap();
         assert_eq!(two[..3], first[..]);
-        assert_eq!(two[3..], ["gluur-2.local"]);
-        assert_eq!(new_names(&two, "gluur-1a", "gluur.local", false), None);
+        assert_eq!(two[3..], ["gluur", "gluur-2.local"]);
+        assert_eq!(new(&two, "gluur-1a", "gluur.local", false), None);
         // A new name leaves nothing of the old one.
-        let kvm = new_names(&two, "KVM-1", "kvm-2.local", true).unwrap();
-        assert_eq!(kvm, ["gluur.local", "kvm-1", "kvm-1.local", "kvm-2.local"]);
-        assert_eq!(new_names(&two, "kvm-1", "", false), None);
-        assert_eq!(new_names(&two, "kvm-1", "", true).unwrap().len(), 3);
+        let kvm = new(&two, "KVM-1", "kvm-2.local", true).unwrap();
+        let names = [
+            "gluur.local",
+            "gluur",
+            "kvm-1",
+            "kvm-1.local",
+            "kvm-2.local",
+        ];
+        assert_eq!(kvm, names);
+        assert_eq!(new(&two, "kvm-1", "", false), None);
+        assert_eq!(new(&two, "kvm-1", "", true).unwrap().len(), 4);
         // Back to the name that every certificate has: only a person makes a new one, and then the chosen name is gone.
-        assert_eq!(new_names(&kvm, "gluur", "gluur.local", false), None);
-        let back = new_names(&kvm, "gluur", "gluur-2.local", true).unwrap();
+        assert_eq!(new(&kvm, "gluur", "gluur.local", false), None);
+        let back = new(&kvm, "gluur", "gluur-2.local", true).unwrap();
         assert_eq!(back, ["gluur.local", "gluur", "gluur-2.local"]);
-        assert_eq!(new_names(&back, "gluur", "gluur.local", true), None);
+        assert_eq!(new(&back, "gluur", "gluur.local", true), None);
         // It ends when somebody takes one after the other.
         let mut now = first;
         for n in 2..100 {
             let used = format!("gluur-{n}.local");
-            now = new_names(&now, "gluur-1a", &used, false).unwrap_or(now);
+            now = new(&now, "gluur-1a", &used, false).unwrap_or(now);
         }
         assert_eq!(now.len(), NAMES_MAX);
-        let next = new_names(&now, "kvm", "kvm.local", false).unwrap();
-        assert_eq!(next, ["gluur.local", "kvm", "kvm.local"]);
+        let next = new(&now, "kvm", "kvm.local", false).unwrap();
+        assert_eq!(next, ["gluur.local", "gluur", "kvm", "kvm.local"]);
+    }
+
+    #[test]
+    fn the_name_with_the_digits_of_the_chip_stays() {
+        let chip = ["gluur-1a2b", "gluur-1a2b.local"];
+        let all = |n: &[String]| chip.iter().all(|c| n.iter().any(|n| n == c));
+        // It comes from the system's host name, or as the default.
+        let old = list(&["gluur.local"]);
+        let kvm = new_names(&old, want("kvm", "kvm.local"), Some("gluur-1a2b"), true).unwrap();
+        assert!(all(&kvm), "{kvm:?}");
+        // While a name is chosen, the host name is that one. The certificate still knows.
+        let desk = new_names(&kvm, want("desk", "desk.local"), None, true).unwrap();
+        assert!(all(&desk) && !desk.iter().any(|n| n == "kvm"), "{desk:?}");
+        // Clearing the name: all names are there, so browsers keep their exception.
+        let cleared = want("gluur", "gluur.local");
+        assert_eq!(new_names(&desk, cleared, None, true), None);
+        let default = Wanted {
+            host: "kvm",
+            used: "kvm.local",
+            default: "gluur-1a2b",
+        };
+        assert!(all(&new_names(&old, default, None, true).unwrap()));
+        // A certificate that has lost it gets it back when a person clears the name.
+        let lost = list(&["gluur.local", "gluur", "kvm", "kvm.local"]);
+        assert!(all(
+            &new_names(&lost, cleared, Some("gluur-1a2b"), true).unwrap()
+        ));
+        assert_eq!(new_names(&lost, cleared, Some("gluur-1a2b"), false), None);
+        for other in ["gluur-2", "gluur-10", "gluur-desk", "kvm-1a2b", "gluur-"] {
+            assert!(!has_chip_digits(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn choosing_and_clearing_a_name_keeps_the_chips_name_over_a_restart() {
+        let dir = std::env::temp_dir().join(format!("gluur-cert-chip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = list(&["gluur.local", "gluur", "gluur-1a2b", "gluur-1a2b.local"]);
+        let load = || Certificate::load(&dir, first.clone()).unwrap();
+        let names = |c: &Certificate| c.about().unwrap().names;
+        load().follow(want("kvm", "kvm.local"), true).unwrap();
+        let c = load();
+        let chosen = ["gluur.local", "gluur", "gluur-1a2b", "gluur-1a2b.local"];
+        assert_eq!(names(&c)[..4], chosen);
+        assert_eq!(names(&c)[4..], ["kvm", "kvm.local"]);
+        // Clearing it and restarting: all names are there, so there is no new one.
+        let info = c.info();
+        c.follow(want("gluur", "gluur.local"), true).unwrap();
+        assert_eq!(c.info(), info);
+        let c = load();
+        c.follow(want("gluur", "gluur.local"), true).unwrap();
+        assert_eq!(c.info(), info);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -594,15 +721,15 @@ mod tests {
         let names = |c: &Certificate| c.about().unwrap().names;
         let c = load();
         let before = c.info();
-        assert!(!c.needs("a", "gluur.local") && c.needs("a", "gluur-2.local"));
+        assert!(!c.needs(want("a", "gluur.local")) && c.needs(want("a", "gluur-2.local")));
         // There is no room: the old one stays.
         let blocked = dir.join(OURS).with_extension("new");
         std::fs::create_dir(&blocked).unwrap();
-        assert!(c.follow("kvm", "kvm.local", true).is_err());
+        assert!(c.follow(want("kvm", "kvm.local"), true).is_err());
         assert_eq!((c.info(), load().info()), (before.clone(), before.clone()));
         std::fs::remove_dir(&blocked).unwrap();
-        c.follow("kvm", "kvm.local", true).unwrap();
-        assert_eq!(names(&c), ["gluur.local", "kvm", "kvm.local"]);
+        c.follow(want("kvm", "kvm.local"), true).unwrap();
+        assert_eq!(names(&c), ["gluur.local", "gluur", "kvm", "kvm.local"]);
         assert!(c.info() != before && load().info() == c.info());
         assert!(is_p384(&std::fs::read_to_string(dir.join(OURS)).unwrap()));
 
@@ -610,11 +737,11 @@ mod tests {
         let (cert, key) = create(vec!["kvm.example.org".into()]).unwrap();
         assert!(c.replace(&(cert + &key)).unwrap());
         let theirs = c.info();
-        assert!(!c.needs("b", "b.local"));
-        c.follow("b", "b.local", true).unwrap();
+        assert!(!c.needs(want("b", "b.local")));
+        c.follow(want("b", "b.local"), true).unwrap();
         assert_eq!((c.info(), load().info()), (theirs.clone(), theirs));
         c.reset().unwrap();
-        assert_eq!(names(&c), ["gluur.local", "b", "b.local"]);
+        assert_eq!(names(&c), ["gluur.local", "gluur", "b", "b.local"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
