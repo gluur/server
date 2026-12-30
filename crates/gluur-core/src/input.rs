@@ -1,6 +1,6 @@
 //! Keyboard, mouse and power buttons, from the web role to the input role.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::link::Message;
 use crate::power::Press;
@@ -18,6 +18,8 @@ const KEYS: std::ops::RangeInclusive<u8> = 0x04..=0xdd;
 pub enum ToInput {
     /// All keys that are down now, as in a USB boot keyboard report. Unused places are 0.
     Keyboard { modifiers: u8, keys: [u8; 6] },
+    /// The same from a page that says it again every 50 ms while a key is down, see [`Grip`].
+    Typed { modifiers: u8, keys: [u8; 6] },
     /// Position on the screen from 0 to [`MOUSE_MAX`], all buttons that are down, and wheel steps.
     Mouse {
         buttons: u8,
@@ -42,7 +44,7 @@ impl ToInput {
     /// Checks the values. [`Message::read`] does this for everything that is received.
     pub fn check(&self) -> Result<(), Bad> {
         match self {
-            ToInput::Keyboard { keys, .. } => {
+            ToInput::Keyboard { keys, .. } | ToInput::Typed { keys, .. } => {
                 for (i, k) in keys.iter().enumerate() {
                     if *k != 0 && (!KEYS.contains(k) || keys[..i].contains(k)) {
                         return Err(Bad::Value("key"));
@@ -93,6 +95,10 @@ impl Message for ToInput {
                 out.extend_from_slice(&[1, *modifiers]);
                 out.extend_from_slice(keys);
             }
+            ToInput::Typed { modifiers, keys } => {
+                out.extend_from_slice(&[6, *modifiers]);
+                out.extend_from_slice(keys);
+            }
             ToInput::Mouse {
                 buttons,
                 x,
@@ -120,11 +126,15 @@ impl Message for ToInput {
 
     fn read(f: &mut Fields<'_>) -> Result<Self, Bad> {
         let m = match f.u8()? {
-            1 => {
+            kind @ (1 | 6) => {
                 let modifiers = f.u8()?;
                 let mut keys = [0; 6];
                 keys.copy_from_slice(f.take(6)?);
-                ToInput::Keyboard { modifiers, keys }
+                if kind == 1 {
+                    ToInput::Keyboard { modifiers, keys }
+                } else {
+                    ToInput::Typed { modifiers, keys }
+                }
             }
             2 => ToInput::Mouse {
                 buttons: f.u8()?,
@@ -158,7 +168,7 @@ pub struct Held {
 impl Held {
     pub fn note(&mut self, event: &ToInput, now: Instant) {
         match event {
-            ToInput::Keyboard { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
                 let any = *modifiers != 0 || keys.iter().any(|k| *k != 0);
                 self.keys = any.then_some(now);
             }
@@ -176,6 +186,74 @@ impl Held {
     }
 }
 
+/// Lets go of keys that a page does not confirm any more. A computer repeats a key that is down for a quarter of a second, and when the
+/// message that it is up comes late, because the network or the web role is busy, that would type a letter many times.
+#[derive(Debug, Default)]
+pub struct Grip {
+    modifiers: u8,
+    /// What the page says is down.
+    keys: Vec<u8>,
+    /// When a page last said that keys are down. `None`: nothing to watch.
+    said: Option<Instant>,
+    /// What the page says, and we have let go of.
+    lapsed: Vec<u8>,
+    /// Since when it says that again.
+    back: Option<Instant>,
+}
+
+impl Grip {
+    /// Less than the shortest time after which computers repeat a key, 250 ms, and as many reports of the page as possible.
+    const PATIENCE: Duration = Duration::from_millis(180);
+    /// After a pause what waited comes all at once, also that the key is up. Only a key that is still down after this time is really held.
+    const SURE: Duration = Duration::from_millis(150);
+
+    /// What the computer shall hear of an event.
+    pub fn pass(&mut self, m: ToInput, now: Instant) -> ToInput {
+        let ToInput::Typed { modifiers, keys } = m else {
+            // Only these say something about keys.
+            if matches!(m, ToInput::Keyboard { .. } | ToInput::Release) {
+                *self = Grip::default();
+            }
+            return m;
+        };
+        self.modifiers = modifiers;
+        self.said = keys.iter().any(|k| *k != 0).then_some(now);
+        self.lapsed.retain(|k| keys.contains(k));
+        if self.lapsed.is_empty() {
+            self.back = None;
+        } else if now >= *self.back.get_or_insert(now) + Self::SURE {
+            self.lapsed.clear();
+            self.back = None;
+        }
+        let mut left = [0; 6];
+        let down = keys.into_iter().filter(|k| *k != 0);
+        let down = down.filter(|k| !self.lapsed.contains(k));
+        left.iter_mut().zip(down).for_each(|(to, k)| *to = k);
+        self.keys = keys.into_iter().filter(|k| *k != 0).collect();
+        ToInput::Keyboard {
+            modifiers,
+            keys: left,
+        }
+    }
+
+    /// When to call [`Grip::late`] again.
+    pub fn next(&self) -> Option<Instant> {
+        self.said.map(|t| t + Self::PATIENCE)
+    }
+
+    /// If the page is silent: all keys are up. The others, such as Shift, do not repeat, and stay for longer.
+    pub fn late(&mut self, now: Instant) -> Option<ToInput> {
+        self.next().filter(|t| now >= *t)?;
+        self.said = None;
+        self.back = None;
+        self.lapsed.clone_from(&self.keys);
+        Some(ToInput::Keyboard {
+            modifiers: self.modifiers,
+            keys: [0; 6],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,7 +268,71 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_nobody_confirms_is_let_go() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let typed = |modifiers, a, b| ToInput::Typed {
+            modifiers,
+            keys: [a, b, 0, 0, 0, 0],
+        };
+        let sent = |modifiers, a, b| ToInput::Keyboard {
+            modifiers,
+            keys: [a, b, 0, 0, 0, 0],
+        };
+        let mut g = Grip::default();
+        // Held for long, and confirmed.
+        for ms in (0..1000).step_by(50) {
+            assert_eq!(g.late(at(ms)), None);
+            assert_eq!(g.pass(typed(2, 4, 0), at(ms)), sent(2, 4, 0));
+        }
+        // Then nothing comes. The computer must hear it before it repeats the key; Shift stays.
+        assert_eq!(g.next(), Some(at(950 + 180)));
+        assert_eq!(g.late(at(1129)), None);
+        assert_eq!(g.late(at(1130)), Some(sent(2, 0, 0)));
+        assert_eq!((g.late(at(5000)), g.next()), (None, None));
+        // What waited comes at once: the key is still down, another one too, all up. The first one is not typed again.
+        assert_eq!(g.pass(typed(2, 4, 0), at(1500)), sent(2, 0, 0));
+        assert_eq!(g.pass(typed(2, 4, 5), at(1501)), sent(2, 5, 0));
+        assert_eq!(g.pass(typed(0, 0, 0), at(1502)), sent(0, 0, 0));
+        assert_eq!(g.next(), None);
+        // The next press counts.
+        assert_eq!(g.pass(typed(0, 4, 0), at(1600)), sent(0, 4, 0));
+        assert_eq!(g.late(at(1800)), Some(sent(0, 0, 0)));
+        // Whoever really holds it gets it back.
+        for ms in [2000, 2050, 2100, 2149] {
+            assert_eq!(g.pass(typed(0, 4, 0), at(ms)), sent(0, 0, 0));
+        }
+        assert_eq!(g.pass(typed(0, 4, 0), at(2150)), sent(0, 4, 0));
+        // A second pause.
+        assert_eq!(g.late(at(2330)), Some(sent(0, 0, 0)));
+        assert_eq!(g.pass(typed(0, 4, 0), at(2400)), sent(0, 0, 0));
+        assert_eq!(g.late(at(2580)), Some(sent(0, 0, 0)));
+        assert_eq!(g.pass(typed(0, 4, 0), at(2600)), sent(0, 0, 0));
+        // Programs hold keys without saying it again, and a mouse changes nothing.
+        g.pass(ToInput::Release, at(3000));
+        assert_eq!(g.pass(sent(0, 4, 0), at(3000)), sent(0, 4, 0));
+        assert_eq!(g.next(), None);
+        g.pass(typed(0, 5, 0), at(3100));
+        let mouse = ToInput::Move {
+            buttons: 1,
+            dx: 1,
+            dy: 0,
+            wheel: 0,
+        };
+        assert_eq!(g.pass(mouse, at(3200)), mouse);
+        assert_eq!(g.next(), Some(at(3280)));
+    }
+
+    #[test]
     fn bad_values_are_refused() {
+        assert_eq!(read(&[6, 0, 4, 4, 0, 0, 0, 0]), Err(Bad::Value("key")));
+        assert_eq!(
+            read(&[6, 1, 4, 0, 0, 0, 0, 0]),
+            Ok(ToInput::Typed {
+                modifiers: 1,
+                keys: [4, 0, 0, 0, 0, 0]
+            })
+        );
         // A modifier, an error code and a duplicate in the key list.
         assert_eq!(read(&[1, 0, 0xe0, 0, 0, 0, 0, 0]), Err(Bad::Value("key")));
         assert_eq!(read(&[1, 0, 1, 0, 0, 0, 0, 0]), Err(Bad::Value("key")));

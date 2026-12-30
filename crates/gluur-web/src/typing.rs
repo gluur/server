@@ -198,7 +198,10 @@ pub async fn paste(app: &App, page: PageId, keys: &[Strokes], typed: &AtomicUsiz
 
 /// Whether this belongs to the keys that somebody presses themself.
 pub fn is_by_hand(event: &ToInput) -> bool {
-    matches!(event, ToInput::Keyboard { .. } | ToInput::Release)
+    matches!(
+        event,
+        ToInput::Keyboard { .. } | ToInput::Typed { .. } | ToInput::Release
+    )
 }
 
 #[cfg(test)]

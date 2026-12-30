@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gluur_core::board::{InputSink, Network, PowerButtons, VideoSource, VirtualDrive};
 use gluur_core::handoff::{self, FromVideoRole, ToRole};
-use gluur_core::input::{Held, ToInput};
+use gluur_core::input::{Grip, Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
 use gluur_core::net::ToNet;
@@ -778,6 +778,7 @@ const LOOK: Duration = Duration::from_millis(130);
 fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut link: Option<Link<ToInput>> = None;
     let mut held = Held::default();
+    let mut grip = Grip::default();
     // Something was sent after the last release.
     let mut used = false;
     let mut presser = Presser::default();
@@ -789,6 +790,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         let next = [
             presser.next(now),
             held.since().map(|t| t + SILENCE),
+            grip.next(),
             link.is_some().then(|| now + LOOK),
             hands.sink.next(),
         ];
@@ -810,7 +812,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         // long press that is cut off would be a short one, which means something else.
         // The same for a long text that is still being typed.
         if held.since().is_some_and(|t| now >= t + SILENCE) || (new && used) {
-            (held, used) = (Held::default(), false);
+            (held, used, grip) = (Held::default(), false, Grip::default());
             hands.sink.send(&ToInput::Release, now)?;
         }
         while let Some(m) = next_message(&mut link, "input") {
@@ -827,13 +829,17 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                 (m, _) => {
                     held.note(&m, now);
                     used = m != ToInput::Release;
-                    hands.sink.send(&m, now)?;
+                    hands.sink.send(&grip.pass(m, now), now)?;
                 }
             }
         }
+        // After what came meanwhile.
+        if let Some(m) = grip.late(now) {
+            hands.sink.send(&m, now)?;
+        }
         // The link may just have closed because of a bad message.
         if link.is_none() && used {
-            (held, used) = (Held::default(), false);
+            (held, used, grip) = (Held::default(), false, Grip::default());
             hands.sink.send(&ToInput::Release, now)?;
         }
         hands.sink.work(now)?;
