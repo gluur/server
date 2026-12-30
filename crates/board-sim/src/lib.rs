@@ -35,6 +35,12 @@ pub fn record_file(state: &Path) -> PathBuf {
     state.join("sim-input.log")
 }
 
+/// Where the input role records for how long the computer saw each key down, in milliseconds, when it goes up. A real computer repeats a key after
+/// some time.
+pub fn held_file(state: &Path) -> PathBuf {
+    state.join("sim-held.log")
+}
+
 /// Where the input role records the power buttons, over all its restarts.
 pub fn power_file(state: &Path) -> PathBuf {
     state.join("sim-power.log")
@@ -79,6 +85,7 @@ pub fn video(state: &Path, rate: Rate, size: Option<Next>) -> io::Result<SimVide
 pub fn input(state: &Path) -> io::Result<SimInput> {
     SimInput::new(
         &record_file(state),
+        &held_file(state),
         screen_socket(state),
         &computer_file(state),
     )

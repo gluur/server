@@ -1,6 +1,7 @@
 //! Talks to a Gluur server like a browser. Only for tests: it accepts every certificate and panics when anything is wrong.
 
 mod watch;
+pub mod weak;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

@@ -74,7 +74,7 @@ You need no KVM device for this. The simulated computer shows what you type and 
 
 To stop the server, press <kbd>Ctrl</kbd>+<kbd>C</kbd>. To begin again from the setup, delete `/tmp/gluur`.
 
-The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, `sim-network.log` for the network settings, and `sim-display.png` for the screen on the device. To press the button of that screen, run `echo > /tmp/gluur/sim/sim-key`. With `--board sim-touch` there is a touch screen with colours: `echo '150 200' > /tmp/gluur/sim/sim-touch` puts a finger on it, and `echo up` lifts it. The simulator never changes the network of your PC.
+The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for the keyboard and mouse, `sim-held.log` for how many milliseconds each key was down, `sim-power.log` for the power buttons, `sim-drive.log` for the drive, `sim-network.log` for the network settings, and `sim-display.png` for the screen on the device. To press the button of that screen, run `echo > /tmp/gluur/sim/sim-key`. With `--board sim-touch` there is a touch screen with colours: `echo '150 200' > /tmp/gluur/sim/sim-touch` puts a finger on it, and `echo up` lifts it. The simulator never changes the network of your PC.
 
 ## Running it on a device
 

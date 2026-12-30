@@ -113,7 +113,7 @@ impl Screen {
                 let (x, y) = self.pointer;
                 self.pointer = (go(x, *dx, width), go(y, *dy, height));
             }
-            ToInput::Release => {
+            ToInput::Release | ToInput::Silent => {
                 self.keys = [0; 6];
                 self.modifiers = 0;
                 self.buttons = 0;

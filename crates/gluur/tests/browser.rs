@@ -5,6 +5,8 @@
 mod common;
 #[path = "common/device.rs"]
 mod device;
+#[path = "common/hands.rs"]
+mod hands;
 #[path = "common/site.rs"]
 mod site;
 #[path = "common/updates.rs"]
@@ -17,6 +19,9 @@ use base64::Engine;
 use common::{Dir, Output, PASSWORD, Server, a_moment, code_of, eventually, lines};
 use device::Device;
 use futures_util::{SinkExt, StreamExt};
+use gluur_client::weak::{Link, Weak};
+use gluur_core::random::Random;
+use hands::{Act, CTRL, Script, TEXT, Z, check_everything, everything, got};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -818,7 +823,9 @@ async fn the_page_says_how_long_a_key_has_been_down() {
         while (performance.now() - start < 1000);
         await wait(1); s.report(); e('keyup', 'KeyC');
         await wait(150);
-        return [before, all];
+        const keys = all.length;
+        s.buttons = 1; await wait(1300); s.buttons = 0;
+        return [before, all.splice(0, keys), all.length];
     })";
     let r = t.js(code).await;
     let before = r[0].as_u64().unwrap() as usize;
@@ -846,6 +853,8 @@ async fn the_page_says_how_long_a_key_has_been_down() {
     let c = all.iter().rfind(|m| m[3] == 6.0).unwrap();
     assert!(c[9] * 4.0 <= 200.0, "{all:?}");
     assert_eq!(all.last().unwrap()[3], 0.0, "it goes on without a key");
+    // After 3 s without it the device lets go of a button, and the network can be silent for 2 s.
+    assert!(r[2].as_u64() >= Some(2), "{r}");
 
     // On the computer a held key is down all the time.
     t.click("#stage").await;
@@ -860,6 +869,154 @@ async fn the_page_says_how_long_a_key_has_been_down() {
     keys.dedup();
     assert_eq!(keys, ["keyboard 00 04", "keyboard 00"]);
     t.no_errors(&[]);
+}
+
+/// Does all this with the keyboard and the mouse of the browser.
+async fn play(t: &mut Tab, script: &Script, buttons: &mut u32) {
+    let stage = "(() => { const b = document.querySelector('#stage').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()";
+    let stage: [f64; 4] = serde_json::from_value(t.js(stage).await).unwrap();
+    let (mut at, mut modifiers) = (json!([0, 0]), 0);
+    let start = Instant::now();
+    for (time, act) in script.sorted() {
+        let time = start + Duration::from_millis(time);
+        tokio::time::sleep_until(time.into()).await;
+        match act {
+            Act::Key(key, down) => {
+                let kind = if down { "rawKeyDown" } else { "keyUp" };
+                let (code, name) = match key {
+                    0x2c => ("Space".into(), " ".into()),
+                    k => {
+                        let c = char::from(b'A' + k - 4);
+                        (format!("Key{c}"), c.to_ascii_lowercase().to_string())
+                    }
+                };
+                t.key(kind, &code, &name, modifiers).await;
+            }
+            Act::Modifier(bit, down) => {
+                let kind = if down { "rawKeyDown" } else { "keyUp" };
+                let (code, name, is) = if bit == CTRL {
+                    ("ControlLeft", "Control", 2)
+                } else {
+                    ("ShiftLeft", "Shift", 8)
+                };
+                modifiers = modifiers & !is | if down { is } else { 0 };
+                t.key(kind, code, name, modifiers).await;
+            }
+            Act::Move(x, y) => {
+                at = json!([
+                    stage[0] + stage[2] * f64::from(x) / 1280.0,
+                    stage[1] + stage[3] * f64::from(y) / 720.0
+                ]);
+                t.mouse("mouseMoved", &at, *buttons).await;
+            }
+            Act::Button(down) => {
+                *buttons = down.into();
+                let kind = if down {
+                    "mousePressed"
+                } else {
+                    "mouseReleased"
+                };
+                t.mouse(kind, &at, *buttons).await;
+            }
+        }
+    }
+}
+
+const NO_WEBRTC: &str = "delete window.RTCPeerConnection;";
+
+/// The page over this network, with control.
+async fn over(link: Link, webrtc: bool) -> (Server, Weak, Tab) {
+    let server = Server::start();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let weak = Weak::new(any, server.address, link).unwrap();
+    let mut t = Tab::empty(&[]).await;
+    if !webrtc {
+        t.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": NO_WEBRTC }),
+        )
+        .await;
+    }
+    t.go(&weak.address.to_string()).await;
+    t.setup().await;
+    t.click("#stage").await;
+    // That was a click for the computer too.
+    eventually("the click arrives", || {
+        (got(&server.record()).clicks.len() == 2).then_some(())
+    });
+    (server, weak, t)
+}
+
+/// See `weak.rs` for the same without a browser.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_weak_network_loses_and_repeats_nothing() {
+    let slow = Link {
+        rate: 3e6 / 8.0,
+        ..Link::jumpy(3)
+    };
+    for (who, link, webrtc) in [
+        ("jumpy", Link::jumpy(1), true),
+        ("pausing", Link::pausing(2), true),
+        // The pictures come over the same connection.
+        ("3 Mbit/s", slow, false),
+    ] {
+        let (server, _weak, mut t) = over(link, webrtc).await;
+        if !webrtc {
+            server.screen("busy");
+        }
+        play(&mut t, &everything(link.seed), &mut 0).await;
+        check_everything(&server, who);
+        t.no_errors(&[]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_connection_that_breaks_leaves_nothing_down() {
+    let (server, weak, mut t) = over(Link::jumpy(1), true).await;
+    let mut s = Script::default();
+    s.add(0, Act::Move(300, 300));
+    s.add(100, Act::Modifier(CTRL, true));
+    s.add(150, Act::Key(Z, true));
+    s.add(170, Act::Button(true));
+    let mut buttons = 0;
+    play(&mut t, &s, &mut buttons).await;
+    eventually("all is down", || {
+        let g = got(&server.record());
+        (g.clicks.len() == 3 && g.text == "^z").then_some(())
+    });
+    weak.breaks();
+    eventually("everything is up", || {
+        got(&server.record()).down.is_empty().then_some(())
+    });
+    t.sees("Connection lost").await;
+    weak.works();
+    t.until("!document.querySelector('#watching').checkVisibility() && document.querySelector('#status').textContent.startsWith('1280')")
+        .await;
+    a_moment().await;
+    // The person still holds the button and moves. What was dragged is dropped, and nothing else must be dragged from here.
+    let mut s = Script::default();
+    s.add(0, Act::Move(500, 400));
+    s.add(100, Act::Move(600, 500));
+    s.add(800, Act::Button(false));
+    s.add(850, Act::Key(Z, false));
+    s.add(900, Act::Modifier(CTRL, false));
+    play(&mut t, &s, &mut buttons).await;
+    a_moment().await;
+    let g = got(&server.record());
+    let text = g.text;
+    assert_eq!((g.clicks.len(), g.down.len()), (4, 0), "{:?}", g.clicks);
+    let mut s = Script::default();
+    s.text(TEXT, &mut Random::new(1));
+    s.add(19_900, Act::Move(600, 500));
+    s.add(20_000, Act::Button(true));
+    s.add(20_100, Act::Button(false));
+    play(&mut t, &s, &mut buttons).await;
+    a_moment().await;
+    let g = got(&server.record());
+    assert_eq!(g.text, format!("{text}{TEXT}"));
+    assert_eq!((g.clicks.len(), g.down.len()), (6, 0), "{:?}", g.clicks);
 }
 
 /// macOS does not tell the browser that the keys of its own shortcuts went up.

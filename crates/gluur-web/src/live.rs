@@ -386,13 +386,14 @@ fn desk(d: &Desk, page: PageId, sees: &SignedIn, version: &str) -> Message {
     })
 }
 
-/// Keys and mouse, in the same layout as between the roles. The power buttons have a message of their own.
+/// Keys and mouse, in the same layout as between the roles. The power buttons have a message of their own, and it is for us to
+/// say that a page is silent.
 fn event(data: &[u8]) -> Option<ToInput> {
     use gluur_core::link::Message;
     let mut fields = gluur_core::wire::Fields(data);
     let event = ToInput::read(&mut fields).ok()?;
     fields.end().ok()?;
-    (!matches!(event, ToInput::Press(_))).then_some(event)
+    (!matches!(event, ToInput::Press(_) | ToInput::Silent)).then_some(event)
 }
 
 /// Which pictures are too old for a page without WebRTC.
@@ -782,6 +783,7 @@ mod tests {
             &[2, 0xff, 0, 0, 0, 0, 0],
             &[1; 9],
             &[4, 1],
+            &[8],
         ] {
             assert_eq!(event(bad), None);
         }

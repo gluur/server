@@ -812,7 +812,11 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         // Without the web role nobody can let go of a key any more. A press of the power button goes on: it ends by itself, and a
         // long press that is cut off would be a short one, which means something else.
         // The same for a long text that is still being typed.
-        if held.since().is_some_and(|t| now >= t + SILENCE) || (new && used) {
+        if held.since().is_some_and(|t| now >= t + SILENCE) {
+            (held, used) = (Held::default(), false);
+            hands.sink.send(&grip.pass(ToInput::Silent, now), now)?;
+        }
+        if new && used {
             (held, used, grip) = (Held::default(), false, Grip::default());
             hands.sink.send(&ToInput::Release, now)?;
         }
@@ -829,7 +833,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                 (ToInput::Press(_), None) => {}
                 (m, _) => {
                     held.note(&m, now);
-                    used = m != ToInput::Release;
+                    used = !matches!(m, ToInput::Release | ToInput::Silent);
                     hands.sink.send(&grip.pass(m, now), now)?;
                 }
             }

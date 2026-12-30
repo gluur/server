@@ -42,6 +42,8 @@ pub enum ToInput {
     },
     /// Let go of all keys and mouse buttons.
     Release,
+    /// The same because the page is silent. What was down does not come back when the page only says it again, see [`Grip`].
+    Silent,
     /// Press the power or reset button. The input role decides whether it may, and for how long.
     Press(Press),
 }
@@ -86,7 +88,7 @@ impl ToInput {
                     return Err(Bad::Value("move"));
                 }
             }
-            ToInput::Release | ToInput::Press(_) => {}
+            ToInput::Release | ToInput::Silent | ToInput::Press(_) => {}
         }
         Ok(())
     }
@@ -131,6 +133,7 @@ impl Message for ToInput {
                 out.extend_from_slice(&[5, *buttons, dx, dy, wheel]);
             }
             ToInput::Release => out.push(3),
+            ToInput::Silent => out.push(8),
             ToInput::Press(p) => out.extend_from_slice(&[4, p.number()]),
         }
     }
@@ -153,6 +156,7 @@ impl Message for ToInput {
                 wheel: f.i8()?,
             },
             3 => ToInput::Release,
+            8 => ToInput::Silent,
             4 => ToInput::Press(Press::from_number(f.u8()?)?),
             5 => ToInput::Move {
                 buttons: f.u8()?,
@@ -188,7 +192,7 @@ impl Held {
             ToInput::Mouse { buttons, .. } | ToInput::Move { buttons, .. } => {
                 self.buttons = (*buttons != 0).then_some(now)
             }
-            ToInput::Release => *self = Held::default(),
+            ToInput::Release | ToInput::Silent => *self = Held::default(),
             ToInput::Press(_) => {}
         }
     }
@@ -202,6 +206,9 @@ impl Held {
 /// Lets go of keys before the computer repeats them, unless a page says that they are really held. A computer repeats a key that is down for
 /// a quarter of a second, and when the message that it is up comes late, because the network or the web role is busy, that would type a
 /// letter many times.
+///
+/// After a long silence of the page nothing at all stays down. When the page can be heard again, it first says what it said before, and that is old:
+/// a button of the mouse counts again only after it was up, because what somebody dragged has been dropped.
 #[derive(Debug, Default)]
 pub struct Grip {
     modifiers: u8,
@@ -209,6 +216,10 @@ pub struct Grip {
     keys: Vec<Key>,
     /// When a page last said that keys are down.
     said: Option<Instant>,
+    /// The mouse buttons that the page says are down.
+    buttons: u8,
+    /// Those of them that we have let go of.
+    lost: u8,
 }
 
 #[derive(Debug)]
@@ -241,18 +252,36 @@ impl Grip {
     const LONG: u8 = (600 / Self::STEP as u16) as u8;
 
     /// What the computer shall hear of an event.
-    pub fn pass(&mut self, m: ToInput, now: Instant) -> ToInput {
-        let ToInput::Typed {
-            modifiers,
-            keys,
-            ages,
-        } = m
-        else {
-            // Only these say something about keys.
-            if matches!(m, ToInput::Keyboard { .. } | ToInput::Release) {
-                *self = Grip::default();
+    pub fn pass(&mut self, mut m: ToInput, now: Instant) -> ToInput {
+        let (modifiers, keys, ages) = match &mut m {
+            ToInput::Typed {
+                modifiers,
+                keys,
+                ages,
+            } => (*modifiers, *keys, *ages),
+            // A program does not say it again.
+            ToInput::Keyboard { .. } => {
+                self.keys.clear();
+                return m;
             }
-            return m;
+            ToInput::Mouse { buttons, .. } | ToInput::Move { buttons, .. } => {
+                self.lost &= *buttons;
+                self.buttons = *buttons;
+                *buttons &= !self.lost;
+                return m;
+            }
+            ToInput::Release => {
+                *self = Grip::default();
+                return m;
+            }
+            ToInput::Silent => {
+                for k in &mut self.keys {
+                    (k.gone, k.back) = (true, None);
+                }
+                self.lost = self.buttons;
+                return ToInput::Release;
+            }
+            ToInput::Press(_) => return m,
         };
         // An older page does not say it. Then its silence is all that counts.
         let ages = ages.unwrap_or([Self::REPEATS; 6]);
@@ -565,6 +594,53 @@ mod tests {
     }
 
     #[test]
+    fn after_a_long_silence_nothing_comes_back_by_itself() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let typed = |k, age| ToInput::Typed {
+            modifiers: 2,
+            keys: [k, 0, 0, 0, 0, 0],
+            ages: Some([age; 6]),
+        };
+        let sent = |k| ToInput::Keyboard {
+            modifiers: 2,
+            keys: [k, 0, 0, 0, 0, 0],
+        };
+        let mouse = |buttons| ToInput::Mouse {
+            buttons,
+            x: 1,
+            y: 1,
+            wheel: 0,
+        };
+        let step = |buttons| ToInput::Move {
+            buttons,
+            dx: 1,
+            dy: 1,
+            wheel: 0,
+        };
+        let mut g = Grip::default();
+        assert_eq!(g.pass(typed(A, 0), at(0)), sent(A));
+        assert_eq!(g.pass(mouse(1), at(0)), mouse(1));
+        assert_eq!(g.late(at(200)), Some(sent(0)));
+        assert_eq!(g.pass(ToInput::Silent, at(3000)), ToInput::Release);
+        assert_eq!(g.next(), None);
+        // The rest of a short touch, and of a click.
+        assert_eq!(g.pass(typed(A, 12), at(4000)), sent(0));
+        assert_eq!(g.pass(typed(0, 0), at(4000)), sent(0));
+        assert_eq!(g.pass(mouse(1), at(4000)), mouse(0));
+        // Another button is new, and so is the next click.
+        assert_eq!(g.pass(step(3), at(4001)), step(2));
+        assert_eq!(g.pass(step(2), at(4002)), step(2));
+        assert_eq!(g.pass(step(3), at(4003)), step(3));
+        assert_eq!(g.pass(typed(A, 0), at(4100)), sent(A));
+        // Somebody else has control now, or the page let go itself: what comes then is new.
+        g.pass(ToInput::Silent, at(8000));
+        g.pass(ToInput::Release, at(8001));
+        assert_eq!(g.pass(typed(A, 0), at(8002)), sent(A));
+        assert_eq!(g.pass(mouse(1), at(8002)), mouse(1));
+    }
+
+    #[test]
     fn what_a_page_says_about_time_is_not_trusted_too_far() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -674,7 +750,7 @@ mod tests {
 
     #[test]
     fn random_bytes_do_no_harm() {
-        survives::<ToInput>(7);
+        survives::<ToInput>(8);
         survives::<FromInput>(4);
         let mut random = Random::new(3);
         for _ in 0..300_000 {

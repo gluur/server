@@ -4,8 +4,8 @@
 import { KEYS, MODIFIERS, letter } from "./keys.js";
 
 const MAX = 32767;
-/** Repeat held keys this often. When it stops, the device lets go of them after 3 seconds. */
-const REPEAT = 1000;
+/** Say again this often which modifiers and mouse buttons are down. After 3 seconds without it the device lets go of them, and a weak network can be silent for 2. */
+const REPEAT = 500;
 // A key that is down is said again this often, with the time it has been down. When that stops, or does not prove that the key is really held, the
 // device lets go of it before the attached computer repeats it.
 const BEAT = 50;
@@ -43,6 +43,8 @@ export class InputSender {
     this.looked = 0;
     this.beat = 0;
     this.buttons = 0;
+    /** Mouse buttons that were let go of here, but maybe not by the person. They count again when they were up: what was dragged is dropped. */
+    this.lost = 0;
     this.x = MAX >> 1;
     this.y = MAX >> 1;
     /** The place that was sent last. */
@@ -96,6 +98,7 @@ export class InputSender {
   forget() {
     this.down = [];
     this.modifiers = 0;
+    this.lost |= this.buttons;
     this.buttons = 0;
     this.sent = "";
     this.unlatch();
@@ -300,6 +303,8 @@ export class InputSender {
     this.sync(e);
     if (e.type === "pointerdown") {
       e.preventDefault();
+      // The first button that goes down, so none was.
+      this.lost = 0;
       this.stage.focus();
       if (!this.captured) try { this.stage.setPointerCapture(e.pointerId); } catch { /* it is gone already */ }
     }
@@ -310,7 +315,9 @@ export class InputSender {
       return;
     }
     // The browser and USB number the buttons in the same way: left, right, middle, back, forward.
-    const buttons = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
+    const down = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
+    this.lost &= down;
+    const buttons = down & ~this.lost;
     if (buttons === this.buttons) return this.soon();
     this.buttons = buttons;
     this.move();
