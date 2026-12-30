@@ -130,7 +130,8 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Network settings and Wi-Fi | Not tried on a device yet |
 | Passkeys | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
-| Touch screen with colours, and the memory card of a device with storage of its own | Not tried on a device yet |
+| Touch screen with colours | Works on a PicoKVM. Not tried on a JetKVM yet |
+| The memory card of a device with storage of its own | Not tried on a device yet |
 
 The automatic tests cover all of these with simulated parts.
 
