@@ -1,7 +1,7 @@
 //! The size of the attached computer's screen, for boards that must set up their capture for one size.
 //!
-//! Such a board gets no pictures at all when the computer uses another size, and its counters do not say which size that is. So the video
-//! role ends and starts again with the next likely size, until pictures come. What was tried goes from one process to the next.
+//! Such a board gets no pictures at all when the computer uses another size. Some drivers measure which size that is, and then it comes next.
+//! Otherwise the video role ends and starts again with the next likely size, until pictures come. What was tried goes from one process to the next.
 
 use std::fmt;
 use std::str::FromStr;
@@ -69,8 +69,9 @@ pub const COMMON: [Size; 18] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Next {
     pub size: Size,
-    /// One bit for each size in the list of the board that gave no pictures since something last worked. The two highest bits: all
-    /// were tried, once or twice, and none worked. The next one: the first in the list had its second chance.
+    /// One bit for each size in the list of the board that gave no pictures since something last worked, and after them one for any size
+    /// that is not in the list. The two highest bits: all were tried, once or twice, and none worked. The next one: the first in the list
+    /// had its second chance.
     pub tried: u32,
 }
 
@@ -141,8 +142,19 @@ impl Pace {
     };
 }
 
+/// Whether a board can take a size that is not in its list: the width is a multiple of `step`, and it is not smaller or larger than what was
+/// ever tried. Pictures have half as many lines of colour, so their number is even.
+pub fn fits(size: Size, step: u16) -> bool {
+    size.width.is_multiple_of(step)
+        && size.height.is_multiple_of(2)
+        && (640..=1920).contains(&size.width)
+        && (400..=1080).contains(&size.height)
+}
+
 pub struct Search {
     list: Vec<Size>,
+    /// The board also takes other sizes whose width is a multiple of this. `None`: only those in the list.
+    step: Option<u16>,
     pace: Pace,
     now: Next,
     /// With this size, pictures came, or nothing was sent for a while. So if none come now, it may still be the right one: some boards
@@ -158,11 +170,12 @@ pub struct Search {
 }
 
 impl Search {
-    /// `list`: at most 29 sizes, the most likely first.
+    /// `list`: at most 28 sizes, the most likely first.
     pub fn new(list: Vec<Size>, now: Next, pace: Pace) -> Self {
-        assert!(!list.is_empty() && list.len() <= 29);
+        assert!(!list.is_empty() && list.len() <= 28);
         Search {
             list,
+            step: None,
             pace,
             now,
             unclear: false,
@@ -174,8 +187,19 @@ impl Search {
         }
     }
 
+    /// Tries a size that is not in the list too, when the board says it and can take it. See [`fits`].
+    pub fn with_others(mut self, step: u16) -> Self {
+        self.step = Some(step);
+        self
+    }
+
     pub fn size(&self) -> Size {
         self.now.size
+    }
+
+    /// Whether this is one of the usual sizes.
+    pub fn expects(&self, size: Size) -> bool {
+        self.list.contains(&size)
     }
 
     /// The computer sends something that the board cannot capture, and its size if that is known.
@@ -211,14 +235,16 @@ impl Search {
             .told
             .filter(|t| now.duration_since(t.1) >= self.pace.steady)
             .map(|t| t.0);
-        self.unusable = match told {
-            Some(t) if !self.list.contains(&t) => Some(Some(t)),
-            _ if self.now.tried & ONCE != 0 => Some(None),
-            _ => None,
+        let other = told.filter(|t| !self.expects(*t));
+        let never = other.is_some_and(|t| self.step.is_none_or(|step| !fits(t, step)));
+        self.unusable = if never || self.now.tried & ONCE != 0 {
+            Some(other)
+        } else {
+            None
         };
         // While the receiver changes its mind, there is no point in trying.
         let waits = self.told.is_some() && told.is_none();
-        if since < self.pace.patience || waits || !may || matches!(self.unusable, Some(Some(_))) {
+        if since < self.pace.patience || waits || !may || never {
             return None;
         }
         let rests = self.now.tried & TWICE != 0 && since < self.pace.rest;
@@ -272,7 +298,7 @@ impl Search {
         self.list
             .iter()
             .position(|s| *s == size)
-            .map_or(0, |i| 1 << i)
+            .map_or(1 << self.list.len(), |i| 1 << i)
     }
 
     /// What was tried, with the size of now if that is over.
@@ -305,6 +331,8 @@ mod tests {
         search: Search,
         now: Instant,
         starts: Vec<Size>,
+        pace: Pace,
+        step: Option<u16>,
         /// Pictures do not come back by themselves after the signal was away or had another size.
         broken: bool,
     }
@@ -316,7 +344,25 @@ mod tests {
                 search: Search::new(list.into(), first.into(), Pace::BOARD),
                 now: Instant::now(),
                 starts: Vec::new(),
+                pace: Pace::BOARD,
+                step: None,
                 broken: false,
+            }
+        }
+
+        /// A board that measures the size and is right at once.
+        fn measures(first: Size, step: u16) -> Self {
+            let mut b = Board::new(&COMMON, first);
+            (b.pace.steady, b.step) = (Duration::ZERO, Some(step));
+            b.search = b.searches(first.into());
+            b
+        }
+
+        fn searches(&self, next: Next) -> Search {
+            let search = Search::new(self.list.clone(), next, self.pace);
+            match self.step {
+                Some(step) => search.with_others(step),
+                None => search,
             }
         }
 
@@ -334,7 +380,7 @@ mod tests {
                     // As it goes from one process to the next.
                     let next: Next = next.to_string().parse().unwrap();
                     self.starts.push(next.size);
-                    self.search = Search::new(self.list.clone(), next, Pace::BOARD);
+                    self.search = self.searches(next);
                     self.broken = false;
                 }
             }
@@ -431,6 +477,72 @@ mod tests {
         b.run(Some(hd), Some(wrong), MINUTE);
         assert!(b.works(hd), "{:?}", b.starts);
         assert_eq!(b.starts[1], wrong);
+    }
+
+    #[test]
+    fn a_measured_size_is_tried_next() {
+        for from in COMMON {
+            for to in COMMON.into_iter().filter(|s| *s != from) {
+                let mut b = Board::measures(from, 8);
+                b.run(Some(to), Some(to), 2 * Pace::BOARD.patience);
+                assert!(b.works(to) && b.starts == [to], "{:?}", b.starts);
+            }
+        }
+    }
+
+    #[test]
+    fn a_measured_size_that_fails_is_tried_once_in_a_round() {
+        let (real, extra) = (COMMON[6], Size::new(1280, 768));
+        for wrong in [COMMON[17], extra] {
+            let mut b = Board::measures(COMMON[0], 8);
+            b.run(Some(real), Some(wrong), MINUTE);
+            assert!(b.works(real), "{:?}", b.starts);
+            // Then the list, as without it.
+            assert_eq!(b.starts[..3], [wrong, COMMON[1], COMMON[2]]);
+            assert_eq!(b.starts.iter().filter(|s| **s == wrong).count(), 1);
+        }
+        // Nothing works: the size comes again, but not all the time.
+        let mut b = Board::measures(COMMON[0], 8);
+        b.run(Some(Size::new(1366, 768)), Some(extra), 10 * MINUTE);
+        assert_eq!(b.search.unusable(), Some(Some(extra)));
+        assert!(b.starts.len() < 2 * COMMON.len() + 15, "{:?}", b.starts);
+        assert!(b.starts.iter().filter(|s| **s == extra).count() <= 3);
+    }
+
+    #[test]
+    fn a_measured_size_that_changes_all_the_time_does_not_stop_the_search() {
+        let mut b = Board::measures(COMMON[0], 8);
+        for i in 0..600 {
+            b.run(Some(COMMON[4]), Some(COMMON[10 + i % 2]), STEP);
+        }
+        assert!(b.works(COMMON[4]), "{:?}", b.starts);
+    }
+
+    #[test]
+    fn a_size_outside_the_list_is_tried_when_the_board_can_take_it() {
+        let size = Size::new(1280, 768);
+        let mut b = Board::measures(COMMON[0], 8);
+        b.run(Some(size), Some(size), MINUTE);
+        assert!(b.works(size) && b.starts == [size], "{:?}", b.starts);
+        b.run(Some(COMMON[1]), Some(COMMON[1]), MINUTE);
+        assert!(b.works(COMMON[1]));
+
+        for (size, step) in [
+            (Size::new(1366, 768), 8),
+            (Size::new(1360, 768), 32),
+            (Size::new(1920, 1200), 8),
+            (Size::new(2560, 1080), 8),
+            (Size::new(1280, 767), 8),
+            (Size::new(320, 240), 8),
+            (Size::new(16, 2), 8),
+        ] {
+            let mut b = Board::measures(COMMON[0], step);
+            b.list.retain(|s| *s != size);
+            b.search = b.searches(COMMON[0].into());
+            b.run(Some(size), Some(size), 10 * MINUTE);
+            assert_eq!(b.search.unusable(), Some(Some(size)));
+            assert!(b.starts.is_empty(), "{size}: {:?}", b.starts);
+        }
     }
 
     #[test]

@@ -47,17 +47,28 @@ const DRIVER: &str = "/sys/module/soph_vi/version";
 const CHANGED: &str = "nanokvm-vi-yuv-stride-v2";
 
 /// The sizes that this capture driver shows straight. With others the picture is slanted, and nothing tells us that.
-fn usable(driver: Option<&str>) -> Vec<sizes::Size> {
-    let step = if driver.map(str::trim) == Some(CHANGED) {
-        8
-    } else {
-        32
-    };
-    COMMON.into_iter().filter(|s| s.width % step == 0).collect()
+#[derive(Debug, Clone)]
+struct Usable {
+    /// The usual ones, the most likely first.
+    list: Vec<sizes::Size>,
+    /// Every width is a multiple of this, also of a size that is not in the list.
+    step: u16,
 }
 
-pub fn usable_sizes() -> Vec<sizes::Size> {
-    usable(std::fs::read_to_string(DRIVER).ok().as_deref())
+impl Usable {
+    fn new(driver: Option<&str>) -> Self {
+        let step = if driver.map(str::trim) == Some(CHANGED) {
+            8
+        } else {
+            32
+        };
+        let list = COMMON.into_iter().filter(|s| s.width % step == 0).collect();
+        Usable { list, step }
+    }
+
+    fn takes(&self, size: sizes::Size) -> bool {
+        self.list.contains(&size) || sizes::fits(size, self.step)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -145,7 +156,7 @@ pub fn video(settings: Settings) -> io::Result<Video> {
     Ok(Video::new(
         Box::new(kernel::Logged::new(kernel)),
         settings,
-        usable_sizes(),
+        Usable::new(std::fs::read_to_string(DRIVER).ok().as_deref()),
         counters::Counters::open(settings.trial.hold_counters)?,
     )?)
 }
@@ -190,7 +201,8 @@ mod tests {
     #[test]
     fn slanted_sizes_are_never_offered() {
         let text = |driver| {
-            usable(driver)
+            Usable::new(driver)
+                .list
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
@@ -201,7 +213,7 @@ mod tests {
             assert_eq!(text(driver), stock);
         }
         let changed = text(Some("nanokvm-vi-yuv-stride-v2\n"));
-        assert_eq!(usable(Some(CHANGED)).len(), COMMON.len());
+        assert_eq!(Usable::new(Some(CHANGED)).list.len(), COMMON.len());
         for more in [
             "720x400",
             "720x480",
@@ -211,6 +223,12 @@ mod tests {
             "1680x1050",
         ] {
             assert!(changed.contains(more) && !stock.contains(more));
+        }
+        let takes = |driver, w, h| Usable::new(driver).takes(sizes::Size::new(w, h));
+        assert!(takes(None, 1280, 768) && takes(Some(CHANGED), 1048, 768));
+        assert!(!takes(None, 1048, 768) && !takes(None, 1360, 768));
+        for driver in [None, Some(CHANGED)] {
+            assert!(!takes(driver, 1366, 768) && !takes(driver, 1920, 1200));
         }
     }
 }

@@ -11,6 +11,7 @@ The computer chooses the size of its screen, and it changes that while it starts
 | 720 × 400, 720 × 480, 720 × 576 | No | Yes | Yes, and the computer is told so |
 | 1360 × 768, 1400 × 1050, 1680 × 1050 | No | Yes | Yes |
 | 1366 × 768 | No | No | Yes |
+| Other sizes up to 1920 × 1080 | If the driver measures the size and the width is a multiple of 32, not tried on a device | The same with a multiple of 8 | Yes |
 | Larger than 1920 × 1080 | No | No | No |
 
 This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program (video-interface.md, 5.7 and OBS-2026-12-26-251 to -254). The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. That was with Linux 5.10. With Linux 7.3, which the images have since 0.1.0-rc.4, only 1920 × 1080 was tried on a device.
@@ -25,7 +26,7 @@ If a size does not work, the page shows a card with two eyes that look over a wa
 
 ## Following a change on the NanoKVM boards
 
-The capture hardware must be set up for one size. With another size it delivers nothing, and it does not recover by itself, even when the old size comes back. The counters of the driver show only that the computer sends something.
+The capture hardware must be set up for one size. With another size it delivers nothing. The counters of the driver show that the computer sends something, and newer versions of the driver also measure the size that it sends. Older ones do not recover by themselves, even when the old size comes back.
 
 1. The computer sends something, but no picture arrives for two seconds.
 2. The video role asks the starting process for a new start with another size.
@@ -34,13 +35,27 @@ The capture hardware must be set up for one size. With another size it delivers 
 
 The video role cannot do this alone, because it gives up the right to open devices after its start.
 
-The server tries the most likely size first (`COMMON` in `crates/gluur-core/src/sizes.rs`), and each size once. Only the first one, 1920 × 1080, comes again after four sizes: a computer that starts can change to it while it is being tried. If none works, the page says that, and the server goes through the list a second time, because the computer may have changed its size meanwhile. After that, it tries one size per minute, every other time 1920 × 1080. Any gap in the signal starts the list again. When nothing was sent for 5 seconds, the size from before is tried first, because a computer that wakes up most often has the same one.
+### A driver that measures the size
+
+`/proc/cvitek/vi_dbg` then has the lines `VISrcImgWidth` and `VISrcImgHeight`. The server reads that file all the time anyway, for the picture rate, and one reading takes about a second. The measured size counts when both numbers are not 0, they are not the size that is set, no pictures come, and the computer sends something: without a signal the driver still shows the old size.
+
+- The measured size comes next, before the list.
+- If it gives no pictures either, the server goes through the list as below, and tries the measured size once in each round.
+- A size that is not in the list must be the same in two readings. If the board can take it (see the table above), the server tries it too. Otherwise nothing starts again, and the page names the size and says that it does not work. 1366 × 768 is such a size, because its width is no multiple of 8.
+
+This was not tried on a device with this server yet.
+
+### The list
+
+Without a measured size, the server tries the most likely size first (`COMMON` in `crates/gluur-core/src/sizes.rs`), and each size once. Only the first one, 1920 × 1080, comes again after four sizes: a computer that starts can change to it while it is being tried. If none works, the page says that, and the server goes through the list a second time, because the computer may have changed its size meanwhile. After that, it tries one size per minute, every other time 1920 × 1080. Any gap in the signal starts the list again. When nothing was sent for 5 seconds, the size from before is tried first, because a computer that wakes up most often has the same one.
 
 The server tries sizes only while somebody watches: each start uses the hardware. It tries nothing without a signal.
 
-`Seen::told` in `sizes.rs` is the place for a size that the board can read from its receiver. It counts when it stayed the same for three seconds, and then goes before the list. The boards do not use it yet, because no specification says how to read it.
+`Seen::told` in `sizes.rs` is the place for a size that the board knows. It goes before the list when it stayed the same for the time `Pace::steady`: at once for the measured size of the NanoKVM boards, and three seconds normally.
 
 One try takes about 6.4 seconds on the Cube. It was 7.8 seconds before the server left out a wait for a first picture in cases where capture had run for more than 4 seconds without one, and gave up on a size half a second sooner.
+
+The times in this table are without a measured size.
 
 | On the Cube | Time until the size is known |
 |---|---|
@@ -56,6 +71,7 @@ One try takes about 6.4 seconds on the Cube. It was 7.8 seconds before the serve
 | Part | How |
 |---|---|
 | The search, with every change between two of the 18 sizes, quick changes, gaps in the signal, and unknown sizes | Unit tests with a simulated clock: `sizes.rs` in `gluur-core` |
+| The measured size: when it counts, two readings, what follows when it fails | Unit tests with text as the driver writes it: `counters.rs` and `video/tests.rs` in `board-sg2002` |
 | Every request to the drivers of the SG2002 with every size, and the memory for it | Unit tests with simulated drivers: `every_size_is_set_everywhere` |
 | The whole server, with a simulated board that gets no pictures with a wrong size | `cargo test -p gluur --test sizes` |
 | The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` and `the_eyes_say_why_there_is_no_picture` |

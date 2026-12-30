@@ -3,11 +3,12 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use gluur_core::sizes::Size;
 use gluur_core::steps;
 
 const FILE: &str = "/proc/cvitek/vi_dbg";
@@ -33,7 +34,17 @@ struct Shared {
     starts: AtomicBool,
     /// Pictures came at the last reading. That is known sooner than how many.
     arrive: AtomicBool,
+    /// The other size that the computer sends, at the last reading.
+    source: Mutex<Option<Source>>,
     stop: AtomicBool,
+}
+
+/// A size that the driver measured, because the one that is set gives no pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    pub size: Size,
+    /// The reading before said the same. Width and height can change between their two lines.
+    pub twice: bool,
 }
 
 impl Counters {
@@ -93,6 +104,14 @@ impl Counters {
                 if let Some((old, new)) = started.zip(begun) {
                     shared.starts.store(new != old, Ordering::Relaxed);
                 }
+                let size = source(&text, started);
+                if let Ok(mut s) = shared.source.lock() {
+                    let before = s.map(|s| s.size);
+                    *s = size.map(|size| Source {
+                        size,
+                        twice: before == Some(size),
+                    });
+                }
                 started = begun;
                 let now = rate(value(&text, DELIVERED).unwrap_or(0));
                 if std::mem::take(&mut first) {
@@ -124,6 +143,11 @@ impl Counters {
     /// Whether the computer sends something.
     pub fn starts(&self) -> bool {
         self.shared.starts.load(Ordering::Relaxed)
+    }
+
+    /// The size that the computer sends, if the driver measures it and it is not the one that is set.
+    pub fn source(&self) -> Option<Source> {
+        self.shared.source.lock().map_or(None, |s| *s)
     }
 
     /// Whether [`Counters::fps`] means something yet.
@@ -160,6 +184,11 @@ impl Counters {
     }
 
     #[cfg(test)]
+    pub fn set_source(&self, source: Option<Source>) {
+        *self.shared.source.lock().unwrap() = source;
+    }
+
+    #[cfg(test)]
     pub fn set(&self, fps: u32) {
         self.shared.fps.store(fps, Ordering::Relaxed);
         self.shared.measured.store(true, Ordering::Relaxed);
@@ -186,6 +215,23 @@ fn again(file: &File) -> String {
 const DELIVERED: &str = "VIFPS";
 const CAPTURED: &str = "VIPreFECh0Cnt";
 const STARTS: &str = "VISofCh0Cnt";
+
+/// The size that is set, and the one that the driver measured. Older drivers do not have the second one.
+const SET: [&str; 2] = ["VIInImgWidth", "VIInImgHeight"];
+const MEASURED: [&str; 2] = ["VISrcImgWidth", "VISrcImgHeight"];
+
+/// The measured size, if it counts: `started` is the number of pictures whose start had arrived at the reading before. Without a signal the
+/// driver still shows an old size.
+fn source(text: &str, started: Option<u32>) -> Option<Size> {
+    let size = |[w, h]: [&str; 2]| {
+        let side = |name| u16::try_from(value(text, name)?).ok();
+        Some(Size::new(side(w)?, side(h)?))
+    };
+    let (set, measured) = (size(SET)?, size(MEASURED)?);
+    let sends = value(text, STARTS)? > started?;
+    let known = measured.width > 0 && measured.height > 0 && measured != set;
+    (sends && known && value(text, DELIVERED)? == 0).then_some(measured)
+}
 
 /// The number behind this name.
 fn value(text: &str, name: &str) -> Option<u32> {
@@ -307,6 +353,92 @@ mod tests {
         ] {
             assert_eq!(value(bad, DELIVERED), None, "{bad}");
         }
+    }
+
+    /// As the driver writes it.
+    fn driver(set: (u32, u32), measured: (u32, u32), fps: u32, starts: u32) -> String {
+        format!(
+            "VIInImgWidth\t\t:{:4}\nVIInImgHeight\t\t:{:4}\nVISrcImgWidth\t\t:{:4}\nVISrcImgHeight\t\t:{:4}\nVIFPS\t\t\t:{fps:4}\nVISofCh0Cnt\t\t:{starts:4}\n",
+            set.0, set.1, measured.0, measured.1
+        )
+    }
+
+    #[test]
+    fn a_measured_size_counts_only_when_it_is_valid() {
+        let hd = (1920, 1080);
+        let good = driver(hd, (1366, 768), 0, 8);
+        let odd = Some(Size::new(1366, 768));
+        assert_eq!(source(&good, Some(7)), odd);
+        // No signal: the count stays. And after one reading nobody knows.
+        assert_eq!(source(&good, Some(8)), None);
+        assert_eq!(source(&good, None), None);
+        for (what, text) in [
+            ("both 0", driver(hd, (0, 0), 0, 8)),
+            ("no width", driver(hd, (0, 768), 0, 8)),
+            ("no height", driver(hd, (1366, 0), 0, 8)),
+            ("the size that is set", driver(hd, hd, 0, 8)),
+            ("pictures come", driver(hd, (1366, 768), 59, 8)),
+            ("too large", driver(hd, (70000, 768), 0, 8)),
+            ("an older driver", good.replace("VISrc", "VIOther")),
+            ("half of it", good.replace("VISrcImgHeight", "VIOther")),
+            ("nothing is set", good.replace("VIInImg", "VIOther")),
+            ("no count", good.replace("VISofCh0Cnt", "VIOther")),
+            ("no rate", good.replace("VIFPS", "VIOther")),
+            ("capture does not run", String::new()),
+        ] {
+            assert_eq!(source(&text, Some(7)), None, "{what}");
+        }
+        // Any spaces and tabs around the colon.
+        for between in [":", " : ", "\t \t:\t  ", "\t\t:   "] {
+            let text = good
+                .lines()
+                .map(|l| {
+                    let (name, number) = l.split_once(':').unwrap();
+                    format!("{}{between}{}  \n", name.trim(), number.trim())
+                })
+                .collect::<String>();
+            assert_eq!(source(&text, Some(7)), odd, "{between:?}");
+        }
+    }
+
+    #[test]
+    fn each_reading_says_whether_the_size_is_the_same_as_before() {
+        let (hd, a, b) = ((1920, 1080), (1366, 768), (1280, 768));
+        // The third one is from the middle of a change.
+        let texts = [
+            driver(hd, a, 0, 1),
+            driver(hd, a, 0, 2),
+            driver(hd, b, 0, 3),
+            driver(hd, a, 0, 4),
+            driver(hd, a, 0, 5),
+            driver(hd, a, 0, 5),
+        ];
+        let (next, turn) = std::sync::mpsc::channel::<String>();
+        let mut c = Counters::default();
+        let (asks, asked) = std::sync::mpsc::channel();
+        c.read(move || {
+            // What came before is done now.
+            let _ = asks.send(());
+            turn.recv().unwrap_or_default()
+        });
+        asked.recv().unwrap();
+        let mut seen = Vec::new();
+        for t in texts {
+            next.send(t).unwrap();
+            asked.recv().unwrap();
+            seen.push(c.source().map(|s| (u32::from(s.size.width), s.twice)));
+        }
+        drop(next);
+        c.stop();
+        let wanted = [
+            None,
+            Some((1366, false)),
+            Some((1280, false)),
+            Some((1366, false)),
+            Some((1366, true)),
+            None,
+        ];
+        assert_eq!(seen, wanted);
     }
 
     #[test]
