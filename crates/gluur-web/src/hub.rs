@@ -404,7 +404,7 @@ impl InputRole {
             return false;
         };
         match m {
-            ToInput::Keyboard { .. } => *last = now,
+            ToInput::Keyboard { .. } | ToInput::Typed { .. } => *last = now,
             // Nobody wants a press that comes some time later.
             ToInput::Press(_) => {}
             // They say where the mouse is, so nothing is wrong when some are missing.

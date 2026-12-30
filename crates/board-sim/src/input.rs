@@ -51,14 +51,14 @@ impl InputSink for SimInput {
             // As with a real one, the key that wakes it does not arrive.
             let mut state = [0; 3];
             let light = self.computer.read_at(&mut state, 0).is_ok() && state == *b"nap";
-            if light && matches!(event, ToInput::Keyboard { .. }) {
+            if light && matches!(event, ToInput::Keyboard { .. } | ToInput::Typed { .. }) {
                 self.computer.rewind()?;
                 self.computer.write_all(b"on ")?;
             }
             return Ok(());
         }
         match event {
-            ToInput::Keyboard { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
                 for (key, light) in [(0x53, 1), (0x39, 2), (0x47, 4)] {
                     if keys.contains(&key) && !self.down.contains(&key) && !self.lights_are(b"bad")
                     {
