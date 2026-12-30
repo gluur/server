@@ -1,6 +1,7 @@
-//! The files for the system around the server, `ssh`, `root-password`, `time`, `time-dhcp`, `clock`, `hostname`, `card`, and both for the USB drive, and the program that applies them.
+//! The files for the system around the server, `ssh`, `root-password`, `time`, `time-dhcp`, `clock`, `hostname`, `card`, both for the USB drive, and
+//! `factory-reset`, and the program that applies them.
 //!
-//! Only the starting process, or the import before the server, writes them. The web role can ask for twelve changes and nothing else.
+//! Only the starting process, or the import before the server, writes them. The web role can ask for thirteen changes and nothing else.
 //! What the files say counts, so everything here reads them again each time.
 
 use std::fs::{self, File, OpenOptions};
@@ -37,6 +38,8 @@ const CLOCK: &str = "clock";
 /// When an unused USB drive closes, and the wish to open one now, which the system removes before it begins.
 const DRIVE_MINUTES: &str = "usb-drive-minutes";
 const DRIVE_NOW: &str = "usb-drive-now";
+/// All settings are erased at the next start. It goes with them. See notes/reset.md.
+const RESET: &str = "factory-reset";
 /// `root` has no password. Nothing that somebody types has this as its hash.
 pub const LOCKED: &str = "!\n";
 
@@ -109,6 +112,8 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
             ..Naming::default()
         },
         drive: None,
+        can_reset: false,
+        resets: fs::symlink_metadata(folder.join(RESET)).is_ok(),
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -161,6 +166,9 @@ pub struct System {
     /// The same for the name: which one it uses by itself, and which one it announces.
     names: (Option<Hostname>, String),
     hostname_file: PathBuf,
+    /// Whether the system can erase all settings, and where it says so.
+    can_reset: bool,
+    reset_file: PathBuf,
     announced: Option<PathBuf>,
     looked: Instant,
     /// The view of the file system from before we made our own, for the program and what it starts.
@@ -192,6 +200,8 @@ impl System {
             drive_file: around.drive,
             names: Default::default(),
             hostname_file: around.hostname,
+            can_reset: false,
+            reset_file: around.reset,
             announced: around.announced,
             looked: Instant::now(),
             mounts: mounts.transpose()?,
@@ -222,6 +232,7 @@ impl System {
         state.card = self.card.clone();
         state.drive = self.drive;
         (state.naming.default, state.naming.used) = self.names.clone();
+        state.can_reset = self.can_reset;
         state
     }
 
@@ -238,9 +249,14 @@ impl System {
         // The role of the screen says in the log when that file cannot be used.
         let used = self.announced.as_deref().map(screen::announced);
         let names = (default, used.and_then(Result::ok).unwrap_or_default());
-        let new =
-            now != self.time || card != self.card || drive != self.drive || names != self.names;
+        let can_reset = small(&self.reset_file).as_deref() == Some("possible\n");
+        let new = now != self.time
+            || card != self.card
+            || drive != self.drive
+            || names != self.names
+            || can_reset != self.can_reset;
         (self.time, self.card, self.drive, self.names) = (now, card, drive, names);
+        self.can_reset = can_reset;
         new
     }
 
@@ -336,6 +352,14 @@ impl System {
                     None => gone(HOSTNAME),
                 },
             ),
+            Change::Reset { images } => (
+                "all settings will be erased, and the device restarts",
+                match (self.can_reset, images) {
+                    (false, _) => Err(io::Error::other("the system cannot do that")),
+                    (true, false) => file(RESET, "erase\n", 0o600),
+                    (true, true) => file(RESET, "erase images\n", 0o600),
+                },
+            ),
         };
         let stored = written.is_ok();
         match written {
@@ -345,9 +369,20 @@ impl System {
         }
         self.done = self.done.wrapping_add(1);
         self.asked = true;
-        if stored || !matches!(change, Change::Card(_) | Change::DriveOpen) {
+        let once = matches!(
+            change,
+            Change::Card(_) | Change::DriveOpen | Change::Reset { .. }
+        );
+        if stored || !once {
             self.apply();
         }
+    }
+
+    /// Something else is going on now. The web role sees that nothing changed.
+    pub fn refuse(&mut self, why: &str) {
+        gluur_core::log!("start: refused a change of the system: {why}");
+        self.done = self.done.wrapping_add(1);
+        self.asked = true;
     }
 
     fn apply(&mut self) {

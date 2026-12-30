@@ -2,6 +2,8 @@
 //! `GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored`
 //! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
 
+#[path = "common/ca.rs"]
+mod ca;
 mod common;
 #[path = "common/device.rs"]
 mod device;
@@ -1399,7 +1401,38 @@ async fn a_person_lets_an_agent_in() {
     t.js("document.querySelector('#token-fresh').scrollIntoView()")
         .await;
     t.picture("phone-token-made").await;
+
+    // The part about the certificate is open now, and the file is exactly the certificate.
+    t.js("document.querySelector('#trust').scrollIntoView()")
+        .await;
+    t.picture("phone-trust").await;
+    t.size(320, 640, true).await;
+    t.fits(320).await;
     t.size(1280, 800, false).await;
+    t.sees("Do these steps once on each computer with Claude Code.")
+        .await;
+    t.sees("This certificate is not for 127.0.0.1, so Claude Code cannot use that address. Use one of these in the command: gluur.local,").await;
+    t.picture("trust").await;
+    let folder = server.dir.0.join("saved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = json!({ "behavior": "allow", "downloadPath": folder });
+    t.call("Page.setDownloadBehavior", p).await;
+    t.click("#trust-get").await;
+    let file = folder.join("gluur.pem");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let ours = std::fs::read_to_string(server.dir.0.join("web/device-certificate.pem")).unwrap();
+    assert!(ours.replace('\r', "").ends_with(&saved) && saved.starts_with("-----BEGIN CERT"));
+    let print = t
+        .js("document.querySelector('#trust-print').textContent")
+        .await;
+    assert_eq!(print.as_str().unwrap().len(), 95);
+    // It is for `gluur.local`, for a name with a star too, but not for more than one part.
+    let here = "import('/tokens.js').then(({ isFor }) => [['gluur.local', 'GLUUR.local'], ['*.example.org', 'kvm.example.org'], ['*.example.org', 'a.b.example.org'], ['*.example.org', 'example.org'], ['2001:db8::1', '[2001:db8::1]']].map(([n, h]) => isFor(n, h)))";
+    assert_eq!(t.js(here).await, json!([true, true, false, false, true]));
 
     // It works, and the person sees that and takes control back.
     let use_it = async |body: Value| {
@@ -4372,5 +4405,100 @@ async fn the_settings_have_a_menu_for_mouse_keys_and_small_screens() {
     t.click("#settings-back").await;
     t.until(&is("")).await;
     t.until(&focus("device")).await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn an_administrator_erases_all_settings() {
+    let d = Device::prepared(|f| {
+        std::fs::write(f.join("gluur-factory-reset"), "possible\n").unwrap();
+    });
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.sees("Factory reset").await;
+    t.js("document.querySelector('#reset summary').click(); document.querySelector('#reset').scrollIntoView()")
+        .await;
+    t.sees("The next person who opens the page becomes the administrator.")
+        .await;
+    t.picture("reset").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-reset").await;
+    t.size(1280, 800, false).await;
+    t.write("#reset-password", "another password").await;
+    t.click("#reset-form button").await;
+    t.sees("The password is not right.").await;
+    assert_eq!(d.read("system/factory-reset"), None);
+    t.js("document.querySelector('#reset-password').value = ''")
+        .await;
+    t.click("#reset-images").await;
+    t.write("#reset-password", PASSWORD).await;
+    t.click("#reset-form button").await;
+    t.sees("The device erases its settings").await;
+    t.picture("reset-restart").await;
+    let wish = d.read("system/factory-reset");
+    assert_eq!(wish.as_deref(), Some("erase images\n"));
+    t.no_errors(&["403"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_uses_an_acme_server() {
+    let site = site::Site::start(site::Does::Silent);
+    let option = site.option(3_600_000);
+    let server = Server::with(&["--look-instead", &option]);
+    let ca = ca::Ca::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.click("#acme-new").await;
+    t.until("document.querySelector('#acme-names').value === 'gluur.local'")
+        .await;
+    t.write("#acme-address", &ca.address()).await;
+    t.write("#acme-password", PASSWORD).await;
+    t.click("#acme-send").await;
+    t.sees("Is this the root certificate of your server?").await;
+    t.js("document.querySelector('#acme').scrollIntoView()")
+        .await;
+    t.picture("acme").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-acme").await;
+    t.size(1280, 800, false).await;
+    // The server does not find the device. What the person typed stays.
+    t.click("#acme-send").await;
+    t.sees("The server did not find this device").await;
+    t.picture("acme-problem").await;
+    ca.rules().device = Some(server.address);
+    t.js("window.before = true").await;
+    t.click("#acme-send").await;
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
+    t.sees("From your ACME server").await;
+    t.sees("The device gets the next one by itself").await;
+    t.js("document.querySelector('#certificate-title').scrollIntoView()")
+        .await;
+    t.picture("acme-works").await;
+    // Now the form has everything but the password.
+    t.click("#acme-new").await;
+    t.sees("Is this the root certificate of your server?").await;
+    t.click("#acme-cancel").await;
+    t.click("#certificate-remove").await;
+    t.sees("The device does not ask the ACME server any more.")
+        .await;
+    t.write("#certificate-reset-password", PASSWORD).await;
+    t.js("window.before = true").await;
+    t.click("#certificate-reset button").await;
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
+    t.sees("Made by this device").await;
     t.no_errors(&[]);
 }

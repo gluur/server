@@ -37,6 +37,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::yield_now;
@@ -52,7 +53,7 @@ use crate::network;
 use crate::passkey::{Answer, New, Site};
 use crate::rights::{Need, Rights};
 use crate::update::Failed;
-use crate::{App, files, hostname, live, mcp, system};
+use crate::{App, acme, files, hostname, live, mcp, system};
 use gluur_core::screen::Dark;
 use gluur_update::package::Installed;
 use gluur_update::releases::Wanted;
@@ -394,6 +395,7 @@ const ASSETS: &[Asset] = assets! {
     "/style.css" "style.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
     "/api.js" "api.js" "text/javascript; charset=utf-8",
+    "/acme.js" "acme.js" "text/javascript; charset=utf-8",
     "/codes.js" "codes.js" "text/javascript; charset=utf-8",
     "/dom.js" "dom.js" "text/javascript; charset=utf-8",
     "/card.js" "card.js" "text/javascript; charset=utf-8",
@@ -408,6 +410,7 @@ const ASSETS: &[Asset] = assets! {
     "/settings.js" "settings.js" "text/javascript; charset=utf-8",
     "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
     "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
+    "/reset.js" "reset.js" "text/javascript; charset=utf-8",
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/usb-drive.js" "usb-drive.js" "text/javascript; charset=utf-8",
     "/usb-speed.js" "usb-speed.js" "text/javascript; charset=utf-8",
@@ -494,6 +497,9 @@ api! {
     // With a certificate whose key somebody else has, that person could read the logins of all others. This one has a larger body.
     post "/api/certificate" ADMINISTRATOR => new_certificate.layer(DefaultBodyLimit::max(2 * cert::SIZE));
     post "/api/certificate/reset" ADMINISTRATOR => reset_certificate;
+    // The same: this gives the device another certificate, and says where it asks for it.
+    get "/api/acme" ADMINISTRATOR => show_acme;
+    post "/api/acme" ADMINISTRATOR => new_acme.layer(DefaultBodyLimit::max(2 * cert::SIZE));
     get "/api/network" SETTINGS => show_network;
     post "/api/network" SETTINGS => new_network;
     post "/api/network/scan" SETTINGS => scan_network;
@@ -511,6 +517,8 @@ api! {
     // Everybody would have to log in at another address. This one asks for the password, so whoever does it can log in there.
     get "/api/hostname" ADMINISTRATOR => show_hostname;
     post "/api/hostname" ADMINISTRATOR => new_hostname;
+    get "/api/reset" ADMINISTRATOR => show_reset;
+    post "/api/reset" ADMINISTRATOR => erase_settings;
     get "/api/ssh" ADMINISTRATOR => show_ssh;
     post "/api/ssh" ADMINISTRATOR => switch_ssh;
     post "/api/ssh/confirm" ADMINISTRATOR => confirm_question;
@@ -818,9 +826,29 @@ async fn recovery_codes(
     Ok(Json(json!({ "recovery": recovery })).into_response())
 }
 
+/// The certificate that a program on another computer has to trust, for everybody who may make a token. It is no secret: every connection shows
+/// it. Its key is never here.
+fn trust(app: &App) -> serde_json::Value {
+    let (now, acme) = (&app.certificate, app.certificate.is_acme());
+    let (_, from_owner) = now.info();
+    let root = if acme {
+        app.acme.trusted()
+    } else {
+        now.alone()
+    };
+    let about = now.about();
+    json!({
+        "from": if acme { "acme" } else if from_owner { "owner" } else { "device" },
+        "pem": root.as_deref().map(cert::pem),
+        "fingerprint": root.as_deref().map(cert::fingerprint),
+        "names": about.as_ref().map_or(&[][..], |a| &a.names),
+        "more": about.as_ref().map_or(0, |a| a.more),
+    })
+}
+
 async fn tokens(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
     let tokens = app.auth.tokens(&who)?;
-    let info = json!({ "on": app.mcp.is_on(), "time": crate::codes::now(), "tokens": tokens });
+    let info = json!({ "on": app.mcp.is_on(), "time": crate::codes::now(), "tokens": tokens, "trust": trust(&app) });
     Ok(Json(info).into_response())
 }
 
@@ -935,7 +963,7 @@ async fn certificate(State(app): State<Arc<App>>, _: SignedIn) -> Response {
     let about = app.certificate.about().map(|a| {
         json!({ "name": a.name, "names": a.names, "more": a.more, "from": a.from, "until": a.until })
     });
-    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "renewed": app.certificate.renewed(), "about": about })).into_response()
+    Json(json!({ "fingerprint": fingerprint, "own": from_owner, "acme": app.certificate.is_acme(), "renewed": app.certificate.renewed(), "about": about })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -954,11 +982,14 @@ async fn new_certificate(
 ) -> Result<Response, Refusal> {
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
+    // Otherwise a certificate that arrives now would take its place.
+    app.acme.stop();
     let works = b.text.len() <= cert::SIZE && app.certificate.replace(&b.text).map_err(storage)?;
     if !works {
         let code = StatusCode::UNPROCESSABLE_ENTITY;
         return Err(Refusal(code, "certificate", None));
     }
+    app.acme.forget().map_err(storage)?;
     let fingerprint = app.certificate.info().0;
     who.log(&format!("sets a new certificate, SHA-256 {fingerprint}"));
     Ok(Json(json!({})).into_response())
@@ -972,8 +1003,34 @@ async fn reset_certificate(
 ) -> Result<Response, Refusal> {
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     let storage = |_| Refusal::from(Denied::Storage);
+    app.acme.forget().map_err(storage)?;
     app.certificate.reset().map_err(storage)?;
     who.log("goes back to the certificate that this device made");
+    Ok(Json(json!({})).into_response())
+}
+
+async fn show_acme(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    Json(app.acme.show(&app)).into_response()
+}
+
+/// Without a root certificate it only finds the one of the server, for the person to compare. With one it asks for a certificate, and
+/// [`show_acme`] says how that goes.
+async fn new_acme(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(mut b): Given<acme::Form>,
+) -> Result<Response, Refusal> {
+    let password = std::mem::take(&mut b.password);
+    let plan = b.check();
+    let plan = plan.map_err(|word| Refusal(StatusCode::UNPROCESSABLE_ENTITY, word, None))?;
+    app.auth.check(ends.remote.ip(), &who, password).await?;
+    if !plan.has_root() {
+        who.log(&format!("looks for an ACME server {}", plan.text()));
+        return Ok(Json(app.acme.root(&app, &plan).await).into_response());
+    }
+    who.log(&format!("wants a certificate {}", plan.text()));
+    app.acme.begin(app.clone(), plan);
     Ok(Json(json!({})).into_response())
 }
 
@@ -1529,6 +1586,52 @@ async fn new_hostname(
     };
     tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
     Ok(Json(hostname::show(&app, &who.user)).into_response())
+}
+
+async fn show_reset(State(app): State<Arc<App>>, _: SignedIn) -> Response {
+    let possible = app.system.state().is_some_and(|s| s.can_reset);
+    Json(json!({ "possible": possible })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reset {
+    /// Also the images for the virtual drive. It must be there, so that nobody loses them by mistake.
+    images: bool,
+    /// A passkey is not enough for this.
+    password: String,
+}
+
+/// Erases all settings, and restarts the device. See notes/reset.md.
+async fn erase_settings(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    ends: Ends,
+    Given(b): Given<Reset>,
+) -> Result<Response, Refusal> {
+    if app.system.state().is_none_or(|s| !s.can_reset) {
+        return Err(Refusal(StatusCode::CONFLICT, "no-reset", None));
+    }
+    app.auth.check(ends.remote.ip(), &who, b.password).await?;
+    // A restart now would bring the version or the system before, and perhaps that one does not know this.
+    if app.updates.is_new() {
+        return Err(Refusal(StatusCode::CONFLICT, "trial", None));
+    }
+    let a = app.clone();
+    let work = async move {
+        let mut turn = a.system.turn().await;
+        who.still()?;
+        who.log(if b.images {
+            "erases all settings and all images of this device"
+        } else {
+            "erases all settings of this device"
+        });
+        turn.ask(gluur_core::system::Change::Reset { images: b.images })
+            .await
+            .map_err(no_system)
+    };
+    tokio::spawn(work).await.map_err(|_| Denied::Busy)??;
+    Ok(Json(json!({})).into_response())
 }
 
 fn no_ssh() -> Refusal {
@@ -2121,9 +2224,14 @@ async fn connection(
         let config = tls.for_client(&start.client_hello());
         start.into_stream(config).await
     };
-    let Ok(Ok(stream)) = timeout(HANDSHAKE, in_turn(turns, handshake)).await else {
+    let Ok(Ok(mut stream)) = timeout(HANDSHAKE, in_turn(turns, handshake)).await else {
         return;
     };
+    // An ACME server has seen the proof. Nothing is said over such a connection.
+    if stream.get_ref().1.alpn_protocol() == Some(cert::PROOF) {
+        let _ = timeout(GRACE, stream.shutdown()).await;
+        return;
+    }
     let ends = Ends { remote, local };
     let service = router
         .layer(axum::Extension(ends))

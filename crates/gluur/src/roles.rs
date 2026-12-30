@@ -141,6 +141,20 @@ pub fn run(role: &str, options: &Options) -> io::Result<()> {
             sandbox::enter(&Place::new(Role::Look, options), layers)?;
             look_for_updates(control, look, options)
         }
+        "acme" => {
+            let way = gluur_acme::Way {
+                resolvers: match &options.look {
+                    Some((instead, _)) => vec![instead.resolver],
+                    // Without one an address still works.
+                    None => gluur_look::small_file("/etc/resolv.conf".as_ref())
+                        .map_or_else(|_| Vec::new(), |t| gluur_look::dns::resolvers(&t)),
+                },
+                to_itself: options.look.is_some(),
+            };
+            let _ = rustix::process::nice(10);
+            sandbox::enter(&Place::new(Role::Acme, options), layers)?;
+            get_certificate(control, &way, options)
+        }
         "net" => {
             let place = Place::new(Role::Net, options);
             let simulated = options
@@ -294,6 +308,40 @@ fn look_for_updates(
         }
         Err(e) => gluur_core::log!("look: no list of updates this time: {e}"),
     }
+    Ok(())
+}
+
+/// The longest time for a certificate. The work itself has a shorter one, see `gluur_acme`.
+const CERTIFICATE: Duration = Duration::from_secs(300);
+
+/// Does one job at the ACME server of the owner, and ends. The web role says which one, and hears how it goes.
+fn get_certificate(control: OwnedFd, way: &gluur_acme::Way, options: &Options) -> io::Result<()> {
+    let Some(ToRole::Acme(web)) = handoff::receive_in_role(&control)? else {
+        return Ok(());
+    };
+    let asks = web.try_clone()?;
+    std::thread::spawn(move || {
+        // The web role also writes, so of that link only the end counts.
+        let mut fds = [
+            PollFd::new(&control, PollFlags::IN),
+            PollFd::new(&asks, PollFlags::empty()),
+        ];
+        let most = Timespec {
+            tv_sec: CERTIFICATE.as_secs() as i64,
+            tv_nsec: 0,
+        };
+        if poll(&mut fds, Some(&most)) == Ok(0) {
+            gluur_core::log!("acme: this time it took too long");
+        }
+        std::process::exit(0)
+    });
+    let mut from = io::BufReader::new(File::from(web.try_clone()?));
+    gluur_acme::run(&mut from, &mut ToWeb(&web), way, || {
+        if options.filter {
+            sandbox::no_more_connections()?;
+        }
+        Ok(())
+    });
     Ok(())
 }
 
@@ -637,6 +685,7 @@ fn wait<M: Message>(
                 | ToRole::Part(_)
                 | ToRole::Look(_)
                 | ToRole::Fetch(_)
+                | ToRole::Acme(_)
                 | ToRole::Task(_)
                 | ToRole::System(_)
                 | ToRole::UsbSpeed(_)

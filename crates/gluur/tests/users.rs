@@ -49,6 +49,8 @@ const TABLE: &[Row] = &[
     ("get", "/api/certificate", Ok(&["settings"])),
     ("post", "/api/certificate", Ok(&["everything"])),
     ("post", "/api/certificate/reset", Ok(&["everything"])),
+    ("get", "/api/acme", Ok(&["everything"])),
+    ("post", "/api/acme", Ok(&["everything"])),
     ("get", "/api/network", Ok(&["settings"])),
     ("post", "/api/network", Ok(&["settings"])),
     ("post", "/api/network/scan", Ok(&["settings"])),
@@ -65,6 +67,8 @@ const TABLE: &[Row] = &[
     // Only for who has everything, so none of the permissions alone is enough.
     ("get", "/api/hostname", Ok(&["everything"])),
     ("post", "/api/hostname", Ok(&["everything"])),
+    ("get", "/api/reset", Ok(&["everything"])),
+    ("post", "/api/reset", Ok(&["everything"])),
     ("get", "/api/ssh", Ok(&["everything"])),
     ("post", "/api/ssh", Ok(&["everything"])),
     ("post", "/api/ssh/confirm", Ok(&["everything"])),

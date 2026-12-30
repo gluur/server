@@ -1,0 +1,24 @@
+[package]
+name = "gluur-acme"
+description = "Gets a certificate from the ACME server of the owner, and nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+gluur-core.workspace = true
+gluur-look.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x509-cert = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+rcgen.workspace = true
+
+[lints]
+workspace = true

@@ -53,7 +53,7 @@ dpkg -i gluur.deb >out.txt 2>&1; is "it is not installed" "$(grep -c '8103 alrea
 sed -i '/^other:/d' /etc/passwd; dpkg -P gluur >/dev/null 2>&1
 echo "== install"
 dpkg -i gluur.deb 2>&1 | tee out.txt; is "dpkg is content" "$(dpkg-query -W -f '${Status}' gluur)" "install ok installed"
-is "the users have their numbers" "$(getent passwd gluur-web gluur-video gluur-input gluur-drive gluur-net gluur-screen gluur-look | cut -d: -f3 | tr '\n' ' ')" "8101 8102 8103 8104 8105 8106 8107 "
+is "the users have their numbers" "$(getent passwd gluur-web gluur-video gluur-input gluur-drive gluur-net gluur-screen gluur-look gluur-acme | cut -d: -f3 | tr '\n' ' ')" "8101 8102 8103 8104 8105 8106 8107 8108 "
 is "it does not run yet" "$(systemctl is-active gluur; systemctl is-enabled gluur; listens)" "inactive
 disabled
 0"

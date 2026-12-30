@@ -60,6 +60,8 @@ pub enum ToRole {
     UsbSpeed(usb_speed::State),
     /// For the web role: the update that a person wants comes from here.
     Fetch(OwnedFd),
+    /// For the role that gets a certificate from the owner's ACME server, and for the web role: the way from one to the other.
+    Acme(OwnedFd),
 }
 
 /// From the web role.
@@ -81,6 +83,8 @@ pub enum FromWeb {
     UsbSpeed(Speed),
     /// Change something in the system.
     System(Change),
+    /// Start the role that talks to the ACME server.
+    Acme,
 }
 
 /// Two connected sockets for this link.
@@ -122,6 +126,7 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
         ToRole::Part(fd) => (10, fd),
         ToRole::Look(fd) => (12, fd),
         ToRole::Fetch(fd) => (15, fd),
+        ToRole::Acme(fd) => (17, fd),
         ToRole::Task(text) => {
             rustix::net::send(to, &[&[14], text.as_bytes()].concat(), flags)?;
             return Ok(());
@@ -207,6 +212,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (10, Some(fd)) => Ok(Some(ToRole::Part(fd))),
         (12, Some(fd)) => Ok(Some(ToRole::Look(fd))),
         (15, Some(fd)) => Ok(Some(ToRole::Fetch(fd))),
+        (17, Some(fd)) => Ok(Some(ToRole::Acme(fd))),
         (14, None) => match std::str::from_utf8(&data[1..got.bytes]) {
             Ok(text) => Ok(Some(ToRole::Task(text.to_owned()))),
             Err(_) => bad("bad task"),
@@ -247,6 +253,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
         FromWeb::Back => data.push(5),
         FromWeb::BackSystem => data.push(6),
         FromWeb::Look => data.push(7),
+        FromWeb::Acme => data.push(23),
         FromWeb::Fetch(what) => {
             data.push(15);
             data.extend(what.as_bytes());
@@ -288,6 +295,7 @@ pub fn send_from_web(to: impl AsFd, message: &FromWeb) -> io::Result<()> {
             data.push(17);
             data.extend(name.as_ref().map_or("", |n| n.name()).as_bytes());
         }
+        FromWeb::System(Change::Reset { images }) => data.extend([22, u8::from(*images)]),
     }
     rustix::net::send(to, &data, SendFlags::NOSIGNAL)?;
     Ok(())
@@ -369,6 +377,7 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
         [5] => Ok(Some(FromWeb::Back)),
         [6] => Ok(Some(FromWeb::BackSystem)),
         [7] => Ok(Some(FromWeb::Look)),
+        [23] => Ok(Some(FromWeb::Acme)),
         [8] => Ok(Some(FromWeb::System(Change::SshOn))),
         [9] => Ok(Some(FromWeb::System(Change::SshOff))),
         [10, hash @ ..] => {
@@ -423,6 +432,9 @@ pub fn receive_from_web(from: impl AsFd) -> io::Result<Option<FromWeb>> {
             let name = name.ok_or_else(bad)?;
             Ok(Some(FromWeb::System(Change::Name(Some(name)))))
         }
+        [22, images @ 0..=1] => Ok(Some(FromWeb::System(Change::Reset {
+            images: *images == 1,
+        }))),
         _ => Err(bad()),
     }
 }
@@ -460,6 +472,17 @@ mod tests {
             let got = receive_in_role(&role).unwrap();
             assert!(matches!(got, Some(ToRole::Buttons(l)) if l.is_some() == there));
         }
+    }
+
+    #[test]
+    fn the_way_to_the_acme_role_arrives() {
+        let (starter, role) = pair().unwrap();
+        let (a, _b) = stream_pair().unwrap();
+        send_to_role(&starter, ToRole::Acme(a)).unwrap();
+        let got = receive_in_role(&role).unwrap();
+        assert!(matches!(got, Some(ToRole::Acme(_))));
+        rustix::net::send(&starter, &[17], SendFlags::empty()).unwrap();
+        assert!(receive_in_role(&role).is_err());
     }
 
     #[test]
@@ -546,6 +569,8 @@ mod tests {
                     default: Hostname::new("gluur-1a2b").filter(|_| n & 8 != 0),
                     used: ["", "kvm-2.local"][usize::from(n & 1)].into(),
                 },
+                can_reset: n & 1 != 0,
+                resets: n & 2 != 0,
             };
             send_to_role(&starter, ToRole::System(Box::new(state.clone()))).unwrap();
             let got = receive_in_role(&role).unwrap();
@@ -554,7 +579,7 @@ mod tests {
         for bad in [
             &[13][..],
             &[13, 0],
-            &[13, 0, 32],
+            &[13, 0, 128],
             &[13, 0, 0, b'a'],
             &[13, 0, 16, b'a'],
             &[[13, 0, 16].as_slice(), &[b'!'; 16]].concat(),
@@ -613,6 +638,7 @@ mod tests {
             FromWeb::Back,
             FromWeb::BackSystem,
             FromWeb::Look,
+            FromWeb::Acme,
             FromWeb::UsbSpeed(Speed::Automatic),
             FromWeb::UsbSpeed(Speed::Fast),
             FromWeb::UsbSpeed(Speed::Compatible),
@@ -637,6 +663,8 @@ mod tests {
             ))),
             FromWeb::System(Change::Name(None)),
             FromWeb::System(Change::Name(Hostname::new("kvm-1"))),
+            FromWeb::System(Change::Reset { images: false }),
+            FromWeb::System(Change::Reset { images: true }),
         ] {
             send_from_web(&web, &m).unwrap();
             assert_eq!(receive_from_web(&starter).unwrap(), Some(m));

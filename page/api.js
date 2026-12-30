@@ -86,6 +86,11 @@ export function problem(reply, wrong) {
     case "no-room": return "The system partition of the device does not have enough room for this update. Nothing was changed.";
     case "address": return "Passkeys do not work under this address.";
     case "passkeys": return "There are too many passkeys. Remove one first.";
+    case "acme-address": return "This is not the address of an ACME server. It begins with https:// and usually ends with /directory.";
+    case "acme-names": return "Use 1 to 10 names or IP addresses. Names with * do not work here.";
+    case "acme-contact": return "This is not an e-mail address.";
+    case "acme-key": return "The key of the account does not have the right form. Copy it once more.";
+    case "acme-root": return "This is not one root certificate. Choose a PEM file with only that in it.";
     case "certificate": return "This does not work. Choose the certificate and its key, both as PEM files without a password.";
     case "no-updates": return "This is not possible on this device.";
     case "no-drive": return "This device cannot open its card as a USB drive.";
@@ -93,6 +98,7 @@ export function problem(reply, wrong) {
     case "no-network": return "The network cannot be changed on this device.";
     case "network": return "These settings cannot work. The address and the router must be in the same network, and the router needs another address.";
     case "time-server": return "Use at most 4 names or addresses, such as pool.ntp.org or 192.0.2.1.";
+    case "no-reset": return "This device cannot erase its settings by itself. Write its card anew.";
     case "no-hostname": return "The name cannot be changed on this device.";
     case "radio": return "The device has no Wi-Fi, or it does not work.";
     case "network-now": return "Other new settings are being tried, or it is too late. Look at the network again.";

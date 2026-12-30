@@ -97,6 +97,8 @@ Usage: gluur run --board <name> --state <folder> [options]
                              slot. Then the browser shows it, and administrators can erase a card. See notes/card.md
   --hostname-file <file>     the system writes there which name the device has when nobody chose one; normally /run/gluur-hostname-default. Without
                              the file the name cannot be changed in the browser. See notes/hostname.md
+  --reset-file <file>        the system writes there that it can erase all settings; normally /run/gluur-factory-reset. Without the file nobody can
+                             ask for that in the browser. See notes/reset.md
   --system-version <file>    on a card or an eMMC with two systems: the version of the system that runs; normally /etc/gluur-system-version
   --system-stays <file>      the server makes this file when a system on trial stays, for the guard that restarts the device otherwise;
                              normally /run/gluur-system-stays
@@ -129,6 +131,7 @@ Usage: gluur run --board <name> --state <folder> [options]
 As root, each role gets its own user: web 8101, video 8102, input 8103, drive 8104, net 8105, screen 8106. The one that installs an update stays root, but
 without the special rights of root, and sees only the folder of the versions. For a new system it also gets the two places of the one that does
 not run, as open files. The one that looks for updates, when that is on, is 8107 and runs only for that moment.
+The one that gets a certificate from the ACME server of the owner is 8108, and it is the same with that one.
 
 `import-config` takes first settings from gluur.toml, tls.crt, tls.key and authorized_keys in a folder, before the server runs. What the
 system has to do itself is in the folder of --system-out afterwards: ssh, root-password, time, hostname and authorized_keys. With `--root-password off`
@@ -159,6 +162,8 @@ pub struct Around {
     pub card: Option<PathBuf>,
     /// There it says which name the device has when nobody chose one.
     pub hostname: PathBuf,
+    /// There it says that it can erase all settings.
+    pub reset: PathBuf,
     /// There it says which name it announces.
     pub announced: Option<PathBuf>,
 }
@@ -297,6 +302,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     let mut card_file = None;
     let mut drive_file = PathBuf::from("/run/gluur-usb-drive");
     let mut hostname_file = PathBuf::from("/run/gluur-hostname-default");
+    let mut reset_file = PathBuf::from("/run/gluur-factory-reset");
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -395,6 +401,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--card-says" => card_file = Some(PathBuf::from(value)),
             "--usb-drive-file" => drive_file = PathBuf::from(value),
             "--hostname-file" => hostname_file = PathBuf::from(value),
+            "--reset-file" => reset_file = PathBuf::from(value),
             "--card" => card.disk = PathBuf::from(value),
             "--system-version" => card.version = PathBuf::from(value),
             "--system-stays" => card.stays = PathBuf::from(value),
@@ -462,6 +469,7 @@ fn options(args: &[String]) -> Result<Options, String> {
                 drive: drive_file,
                 card: card_file,
                 hostname: hostname_file,
+                reset: reset_file,
                 announced: name_file.clone(),
             })
         }

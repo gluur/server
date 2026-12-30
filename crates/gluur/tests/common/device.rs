@@ -17,6 +17,7 @@ d=${0%/*}
 env | sort >"$d/env"
 case $(cat "$d/mode" 2>/dev/null) in
 fail) exit 3 ;;
+no-reset) [ ! -e "$d/system/factory-reset" ] || { rm "$d/system/factory-reset"; exit 7; } ;;
 hang) sleep 300 & echo $! >"$d/hangs"; wait ;;
 esac
 # Like the one of the image.
@@ -88,6 +89,8 @@ impl Device {
             text("gluur-hostname"),
             "--name-file".into(),
             text("gluur-name"),
+            "--reset-file".into(),
+            text("gluur-factory-reset"),
         ];
         let words: Vec<_> = options.iter().map(String::as_str).collect();
         let server = Server::in_folder(dir, &words);

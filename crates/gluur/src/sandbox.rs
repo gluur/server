@@ -44,10 +44,12 @@ pub enum Role {
     Screen,
     /// Reads the public list of updates. It is the only one that opens connections to the internet, and exists only for that moment.
     Look,
+    /// Gets a certificate from the ACME server of the owner. It connects to that server only, and exists only while it works.
+    Acme,
 }
 
 impl Role {
-    pub const ALL: [Role; 8] = [
+    pub const ALL: [Role; 9] = [
         Role::Web,
         Role::Video,
         Role::Input,
@@ -56,6 +58,7 @@ impl Role {
         Role::Net,
         Role::Screen,
         Role::Look,
+        Role::Acme,
     ];
 
     pub fn name(self) -> &'static str {
@@ -68,7 +71,13 @@ impl Role {
             Role::Net => "net",
             Role::Screen => "screen",
             Role::Look => "look",
+            Role::Acme => "acme",
         }
+    }
+
+    /// It makes one connection, and then loses the right to make others.
+    pub fn connects(self) -> bool {
+        matches!(self, Role::Look | Role::Acme)
     }
 
     /// Its user and group. The system image knows them by name.
@@ -81,6 +90,7 @@ impl Role {
             Role::Net => 8105,
             Role::Screen => 8106,
             Role::Look => 8107,
+            Role::Acme => 8108,
             // What it installs is started by root, so it must belong to root. See `without_rights`.
             Role::Update => 0,
         }
@@ -103,7 +113,7 @@ impl Place {
         let folder = match role {
             Role::Web => options.state.join("web"),
             Role::Video => options.state.join("video"),
-            Role::Input | Role::Screen | Role::Look => options.state.join(NOTHING),
+            Role::Input | Role::Screen | Role::Look | Role::Acme => options.state.join(NOTHING),
             Role::Drive => options.state.join(DRIVE),
             Role::Update => match &options.versions {
                 // Not the servers of the other system, and not what is written down about both.
@@ -120,7 +130,7 @@ impl Place {
             Role::Input => options.hardware().button_requests(),
             _ => &[],
         };
-        let alone = matches!(role, Role::Web | Role::Update | Role::Screen | Role::Look);
+        let alone = matches!(role, Role::Web | Role::Update | Role::Screen) || role.connects();
         let sees_all = options.is_simulated() && !alone;
         if sees_all || role == Role::Net || !is_root() {
             return Place {
@@ -647,7 +657,7 @@ fn install(place: &Place) -> io::Result<()> {
         Role::Web => WEB,
         Role::Drive => DRIVE_CALLS,
         Role::Update => UPDATE,
-        Role::Look => LOOK,
+        Role::Look | Role::Acme => LOOK,
         Role::Video | Role::Input | Role::Net | Role::Screen => &[],
     };
     for c in COMMON.iter().chain(own) {
@@ -673,8 +683,8 @@ fn install(place: &Place) -> io::Result<()> {
         // A thread steps back behind the others. To step forward it would need rights that it does not have.
         calls.insert(number(libc::SYS_setpriority), vec![is(1, 0)?]);
     }
-    if role == Role::Look {
-        // Only the internet: no sockets of this device, and no raw packets.
+    if role.connects() {
+        // Only the network: no sockets of this device, and no raw packets.
         let families = [libc::AF_INET, libc::AF_INET6].map(|f| is(0, f as u32));
         let families = families.into_iter().collect::<io::Result<_>>()?;
         calls.insert(number(libc::SYS_socket), families);

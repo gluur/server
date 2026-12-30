@@ -1,7 +1,7 @@
 //! What the system around the server does for it: SSH, its keys, the password of `root` for that, the clock, the name of the device,
-//! and the memory card of a device that starts from other storage.
+//! the memory card of a device that starts from other storage, and the reset to a new device.
 //!
-//! The web role can ask for exactly twelve things, see [`Change`]. The starting process checks them, writes them down for the system and says
+//! The web role can ask for exactly thirteen things, see [`Change`]. The starting process checks them, writes them down for the system and says
 //! what is there now, see [`State`].
 
 use crate::card;
@@ -108,6 +108,10 @@ pub enum Change {
     Card(card::Wish),
     /// How the device is called. `None`: as the system wants.
     Name(Option<Hostname>),
+    /// Everything that somebody has set is erased, and the device restarts. See notes/reset.md.
+    Reset {
+        images: bool,
+    },
 }
 
 /// What is there, for the web role.
@@ -134,6 +138,10 @@ pub struct State {
     pub naming: Naming,
     /// The USB drive: after so many minutes an unused one closes. `None`: this device cannot open the card as one.
     pub drive: Option<u8>,
+    /// The system can erase all settings.
+    pub can_reset: bool,
+    /// It was asked for that, and restarts in a moment.
+    pub resets: bool,
 }
 
 impl State {
@@ -150,6 +158,8 @@ impl State {
             self.built_in,
             self.root.is_some(),
             self.clock.dhcp,
+            self.can_reset,
+            self.resets,
         ];
         let flags = flags.iter().rev().fold(0, |all, f| all << 1 | u8::from(*f));
         let mut data = vec![self.done, flags];
@@ -172,7 +182,7 @@ impl State {
     }
 
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
-        let [done, flags @ 0..64, rest @ ..] = data else {
+        let [done, flags, rest @ ..] = data else {
             return None;
         };
         let (root, rest) = if flags & 16 != 0 {
@@ -219,6 +229,8 @@ impl State {
             card,
             naming,
             drive,
+            can_reset: flags & 64 != 0,
+            resets: flags & 128 != 0,
         })
     }
 }

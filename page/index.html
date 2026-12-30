@@ -512,6 +512,7 @@
       <p><code id="token-secret" class="print"></code></p>
       <p>With Claude Code, use this command:</p>
       <p><code id="token-command" class="print"></code></p>
+      <p id="token-trust">Claude Code must also trust the certificate of this device. The steps are below.</p>
       <button id="token-done" type="button" class="main">I have saved it</button>
     </div>
     <p id="tokens-none" class="box">You have no tokens.</p>
@@ -531,6 +532,30 @@
       </div>
     </form>
     <p id="tokens-problem" class="problem" role="alert"></p>
+    <details id="trust">
+    <summary>Certificate for Claude Code</summary>
+    <div class="box">
+      <p id="trust-what"></p>
+      <p id="trust-name" class="problem" hidden></p>
+      <div id="trust-file">
+        <p><a id="trust-get" class="button" download="gluur.pem">Download the certificate</a></p>
+        <small>SHA-256 fingerprint</small><pre id="trust-print" class="fingerprint"></pre>
+      </div>
+      <ol>
+        <li id="trust-save">Save the file where it can stay, for example in your home folder.</li>
+        <li id="trust-compare">Compare its fingerprint with the one above, in a network that you trust. They must be the same. This command shows it:
+          <pre class="fingerprint">openssl x509 -in gluur.pem -noout -fingerprint -sha256</pre></li>
+        <li>Put this into <code class="print">~/.claude/settings.json</code>, with the whole path of your file. A path that begins with ~ does not work here. In a path of Windows, write each \ twice. If there are other settings already, add only the “env” part, or only the line inside it.
+          <pre class="fingerprint">{
+  "env": {
+    "NODE_EXTRA_CA_CERTS": "/home/me/gluur.pem"
+  }
+}</pre></li>
+        <li>Quit Claude Code, or the whole Claude app, and start it again.</li>
+      </ol>
+      <p id="trust-again"></p>
+    </div>
+    </details>
     </div>
   </section>
   </div>
@@ -890,6 +915,41 @@
         <button id="certificate-cancel" type="button">Cancel</button>
       </div>
     </form>
+    <form id="acme" class="box" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p>If you have an ACME server in your network, such as step-ca, the device gets its certificate there, and the next one before it ends. Let's Encrypt does not work here: it needs a device that the whole internet can reach.</p>
+      <label for="acme-address">Address of the ACME server</label>
+      <input id="acme-address" type="url" autocomplete="off" spellcheck="false" maxlength="1000" placeholder="https://ca.example.org/acme/acme/directory" required>
+      <label for="acme-names">Names for the certificate</label>
+      <textarea id="acme-names" rows="2" autocomplete="off" spellcheck="false" aria-describedby="acme-names-hint" required></textarea>
+      <p id="acme-names-hint" class="hint">One in each line, as you type them in the address bar. The ACME server must find the device under each of them, on port 443. Many servers cannot find names that end with .local.</p>
+      <details>
+      <summary>More</summary>
+      <label for="acme-root">Root certificate of the server</label>
+      <input id="acme-root" type="file" accept=".pem,.crt,.cer" aria-describedby="acme-root-hint">
+      <p id="acme-root-hint" class="hint">Without a file, the device asks the server for it and shows you its fingerprint.</p>
+      <label for="acme-contact">E-mail address for the server</label>
+      <input id="acme-contact" type="text" inputmode="email" autocomplete="off" spellcheck="false" maxlength="200">
+      <label for="acme-id">Number of your account there</label>
+      <input id="acme-id" type="text" autocomplete="off" spellcheck="false" maxlength="500" aria-describedby="acme-key-hint">
+      <label for="acme-key">Key of your account there</label>
+      <input id="acme-key" type="password" autocomplete="off" maxlength="500" aria-describedby="acme-key-hint">
+      <p id="acme-key-hint" class="hint">Only if the server wants it (external account binding). <span id="acme-key-kept" hidden>The device has a key already. Leave this empty to keep it.</span></p>
+      <div class="choice"><label><input id="acme-terms" type="checkbox"><span>I agree to the terms of service of this server<small>Only if it has some.</small></span></label></div>
+      </details>
+      <div id="acme-found" class="trial" tabindex="-1" hidden>
+        <p><strong>Is this the root certificate of your server?</strong> Compare its SHA-256 fingerprint with the one at the server. The device trusts it for this server only.</p>
+        <pre id="acme-print" class="fingerprint"></pre>
+      </div>
+      <label for="acme-password">Your Gluur password</label>
+      <input id="acme-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <p id="acme-busy" role="status" hidden>The device talks to the server. This can take a few minutes. If it works, this page loads again.</p>
+      <div class="buttons">
+        <button id="acme-send" class="main">Next</button>
+        <button id="acme-cancel" type="button">Cancel</button>
+      </div>
+    </form>
     <ul class="box rows">
       <li>
         <div class="kind"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 2.8 8 7 10 4.2-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg><span>TLS</span></div>
@@ -903,9 +963,12 @@
         <button id="certificate-remove" class="danger" type="button" hidden>Delete</button>
       </li>
     </ul>
+    <p id="acme-state"></p>
+    <p id="acme-late" class="problem"></p>
+    <button id="acme-new" type="button" aria-expanded="false" aria-controls="acme" hidden>Use an ACME server</button>
     <form id="certificate-reset" class="trial" hidden>
       <input type="text" name="username" autocomplete="username" hidden>
-      <p>Delete your certificate and its key from this device? It then uses the one that it made itself, and browsers show a warning again.</p>
+      <p><span id="certificate-reset-acme" hidden>The device does not ask the ACME server any more. </span>Delete your certificate and its key from this device? It then uses the one that it made itself, and browsers show a warning again.</p>
       <label for="certificate-reset-password">Your Gluur password</label>
       <input id="certificate-reset-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
@@ -914,6 +977,30 @@
         <button id="certificate-reset-cancel" type="button">Cancel</button>
       </div>
     </form>
+  </section>
+  <section id="reset" hidden>
+    <h3>Factory reset</h3>
+    <p>Erases everything that somebody has set on this device. The computer keeps running.</p>
+    <details id="reset-part">
+    <summary>Erase all settings</summary>
+    <form id="reset-form" class="trial">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p><strong>This cannot be undone. The next person who opens the page becomes the administrator.</strong> So open it yourself as soon as the device is back.</p>
+      <ul>
+        <li>All users go, with their passwords, passkeys, login codes and tokens.</li>
+        <li>SSH goes off. Its keys and the password of root go.</li>
+        <li>The network settings go, Wi-Fi too. Without a cable you cannot reach the device any more. Its address can change.</li>
+        <li>The name, the time servers and all certificates go. Browsers warn again.</li>
+        <li>Updates of the server alone go. The system stays as it is, and brings its own version of the server.</li>
+      </ul>
+      <div class="choice"><label><input id="reset-images" type="checkbox"><span>Erase the images for the virtual disk too<small>Without this they stay, and the next administrator sees them.</small></span></label></div>
+      <p class="hint">The files are deleted, but somebody with the right tools may still find traces of them in the memory. Before you give the device away, write its card anew.</p>
+      <label for="reset-password">Your Gluur password</label>
+      <input id="reset-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <button class="danger">Erase and restart</button>
+    </form>
+    </details>
   </section>
   </div>
 

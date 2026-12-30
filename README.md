@@ -19,6 +19,8 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
 - **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the memory card as a drive](notes/usb-drive.md), on devices that can do it.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it. A device without a right clock can take the time from the browser of an administrator.
+- **Certificate:** the device makes its own, takes one that you upload, or gets one from [your own ACME server](notes/acme.md) and renews it.
+- **Factory reset:** administrators can [erase all settings](notes/reset.md), if the system around the server supports it.
 
 The server uses HTTPS only. Plain HTTP on port 80 only leads there. Each part of it runs as a separate process with only the rights it needs.
 
@@ -105,7 +107,8 @@ An agent can see the screen and use the keyboard, mouse, power button, and drive
 2. Under **Let programs in**, enter your password and select **Turn on**.
 3. Choose **New token**, and make a token for the agent.
 4. Run the command for Claude Code that the page shows, or give the address and the token to another MCP client.
-5. Optionally, for Claude Code, install the skill that explains how to use the computer safely. Run this in the folder of the repository:
+5. If the device made its own certificate, Claude Code does not trust it yet. Follow the steps under **Certificate for Claude Code** on the same page.
+6. Optionally, for Claude Code, install the skill that explains how to use the computer safely. Run this in the folder of the repository:
 
    ```sh
    mkdir -p ~/.claude/skills
@@ -149,6 +152,7 @@ These limits are known:
 | `crates/gluur-usb` | The USB keyboard, mouse, and drive |
 | `crates/gluur-net` | Network settings, DHCP, and Wi-Fi |
 | `crates/gluur-update` | Signed updates and the way back to the version before |
+| `crates/gluur-acme` | Getting a certificate from the owner's ACME server |
 | `crates/gluur-look` | The check for updates once a day, if you turn it on, and getting a new version from GitHub |
 | `crates/gluur-core` | Messages between the roles, and what a board must offer |
 | `crates/gluur-screen` | What the screen on the device shows, and when it is on |
