@@ -84,6 +84,11 @@ impl Test {
         why
     }
 
+    /// What programs on other computers have to trust.
+    async fn trust(&mut self) -> Value {
+        self.c.call("GET", "/api/tokens", None).await.1["trust"].clone()
+    }
+
     async fn certificate(&mut self) -> Value {
         self.c.call("GET", "/api/certificate", None).await.1
     }
@@ -143,6 +148,11 @@ async fn the_owner_confirms_the_root_and_gets_a_certificate() {
         json!(["kvm.example.org", "192.0.2.7"])
     );
     assert!(t.shown() != before);
+    let trust = t.trust().await;
+    assert_eq!(
+        (&trust["from"], &trust["pem"], &trust["fingerprint"]),
+        (&json!("acme"), &found["root"], &found["fingerprint"])
+    );
 
     // Only root and this role can read the keys, and the page gets none.
     let path = t.server.dir.0.join(FILE);
@@ -322,6 +332,30 @@ async fn the_next_certificate_comes_by_itself_and_an_old_one_ends() {
     let c = t.certificate().await;
     assert_eq!((&c["own"], &c["acme"]), (&json!(true), &json!(false)));
     assert!(t.state().await["on"] == false && t.file().is_none());
+    let trust = t.trust().await;
+    assert_eq!(
+        (&trust["from"], &trust["fingerprint"]),
+        (&json!("owner"), &c["fingerprint"])
+    );
+    assert!(!trust.to_string().contains("PRIVATE"));
+
+    // One that somebody else signed is not enough for a program, and the device does not know who did.
+    let mut root = rcgen::CertificateParams::new(vec![]).unwrap();
+    root.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    root.distinguished_name = rcgen::DistinguishedName::new();
+    root.distinguished_name
+        .push(rcgen::DnType::CommonName, "Root");
+    let root = rcgen::CertifiedIssuer::self_signed(root, rcgen::KeyPair::generate().unwrap());
+    let cert = rcgen::CertificateParams::new(vec!["a.example.org".into()]).unwrap();
+    let cert = cert.signed_by(&key, &root.unwrap()).unwrap();
+    let b = json!({ "text": cert.pem() + &key.serialize_pem(), "password": PASSWORD });
+    let (status, _) = t.c.call("POST", "/api/certificate", Some(b)).await;
+    assert_eq!(status, StatusCode::OK);
+    let trust = t.trust().await;
+    assert_eq!(
+        (&trust["from"], &trust["pem"], &trust["fingerprint"]),
+        (&json!("owner"), &Value::Null, &Value::Null)
+    );
 }
 
 #[tokio::test]

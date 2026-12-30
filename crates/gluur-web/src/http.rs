@@ -822,9 +822,29 @@ async fn recovery_codes(
     Ok(Json(json!({ "recovery": recovery })).into_response())
 }
 
+/// The certificate that a program on another computer has to trust, for everybody who may make a token. It is no secret: every connection shows
+/// it. Its key is never here.
+fn trust(app: &App) -> serde_json::Value {
+    let (now, acme) = (&app.certificate, app.certificate.is_acme());
+    let (_, from_owner) = now.info();
+    let root = if acme {
+        app.acme.trusted()
+    } else {
+        now.alone()
+    };
+    let about = now.about();
+    json!({
+        "from": if acme { "acme" } else if from_owner { "owner" } else { "device" },
+        "pem": root.as_deref().map(cert::pem),
+        "fingerprint": root.as_deref().map(cert::fingerprint),
+        "names": about.as_ref().map_or(&[][..], |a| &a.names),
+        "more": about.as_ref().map_or(0, |a| a.more),
+    })
+}
+
 async fn tokens(State(app): State<Arc<App>>, who: SignedIn) -> Result<Response, Refusal> {
     let tokens = app.auth.tokens(&who)?;
-    let info = json!({ "on": app.mcp.is_on(), "time": crate::codes::now(), "tokens": tokens });
+    let info = json!({ "on": app.mcp.is_on(), "time": crate::codes::now(), "tokens": tokens, "trust": trust(&app) });
     Ok(Json(info).into_response())
 }
 

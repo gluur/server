@@ -345,7 +345,7 @@ impl Acme {
         all["terms"] = json!(s.terms);
         // The key never leaves the device again.
         all["outside"] = json!(s.outside.first());
-        all["root"] = json!(pem(&root));
+        all["root"] = json!(cert::pem(&root));
         all["fingerprint"] = json!(cert::fingerprint(&root));
         if let Some(about) = cert::about(&s.certificate) {
             let (time, due) = (clock(), due(about.from, about.until, now.chosen));
@@ -361,6 +361,12 @@ impl Acme {
             .map(|n| n.saturating_duration_since(Instant::now()));
         all["again"] = json!(next.filter(|_| now.failed.is_some()).map(|n| n.as_secs()));
         all
+    }
+
+    /// The root certificate of the server, which the owner compared.
+    pub fn trusted(&self) -> Option<Vec<u8>> {
+        let now = self.now();
+        BASE64_STANDARD.decode(&now.stored.as_ref()?.root).ok()
     }
 
     /// Gives one job to the role and helps it with the proofs, until it is done or a person decides something else.
@@ -410,7 +416,7 @@ impl Acme {
         match self.ask(&app.certificate, &job).await {
             Ok(Word::Root(root)) => {
                 let root = BASE64_STANDARD.decode(root).unwrap_or_default();
-                json!({ "root": pem(&root), "fingerprint": cert::fingerprint(&root) })
+                json!({ "root": cert::pem(&root), "fingerprint": cert::fingerprint(&root) })
             }
             Ok(_) => json!({ "problem": Problem::new("inside", "a strange answer").show() }),
             Err(p) => json!({ "problem": p.show() }),
@@ -674,14 +680,6 @@ fn fits(text: &str, names: &[String], now: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn pem(der: &[u8]) -> String {
-    let text = BASE64_STANDARD.encode(der);
-    let lines = text.as_bytes().chunks(64);
-    let lines = lines.map(|l| String::from_utf8_lossy(l) + "\n");
-    let lines = lines.collect::<String>();
-    format!("-----BEGIN CERTIFICATE-----\n{lines}-----END CERTIFICATE-----\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,7 +724,7 @@ mod tests {
                 "acme-key",
             ),
             (|f| f.root = Some("x".into()), "acme-root"),
-            (|f| f.root = Some(pem(b"x")), "acme-root"),
+            (|f| f.root = Some(cert::pem(b"x")), "acme-root"),
             (|f| f.root = Some(String::new()), "acme-root"),
         ];
         for (n, (change, word)) in bad.into_iter().enumerate() {

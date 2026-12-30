@@ -107,7 +107,8 @@ An agent can see the screen and use the keyboard, mouse, power button, and drive
 2. Under **Let programs in**, enter your password and select **Turn on**.
 3. Choose **New token**, and make a token for the agent.
 4. Run the command for Claude Code that the page shows, or give the address and the token to another MCP client.
-5. Optionally, for Claude Code, install the skill that explains how to use the computer safely. Run this in the folder of the repository:
+5. If the device made its own certificate, Claude Code does not trust it yet. Follow the steps under **Certificate for Claude Code** on the same page.
+6. Optionally, for Claude Code, install the skill that explains how to use the computer safely. Run this in the folder of the repository:
 
    ```sh
    mkdir -p ~/.claude/skills

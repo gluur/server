@@ -241,11 +241,26 @@ async fn tokens_are_made_listed_and_removed_and_they_end() {
     assert_eq!((&b["name"], day), (&json!("Short"), 24 * 3600));
     assert_eq!((&a["used"], &b["used"]), (&Value::Null, &json!(0)));
     assert!(!list.to_string().contains("hash"), "{list}");
+    let trust = &list["trust"];
+    let about = c.call("GET", "/api/certificate", None).await.1;
+    assert_eq!(trust["from"], "device");
+    assert_eq!(trust["fingerprint"], about["fingerprint"]);
+    assert_eq!(trust["names"], about["about"]["names"]);
+    // Only the certificate. The file on the device has the key too.
+    let pem = trust["pem"].as_str().unwrap();
+    let file = std::fs::read_to_string(server.dir.0.join("web/device-certificate.pem")).unwrap();
+    let lines = |t: &str| t.lines().map(str::to_owned).collect::<Vec<_>>();
+    assert!(file.contains("PRIVATE KEY") && !list.to_string().contains("PRIVATE"));
+    assert!(
+        lines(&file).ends_with(&lines(pem)) && pem.starts_with("-----BEGIN CERTIFICATE-----\n")
+    );
 
     // Another user does not see or remove them.
     let mut other = user(&mut c, "other", &["watch"]).await;
     let theirs = other.call("GET", "/api/tokens", None).await.1;
     assert_eq!(theirs["tokens"], json!([]));
+    // They may make tokens, so they need the certificate too, also without the permission for the settings.
+    assert_eq!(theirs["trust"], *trust);
     let path = format!("/api/tokens/{}", a["id"].as_str().unwrap());
     let r = other.call("DELETE", &path, Some(json!({}))).await;
     assert_eq!(r.1["error"], "gone");

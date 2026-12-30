@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use gluur_core::names;
 use rustls::crypto::ring::kx_group::{SECP384R1, X25519};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
@@ -149,6 +150,23 @@ pub fn settings(text: &str) -> io::Result<(Tls, String)> {
         proof: None,
     };
     Ok((tls, fingerprint))
+}
+
+/// A certificate as people save it in a file.
+pub fn pem(der: &[u8]) -> String {
+    let text = BASE64_STANDARD.encode(der);
+    let lines = text.as_bytes().chunks(64);
+    let lines = lines.map(|l| String::from_utf8_lossy(l) + "\n");
+    let lines = lines.collect::<String>();
+    format!("-----BEGIN CERTIFICATE-----\n{lines}-----END CERTIFICATE-----\n")
+}
+
+/// The first certificate, if nobody else signed it. Then a program can trust it by itself.
+fn alone(text: &str) -> Option<Vec<u8>> {
+    let first = CertificateDer::from_pem_slice(text.as_bytes()).ok()?;
+    let c = x509_cert::Certificate::from_der(&first).ok()?;
+    let c = c.tbs_certificate();
+    (c.issuer() == c.subject()).then(|| first.to_vec())
 }
 
 /// The SHA-256 sum of a certificate, as browsers show it.
@@ -389,6 +407,8 @@ struct Now {
     renewed: bool,
     about: Option<About>,
     names: Vec<String>,
+    /// See [`alone`].
+    alone: Option<Vec<u8>>,
 }
 
 impl Now {
@@ -402,6 +422,7 @@ impl Now {
             renewed: false,
             about: about(text),
             names: dns_names(text),
+            alone: alone(text),
         })
     }
 
@@ -491,6 +512,11 @@ impl Certificate {
 
     pub fn about(&self) -> Option<About> {
         self.now().about.clone()
+    }
+
+    /// The certificate itself, without its key, if it is its own root.
+    pub fn alone(&self) -> Option<Vec<u8>> {
+        self.now().alone.clone()
     }
 
     /// Whether it took the place of one that an older version made. Whoever trusted that one has to trust this one.

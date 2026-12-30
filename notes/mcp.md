@@ -17,6 +17,21 @@ It is `POST /mcp` in the web role. How an agent should use it is in [skills/gluu
 - A version from before the tokens does not read an `auth.toml` that has some. There is no such release.
 - 16 for each user. When a token was last used is known only since the start, so that not each use writes to the card.
 
+## The certificate
+
+Programs refuse a certificate that the device made itself. Under the tokens the page has the file that a program must trust, its SHA-256 fingerprint and the steps for Claude Code. Everybody who may make a token sees them. `GET /api/tokens` has it in `trust`:
+
+| `from` | `pem` and `fingerprint` |
+|---|---|
+| `device` | the certificate that the device made. The steps are needed again when it makes a new one |
+| `acme` | the root certificate of the owner's ACME server. New certificates need no new steps |
+| `owner` | the certificate that the owner gave, if nobody else signed it. Otherwise `null`: the device does not know the root |
+
+The key is never there. The fingerprint comes over the same connection as the page, so it proves something only in a network that one trusts, or when it is compared with the one in the log of the device.
+The page also warns when the certificate is not for the address in the browser, because the command has that address.
+
+Tried on 2026-12-30 with Claude Code 2.1.352 on macOS: `NODE_EXTRA_CA_CERTS` works in the shell and in `env` of `settings.json`. A path that begins with `~` does not work, and neither does an address that is not in the certificate.
+
 ## Off until somebody turns it on
 
 The file `mcp` in the state folder says `on`. Anything else is off, and then `/mcp` answers 404 to everybody. Turning on needs the permission for settings and the password. Turning off needs no password

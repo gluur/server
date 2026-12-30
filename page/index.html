@@ -512,6 +512,7 @@
       <p><code id="token-secret" class="print"></code></p>
       <p>With Claude Code, use this command:</p>
       <p><code id="token-command" class="print"></code></p>
+      <p id="token-trust">Claude Code must also trust the certificate of this device. The steps are below.</p>
       <button id="token-done" type="button" class="main">I have saved it</button>
     </div>
     <p id="tokens-none" class="box">You have no tokens.</p>
@@ -531,6 +532,30 @@
       </div>
     </form>
     <p id="tokens-problem" class="problem" role="alert"></p>
+    <details id="trust">
+    <summary>Certificate for Claude Code</summary>
+    <div class="box">
+      <p id="trust-what"></p>
+      <p id="trust-name" class="problem" hidden></p>
+      <div id="trust-file">
+        <p><a id="trust-get" class="button" download="gluur.pem">Download the certificate</a></p>
+        <small>SHA-256 fingerprint</small><pre id="trust-print" class="fingerprint"></pre>
+      </div>
+      <ol>
+        <li id="trust-save">Save the file where it can stay, for example in your home folder.</li>
+        <li id="trust-compare">Compare its fingerprint with the one above, in a network that you trust. They must be the same. This command shows it:
+          <pre class="fingerprint">openssl x509 -in gluur.pem -noout -fingerprint -sha256</pre></li>
+        <li>Put this into <code class="print">~/.claude/settings.json</code>, with the whole path of your file. A path that begins with ~ does not work here. In a path of Windows, write each \ twice. If there are other settings already, add only the “env” part, or only the line inside it.
+          <pre class="fingerprint">{
+  "env": {
+    "NODE_EXTRA_CA_CERTS": "/home/me/gluur.pem"
+  }
+}</pre></li>
+        <li>Quit Claude Code, or the whole Claude app, and start it again.</li>
+      </ol>
+      <p id="trust-again"></p>
+    </div>
+    </details>
     </div>
   </section>
   </div>

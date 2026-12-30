@@ -108,16 +108,16 @@ Ask the user to type the command with the token, if possible.
 A new device has a certificate that it made itself, and programs refuse that. Do **not** turn off the check of certificates (`NODE_TLS_REJECT_UNAUTHORIZED=0` or `-k`): somebody in the network could then
 take the token. The good way is an own certificate for a name such as `kvm.example.org`, in **Settings**, **Device**, under **Certificate**. Without one:
 
-1. Get the certificate of the device:
+1. The user opens **Settings**, **AI agents**, **Certificate for Claude Code**, and downloads the certificate there. With an ACME server of the user, that is the root certificate of that server. Older versions do not have this part: there
+   `openssl s_client -connect ADDRESS:443 </dev/null 2>/dev/null | openssl x509 > gluur.pem` gets the certificate.
+2. The user compares the fingerprint of the file with the one on the page. They must be the same, or somebody is in between.
 
    ```sh
-   openssl s_client -connect ADDRESS:443 </dev/null 2>/dev/null | openssl x509 > gluur.pem
    openssl x509 -in gluur.pem -noout -fingerprint -sha256
    ```
 
-2. The user compares the fingerprint with the one in **Settings**, **Device**, under **Certificate**. They must be the same, or somebody is in between.
 3. The certificate is for the name that the device has in the network, such as `kvm-1.local`, and always for `gluur.local` too. **Settings**, **Device**, **Certificate** shows all names. If none of them leads to the device, the user adds a line `ADDRESS gluur.local` to the hosts file of the own computer.
-4. Start Claude Code with `NODE_EXTRA_CA_CERTS=/path/to/gluur.pem`, and use the address with that name, such as `https://gluur.local/mcp`.
+4. The user puts `"env": { "NODE_EXTRA_CA_CERTS": "/whole/path/to/gluur.pem" }` into `~/.claude/settings.json`, starts Claude Code again, and uses the address with that name, such as `https://gluur.local/mcp`. A path that begins with `~` does not work.
 
 When an administrator gives the device another name, it makes a new certificate. Then do these steps again.
 

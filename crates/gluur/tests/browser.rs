@@ -1181,7 +1181,38 @@ async fn a_person_lets_an_agent_in() {
     t.js("document.querySelector('#token-fresh').scrollIntoView()")
         .await;
     t.picture("phone-token-made").await;
+
+    // The part about the certificate is open now, and the file is exactly the certificate.
+    t.js("document.querySelector('#trust').scrollIntoView()")
+        .await;
+    t.picture("phone-trust").await;
+    t.size(320, 640, true).await;
+    t.fits(320).await;
     t.size(1280, 800, false).await;
+    t.sees("Do these steps once on each computer with Claude Code.")
+        .await;
+    t.sees("This certificate is not for 127.0.0.1, so Claude Code cannot use that address. Use one of these in the command: gluur.local,").await;
+    t.picture("trust").await;
+    let folder = server.dir.0.join("saved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = json!({ "behavior": "allow", "downloadPath": folder });
+    t.call("Page.setDownloadBehavior", p).await;
+    t.click("#trust-get").await;
+    let file = folder.join("gluur.pem");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let ours = std::fs::read_to_string(server.dir.0.join("web/device-certificate.pem")).unwrap();
+    assert!(ours.replace('\r', "").ends_with(&saved) && saved.starts_with("-----BEGIN CERT"));
+    let print = t
+        .js("document.querySelector('#trust-print').textContent")
+        .await;
+    assert_eq!(print.as_str().unwrap().len(), 95);
+    // It is for `gluur.local`, for a name with a star too, but not for more than one part.
+    let here = "import('/tokens.js').then(({ isFor }) => [['gluur.local', 'GLUUR.local'], ['*.example.org', 'kvm.example.org'], ['*.example.org', 'a.b.example.org'], ['*.example.org', 'example.org'], ['2001:db8::1', '[2001:db8::1]']].map(([n, h]) => isFor(n, h)))";
+    assert_eq!(t.js(here).await, json!([true, true, false, false, true]));
 
     // It works, and the person sees that and takes control back.
     let use_it = async |body: Value| {
