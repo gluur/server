@@ -529,3 +529,27 @@ async fn random_messages_from_a_page_do_no_harm() {
     let mut page = c.page().await;
     has_control(&mut page).await;
 }
+
+#[tokio::test]
+async fn the_mouse_moves_a_little_while_nobody_uses_it() {
+    let server = Server::start();
+    let mut c = server.owner().await;
+    assert_eq!(
+        c.call("GET", "/api/mouse", None).await.1,
+        json!({ "wiggle": false })
+    );
+    let on = Some(json!({ "wiggle": true }));
+    assert_eq!(c.call("POST", "/api/mouse", on).await.0, StatusCode::OK);
+    assert_eq!(
+        c.call("GET", "/api/mouse", None).await.1,
+        json!({ "wiggle": true })
+    );
+    let file = std::fs::read_to_string(server.dir.0.join("web/mouse-wiggle"));
+    assert_eq!(file.unwrap(), "on\n");
+    // No page is open.
+    let end = Instant::now() + Duration::from_secs(40);
+    while !server.record().ends_with("move 00 1 0 0\nmove 00 -1 0 0\n") {
+        assert!(Instant::now() < end, "the mouse did not move");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}

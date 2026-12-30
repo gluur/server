@@ -3,6 +3,7 @@
 
 import { call, duration, problem } from "./api.js";
 import { Board } from "./board.js";
+import { showMouse } from "./mouse.js";
 import { showPanel } from "./screen.js";
 import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
@@ -607,6 +608,7 @@ function loadSettings() {
   closeToken();
   showTokens(may("settings"));
   showPanel(may("settings"));
+  showMouse(may("settings"));
   showTime(may("settings"));
   if (may("users")) listUsers();
   else showSsh(false);

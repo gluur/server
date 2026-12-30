@@ -33,6 +33,7 @@ mod still;
 mod system;
 mod typing;
 mod update;
+mod wiggle;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -116,6 +117,7 @@ struct App {
     network: network::Net,
     /// The tiny screen on the device.
     panel: panel::Panel,
+    wiggle: wiggle::Wiggle,
     /// Whether programs may come in.
     mcp: mcp::Switch,
     agents: agent::Agents,
@@ -304,8 +306,10 @@ async fn web(
         tokio::spawn(quality::keep(config.state.clone(), q, desk.clone()));
     }
     let (used_in, used) = watch::channel(hub::Used::default());
-    let (crypto, groups) = (config.crypto, config.groups);
-    let hub = Hub::new(commands, udp, screen_in, desk_in, used_in, crypto, groups)?;
+    let sending = (config.crypto, config.groups);
+    let wiggle = wiggle::Wiggle::load(&config.state);
+    let clock = wiggle.clock();
+    let hub = Hub::new(commands, udp, screen_in, desk_in, used_in, sending, clock)?;
     let (made, small) = (hub.made.clone(), hub.small.subscribe());
     tokio::spawn(hub.run());
     let (panel, panel_links) = panel::Panel::load(
@@ -333,6 +337,7 @@ async fn web(
         images,
         network: network::Net::new(config.network),
         panel,
+        wiggle,
         mcp: mcp::Switch::load(&config.state),
         agents: agent::Agents::new(),
     });

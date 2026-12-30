@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 use crate::send;
+use crate::wiggle;
 
 /// Pages that can be open at the same time.
 pub const PAGES_MAX: usize = 8;
@@ -466,6 +467,7 @@ pub struct Hub {
     drive: Option<UnixStream>,
     /// What the page with control holds down.
     held: Held,
+    wiggle: wiggle::Clock,
     /// We switched Caps Lock off for a text, and must switch it on again.
     owes_caps: bool,
     /// When we last pressed it.
@@ -505,8 +507,8 @@ impl Hub {
         screen: watch::Sender<Screen>,
         desk: watch::Sender<Desk>,
         used: watch::Sender<Used>,
-        crypto: Option<OpenPacketCrypto>,
-        groups: bool,
+        (crypto, groups): (Option<OpenPacketCrypto>, bool),
+        wiggle: wiggle::Clock,
     ) -> io::Result<Self> {
         let local = udp.local_addr()?;
         Ok(Hub {
@@ -523,6 +525,7 @@ impl Hub {
             video: None,
             input: None,
             drive: None,
+            wiggle,
             owes_caps: false,
             pressed_caps: None,
             held: Held::default(),
@@ -617,6 +620,7 @@ impl Hub {
         if let Some(t) = self.held.since() {
             next = next.min(t + HOLD);
         }
+        next = next.min(self.wiggle.next().unwrap_or(next));
         if self.input.as_ref().is_some_and(|i| i.behind.is_some()) {
             next = next.min(Instant::now() + RELEASE);
         }
@@ -798,6 +802,7 @@ impl Hub {
                     return;
                 }
                 self.held.note(&event, now);
+                self.wiggle.used(now);
                 self.pass_on(event);
             }
             ToHub::CapsOff { seen, .. } => {
@@ -1260,6 +1265,14 @@ impl Hub {
             i.catches_up(now);
             let ready = i.is_ready();
             self.show_desk(|d| d.ready = ready);
+        }
+        let (usb, ready) = {
+            let d = self.desk.borrow();
+            (d.usb, d.ready)
+        };
+        let holds = self.held.since().is_some() || !ready;
+        if self.wiggle.is_due(usb, holds, now) {
+            wiggle::STEPS.into_iter().for_each(|m| self.pass_on(m));
         }
         self.control_video(now);
         self.send_packets(now);

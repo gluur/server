@@ -129,3 +129,15 @@ keeps ours away even when it is not connected; the server says so.
 
 Browsers report the mouse also when it lies still, up to 60 times per second while it is captured. The page sent each of those as a movement by 0, so the computer
 could never go to sleep. Now only a new place, a button or the wheel is sent (2026-12-25).
+
+## Keeping the screen of the computer on
+
+A switch in the settings, page Device, off after the installation (`crates/gluur-web/src/wiggle.rs`). When nobody has used keyboard or mouse for 30 seconds, also when no
+page is open, the relative mouse goes one step to the right and one back. The lock screen of Windows turns the display off after a minute, so 30 seconds is short enough. A
+computer that sleeps is left alone, and so is a key or button that is down. The text console of Linux only counts keys, so its screen still turns off.
+
+## Why the absolute mouse calls itself a mouse
+
+The kernel of Raspberry Pi asks a fast USB mouse only every 1 to 4 seconds, unless it starts with `usbhid.mousepoll=0`. It would not do that to a "pointer" (usage 1 instead
+of 2). But macOS takes a pointer for an analog stick, and does not put the mouse where we say. QEMU had that problem and changed its tablet to "mouse" (commit 0cd089e937f2).
+So it stays a mouse.

@@ -1350,6 +1350,30 @@ async fn a_person_chooses_when_the_screen_of_the_device_turns_off() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_keeps_the_screen_of_the_computer_on() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.sees("Keep the screen of the computer on").await;
+    t.until("!document.querySelector('#mouse-wiggle').checked")
+        .await;
+    t.js("document.querySelector('#mouse-wiggle').click()")
+        .await;
+    let file = server.dir.0.join("web/mouse-wiggle");
+    eventually("stored", || {
+        (std::fs::read_to_string(&file).unwrap_or_default() == "on\n").then_some(())
+    });
+    t.js("document.querySelector('#mouse').scrollIntoView()")
+        .await;
+    t.picture("mouse-wiggle").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_allows_the_power_buttons_on_a_touch_screen() {
     let server = Server::with(&["--board", "sim-touch"]);
     let mut t = Tab::open(&server, &[]).await;

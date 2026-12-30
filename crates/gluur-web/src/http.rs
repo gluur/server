@@ -409,6 +409,7 @@ const ASSETS: &[Asset] = assets! {
     "/time.js" "time.js" "text/javascript; charset=utf-8",
     "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
     "/screen.js" "screen.js" "text/javascript; charset=utf-8",
+    "/mouse.js" "mouse.js" "text/javascript; charset=utf-8",
     "/peek.js" "peek.js" "text/javascript; charset=utf-8",
     "/network.js" "network.js" "text/javascript; charset=utf-8",
     "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
@@ -498,6 +499,8 @@ api! {
     post "/api/time" SETTINGS => new_time;
     get "/api/screen" SETTINGS => show_screen;
     post "/api/screen" SETTINGS => new_screen;
+    get "/api/mouse" SETTINGS => show_mouse;
+    post "/api/mouse" SETTINGS => new_mouse;
     // Whoever has SSH and the password of root can do everything.
     // Everybody would have to log in at another address. This one asks for the password, so whoever does it can log in there.
     get "/api/hostname" ADMINISTRATOR => show_hostname;
@@ -1221,6 +1224,32 @@ async fn new_screen(
             "turns the screen of the device off after {} min",
             d.minutes()
         ),
+    });
+    Ok(Json(json!({})).into_response())
+}
+
+/// Whether the mouse moves a little while nobody uses it.
+async fn show_mouse(State(app): State<Arc<App>>, _: SignedIn) -> Json<Value> {
+    Json(json!({ "wiggle": app.wiggle.is_on() }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewMouse {
+    wiggle: bool,
+}
+
+async fn new_mouse(
+    State(app): State<Arc<App>>,
+    who: SignedIn,
+    Given(b): Given<NewMouse>,
+) -> Result<Response, Refusal> {
+    let saved = app.wiggle.set(b.wiggle);
+    saved.map_err(|_| Refusal::from(Denied::Storage))?;
+    who.log(if b.wiggle {
+        "lets the mouse move a little while nobody uses the computer"
+    } else {
+        "lets the mouse rest while nobody uses the computer"
     });
     Ok(Json(json!({})).into_response())
 }
