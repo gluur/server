@@ -32,7 +32,7 @@ const HELP: &str = "\
 Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> <pictures/s expected> <seconds> load <runs> [viewers]
        gluur-peep <address:port> drive [MB]
-       gluur-peep <address:port> hands <lines> all|attached|letters|buttons|light|hold|hold:low|state:<computer>:<buttons>
+       gluur-peep <address:port> hands <chip> all|attached|letters|buttons|light|hold|hold:low|state:<computer>:<buttons>
        gluur-peep <address:port> update <file>
        gluur-peep <address:port> visit <version expected>
        gluur-peep <address:port> attached <vendor:product> [keys,drive,letters]
@@ -62,8 +62,8 @@ only as many as [viewers] says, and nothing is wrong as long as pictures arrive.
 
 With `drive` it uploads an image of 32 MB, or of another size, while somebody watches, puts it into the virtual drive, ejects and deletes it.
 
-With `hands` it checks what arrives at the USB port and at the buttons, in the folder <lines>. `all` is for tools/test-hands.sh, and the
-others are steps of tools/card-hands.sh and tools/test-gpio.sh.
+With `hands` it checks what arrives at the USB port and at the buttons, in <chip>, the folder of a GPIO chip with the
+lines 23, 24 and 25. `all` is for tools/test-hands.sh, and the others are steps of tools/card-hands.sh and tools/test-gpio.sh.
 
 With `update` it installs an update, and with `visit` it opens the page afterwards. Like `api`, `screenshots` and `sizes` these keep the random
 password of the setup in the file gluur-peep.password, and log in with it when the server has a user.

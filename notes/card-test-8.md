@@ -4,7 +4,7 @@ For the PCIe card. Put `gluur` and `card-live.sh` in one folder on the card's ex
 with the other server stopped.
 
 **No USB device is made.** The script passes `--usb-id none`. It also gets no lines for the power buttons (`--buttons-at` with a
-folder that is not there), so nothing touches lines 503 and 505. Do not use `card-hands.sh` here.
+folder that is not there), so nothing touches the lines of the buttons. Do not use `card-hands.sh` here.
 
 What is new in the server:
 

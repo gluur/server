@@ -20,6 +20,7 @@ mod test_capture;
 mod test_crypto;
 mod test_video;
 mod trial;
+mod usb_speed;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -114,7 +115,7 @@ Usage: gluur run --board <name> --state <folder> [options]
   --gpio-chip <label>    look for the pins of the buttons on this GPIO chip
   --serial-line <device> jetkvm: the ATX board is there instead of at /dev/ttyS3
   --model-file <file>    read there which Raspberry Pi this is, instead of in /proc/device-tree/model
-  --buttons-at <folder>  a folder with `hw` and the lines gpio503 to gpio505, instead of /etc/kvm/hw and /sys/class/gpio
+  --buttons-at <folder>  a folder with `hw` and the GPIO chips (chip0 ...), instead of /etc/kvm/hw and /sys/class/gpio
   --video           `off`: leave the video hardware alone, for a test of the other parts
   --video-input <device>  raspberry-pi: where the picture comes from, like /dev/video0. Normally the first HDMI input, or else the first
                     capture stick. `pattern`: pictures for a test, without any input

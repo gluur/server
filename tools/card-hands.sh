@@ -24,18 +24,24 @@
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
 cd "$here" || exit 1
 board=${BOARD:-nanokvm-pcie}
-lines=${LINES_AT:-/sys/class/gpio}
+label=3020000.gpio
+# The folder of that GPIO chip. Its number is not fixed. If it is not there, no line is found.
+chip=
+for c in "${LINES_AT:-/sys/class/gpio}"/chip[0-9]*; do
+    [ "$(cat "$c/label" 2>/dev/null)" = "$label" ] && chip=$c
+done
+chip=${chip:-$here/no-chip}
 state="$here/hands-state"
 log="$here/hands-server.log"
 G=/sys/kernel/config/usb_gadget
 pid=
 
 say() { echo "$*" | tee -a "$here/hands-steps.txt"; }
-level() { cat "$lines/gpio$1/value" 2>/dev/null; }
+level() { cat "$chip/gpio$1/value" 2>/dev/null; }
 off() {
     [ -n "$touched" ] || return
-    echo 0 >"$lines/gpio503/value"; echo 0 >"$lines/gpio505/value"
-    say "info  at the end: power $(level 503), reset $(level 505)"
+    echo 0 >"$chip/gpio23/value"; echo 0 >"$chip/gpio25/value"
+    say "info  at the end: power $(level 23), reset $(level 25)"
 }
 finish() {
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
@@ -46,8 +52,9 @@ need_buttons() {
     [ "$BUTTONS" = free ] || { say "FAIL  set BUTTONS=free, and only when no computer is on the button cable"; exit 1; }
     kind=$(cat "${KIND_AT:-/etc/kvm/hw}" 2>/dev/null)
     case "$board $kind" in "nanokvm-pcie pcie" | "nanokvm-cube beta") ;; *) say "FAIL  the device says \"$kind\", so the lines may mean something else"; exit 1 ;; esac
-    for n in 503 505; do
-        [ "$(cat "$lines/gpio$n/direction" 2>/dev/null)" = out ] || { say "FAIL  line $n is not set up as an output"; exit 1; }
+    [ -d "$chip" ] || { say "FAIL  there is no GPIO chip $label"; exit 1; }
+    for n in 23 25; do
+        [ "$(cat "$chip/gpio$n/direction" 2>/dev/null)" = out ] || { say "FAIL  line $n is not set up as an output"; exit 1; }
     done
     touched=yes
 }
@@ -87,7 +94,8 @@ say "== $step $2, $(date), $(uname -r)"
 case $step in
 look)
     say "info  type: $(cat /etc/kvm/hw 2>&1)"
-    for n in 503 504 505; do say "info  line $n: $(cat "$lines/gpio$n/direction" 2>&1), $(level $n)"; done
+    [ -d "$chip" ] && say "info  GPIO chip $label: $chip" || say "FAIL  there is no GPIO chip $label"
+    for n in 23 24 25; do say "info  line $n: $(cat "$chip/gpio$n/direction" 2>&1), $(level $n)"; done
     c=$(ls /sys/class/udc 2>/dev/null)
     say "info  controller: $c, $(cat "/sys/class/udc/$c/state" 2>&1), $(cat "/sys/class/udc/$c/current_speed" 2>&1), suspended $(cat "/sys/class/udc/$c/device/gadget/suspended" 2>&1)"
     say "info  role: $(cat /proc/cviusb/otg_role 2>&1)"
@@ -102,9 +110,9 @@ look)
     ;;
 buttons)
     need_buttons
-    for n in 503 505; do
+    for n in 23 25; do
         say "info  line $n: $(level $n) before"
-        echo 1 >"$lines/gpio$n/value"; now=$(level $n); sleep 0.5; echo 0 >"$lines/gpio$n/value"
+        echo 1 >"$chip/gpio$n/value"; now=$(level $n); sleep 0.5; echo 0 >"$chip/gpio$n/value"
         if [ "$now $(level $n)" = "1 0" ]; then say "ok    line $n was 1 for half a second. What did the meter show?"; else say "FAIL  line $n: $now, then $(level $n)"; fi
         sleep 3
     done
@@ -114,7 +122,7 @@ light)
     last=
     n=0
     while [ $n -lt 300 ]; do
-        now=$(level 504)
+        now=$(level 24)
         [ "$now" = "$last" ] || say "info  after $((n / 10)) s: $now"
         last=$now
         sleep 0.1; n=$((n + 1))
@@ -123,14 +131,14 @@ light)
 killed)
     need_buttons
     server
-    watch hands "$lines" buttons
+    watch hands "$chip" buttons
     stop
     ;;
 restart)
     need_buttons
     server
-    watch hands "$lines" hold
-    say "info  line 503 is $(level 503) and the card restarts now. Does the meter show a press that does not end?"
+    watch hands "$chip" hold
+    say "info  line 23 is $(level 23) and the card restarts now. Does the meter show a press that does not end?"
     sync
     reboot -f
     ;;
@@ -160,7 +168,7 @@ letters)
     case $2 in '' | *[!0-9]*) say "FAIL  say how many ms"; exit 1 ;; esac
     pace=$2
     server
-    watch hands "$lines" letters
+    watch hands "$chip" letters
     stop
     ;;
 end)

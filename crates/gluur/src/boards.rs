@@ -441,7 +441,7 @@ impl Board for Sg2002 {
     fn buttons(&self, options: &Options) -> io::Result<Box<dyn PowerButtons>> {
         let places = match &options.buttons_at {
             Some(f) => board_sg2002::Places {
-                lines: f.clone(),
+                chips: f.clone(),
                 kind: f.join("hw"),
             },
             None => board_sg2002::Places::default(),

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::board;
+use crate::counters::Source;
 use crate::kernel::Logged;
 
 /// Drivers that keep the few facts that matter and complain about a wrong order.
@@ -279,7 +280,10 @@ fn start_for(fake: &Fake, trial: Trial, start: Option<Next>) -> (Result<Video, F
         Video::new(
             Box::new(Logged::new(fake.clone())),
             settings,
-            sizes::COMMON.into(),
+            Usable {
+                list: sizes::COMMON.into(),
+                step: 8,
+            },
             counters.copy(),
         ),
         counters,
@@ -694,6 +698,90 @@ fn another_size_of_the_computer_asks_for_a_new_start() {
     assert_eq!(v.size, next.size.into());
     fake.0.borrow_mut().pictures = vec![(5, 5)];
     assert!(v.next_picture(true, WAIT).unwrap().is_some());
+}
+
+/// The driver says this about the size while the set one gives no pictures.
+fn measured(
+    v: &mut Video,
+    counters: &Counters,
+    from: Next,
+    size: (u16, u16),
+    twice: bool,
+) -> Option<Next> {
+    v.search = Search::new(
+        sizes::COMMON.into(),
+        from,
+        Pace {
+            patience: Duration::ZERO,
+            ..PACE
+        },
+    )
+    .with_others(8);
+    counters.set(0);
+    counters.set_starts(true);
+    let size = sizes::Size::new(size.0, size.1);
+    counters.set_source(Some(Source { size, twice }));
+    v.start_again()
+}
+
+#[test]
+fn the_size_that_the_driver_measured_comes_next() {
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    let next = measured(
+        &mut v,
+        &counters,
+        sizes::COMMON[0].into(),
+        (720, 576),
+        false,
+    )
+    .unwrap();
+    assert_eq!(next.size, sizes::COMMON[17]);
+    drop(v);
+    // It gives no picture either, and the driver has nothing better: the list, without this one.
+    let (v, counters) = start_for(&fake, Trial::NONE, Some(next));
+    let next = measured(&mut v.unwrap(), &counters, next, (720, 576), true).unwrap();
+    assert_eq!(next.size, sizes::COMMON[1]);
+    let (v, counters) = start_for(&fake, Trial::NONE, Some(next));
+    let next = measured(&mut v.unwrap(), &counters, next, (720, 576), true).unwrap();
+    assert_eq!(next.size, sizes::COMMON[2]);
+}
+
+#[test]
+fn a_measured_size_outside_the_list_is_seen_twice_first() {
+    let fake = Fake::default();
+    let (v, counters) = start(&fake);
+    let mut v = v.unwrap();
+    let hd = sizes::COMMON[0].into();
+    // Nobody can show this one, so nothing starts again and the page says its size.
+    let odd = (1366, 768);
+    assert_eq!(measured(&mut v, &counters, hd, odd, true), None);
+    let wrong = Some(sizes::Size::new(1366, 768));
+    assert_eq!(v.signal(), Signal::Unusable(wrong.into()));
+    // Once is not enough to believe it: the list goes on.
+    let next = measured(&mut v, &counters, hd, odd, false).unwrap();
+    assert_eq!(next.size, sizes::COMMON[1]);
+    assert_eq!(v.signal(), Signal::Unknown);
+
+    let next = measured(&mut v, &counters, hd, (1280, 768), false).unwrap();
+    assert_eq!(next.size, sizes::COMMON[1]);
+    let next = measured(&mut v, &counters, hd, (1280, 768), true).unwrap();
+    assert_eq!(next.size, sizes::Size::new(1280, 768));
+    drop(v);
+    let (v, counters) = start_for(&fake, Trial::NONE, Some(next));
+    let mut v = v.unwrap();
+    counters.set(60);
+    fake.0.borrow_mut().pictures = vec![(5, 5)];
+    assert!(v.next_picture(true, WAIT).unwrap().is_some());
+    assert!(matches!(
+        v.signal(),
+        Signal::Active {
+            width: 1280,
+            height: 768,
+            ..
+        }
+    ));
 }
 
 #[test]

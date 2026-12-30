@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use gluur_core::power::Usb;
+use gluur_core::usb_speed::Speed;
 use rustix::fs::OFlags;
 
 use crate::hid::{Bus, Hid, Node, Tuning};
 use crate::reports;
+use crate::speed::{self, SpeedFiles};
 
 /// Vendor and product number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +48,11 @@ impl FromStr for Id {
 }
 
 /// Where the kernel has its files.
-const GADGETS: &str = "/sys/kernel/config/usb_gadget";
-const CONTROLLERS: &str = "/sys/class/udc";
+pub(crate) const GADGETS: &str = "/sys/kernel/config/usb_gadget";
+pub(crate) const CONTROLLERS: &str = "/sys/class/udc";
 /// The stock system writes this after it has bound the device; s8, 4.
 const ROLE: &str = "/proc/cviusb/otg_role";
-const NAME: &str = "gluur";
+pub(crate) const NAME: &str = "gluur";
 
 const KEYBOARD: &str = "hid.keyboard";
 const RELATIVE: &str = "hid.relative";
@@ -64,6 +66,8 @@ pub struct Device {
     pub serial: String,
     /// The user who may change the image.
     pub drive_user: u32,
+    /// The speed that somebody chose, see [`SpeedFiles::choose`].
+    pub speed: Option<Speed>,
 }
 
 /// The drives for CDs and for disks, see [`crate::Disk`].
@@ -96,7 +100,7 @@ fn setting(path: impl Into<String>, value: impl AsRef<[u8]>) -> Setting {
 
 impl Device {
     /// In the order in which they must be written.
-    fn settings(&self) -> Vec<Setting> {
+    fn settings(&self, speed: Speed) -> Vec<Setting> {
         let hex = |n: u16| format!("0x{n:04x}");
         let mut all = vec![
             setting("idVendor", hex(self.id.vendor)),
@@ -110,6 +114,10 @@ impl Device {
             setting("configs/c.1/bmAttributes", "0xa0"),
             setting("configs/c.1/MaxPower", "100"),
             setting("configs/c.1/strings/0x409/configuration", "Gluur KVM"),
+            Setting {
+                optional: true,
+                ..setting(speed::LIMIT, speed::limit(speed))
+            },
         ];
         // Keyboard and relative mouse also for a BIOS that reads no descriptors: HID 1.11, 4.2 and 4.3.
         for (name, protocol, boot, length, descriptor, wakes) in [
@@ -142,13 +150,17 @@ impl Device {
     }
 }
 
-fn write(path: &Path, value: &[u8]) -> io::Result<()> {
+pub(crate) fn write(path: &Path, value: &[u8]) -> io::Result<()> {
     let explain = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
-    let mut f = OpenOptions::new().write(true).open(path).map_err(explain)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(explain)?;
     f.write_all(value).map_err(explain)
 }
 
-fn trimmed(mut v: Vec<u8>) -> Vec<u8> {
+pub(crate) fn trimmed(mut v: Vec<u8>) -> Vec<u8> {
     while v.last().is_some_and(|b| *b == b'\n' || *b == 0) {
         v.pop();
     }
@@ -165,7 +177,7 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
 }
 
 /// The USB controller. Boards with this chip have one.
-fn controller(folder: &Path) -> io::Result<String> {
+pub(crate) fn controller(folder: &Path) -> io::Result<String> {
     let mut all = names(folder).unwrap_or_default();
     match (all.pop(), all.is_empty()) {
         (Some(c), true) => Ok(c),
@@ -189,7 +201,7 @@ fn other_hid(gadgets: &Path) -> io::Result<usize> {
     Ok(count)
 }
 
-fn is_defined(root: &Path, device: &Device, controller: &str) -> bool {
+fn is_defined(root: &Path, device: &Device, speed: Speed, controller: &str) -> bool {
     let same = |s: &Setting| {
         let path = root.join(&s.path);
         match fs::read(&path) {
@@ -200,7 +212,8 @@ fn is_defined(root: &Path, device: &Device, controller: &str) -> bool {
     };
     let bound = fs::read(root.join("UDC")).map(trimmed);
     bound.is_ok_and(|b| b == controller.as_bytes())
-        && device.settings().iter().all(same)
+        && device.settings(speed).iter().all(same)
+        && SpeedFiles::default().is_switched(speed)
         && [KEYBOARD, RELATIVE, ABSOLUTE, DISK]
             .iter()
             .all(|f| root.join("configs/c.1").join(f).exists())
@@ -238,7 +251,7 @@ fn remove(root: &Path) -> io::Result<()> {
     fs::remove_dir(root)
 }
 
-fn create(root: &Path, device: &Device, controller: &str) -> io::Result<()> {
+fn create(root: &Path, device: &Device, speed: Speed, controller: &str) -> io::Result<()> {
     let folder = |p: &str| DirBuilder::new().recursive(true).create(root.join(p));
     for f in [
         "",
@@ -255,7 +268,7 @@ fn create(root: &Path, device: &Device, controller: &str) -> io::Result<()> {
     for (drive, ..) in DRIVES {
         folder(&format!("functions/{DISK}/{drive}"))?;
     }
-    for s in device.settings() {
+    for s in device.settings(speed) {
         let path = root.join(&s.path);
         if !s.optional || path.exists() {
             write(&path, &s.value)?;
@@ -265,7 +278,20 @@ fn create(root: &Path, device: &Device, controller: &str) -> io::Result<()> {
         let link = root.join("configs/c.1").join(f);
         std::os::unix::fs::symlink(root.join("functions").join(f), link)?;
     }
+    // The device works without this too.
+    if let Err(e) = SpeedFiles::default().set_switch(speed) {
+        gluur_core::log!("start: the speed of the USB device cannot be set: {e}");
+    }
     write(&root.join("UDC"), controller.as_bytes())
+}
+
+/// What follows after each connection.
+pub(crate) fn connected() -> io::Result<()> {
+    let role = Path::new(ROLE);
+    if role.exists() {
+        write(role, b"device")?;
+    }
+    Ok(())
 }
 
 /// Whether the kernel can be a USB device here, and has the interface for that.
@@ -289,7 +315,8 @@ pub fn define(device: &Device) -> io::Result<()> {
         }
     }
     let root = gadgets.join(NAME);
-    if is_defined(&root, device, &controller) {
+    let speed = SpeedFiles::default().choose(device.speed);
+    if is_defined(&root, device, speed, &controller) {
         gluur_core::log!("start: the USB device is there already");
     } else {
         if root.exists() {
@@ -302,7 +329,7 @@ pub fn define(device: &Device) -> io::Result<()> {
                 "other USB devices keep {used} of the {HID_MAX} keyboards and mice that the kernel allows, also when they are not connected, and we need 3"
             )));
         }
-        if let Err(e) = create(&root, device, &controller) {
+        if let Err(e) = create(&root, device, speed, &controller) {
             let _ = remove(&root);
             return Err(e);
         }
@@ -312,9 +339,7 @@ pub fn define(device: &Device) -> io::Result<()> {
             device.id.product
         );
     }
-    if Path::new(ROLE).exists() {
-        write(Path::new(ROLE), b"device")?;
-    }
+    connected()?;
     // Not the other settings: the drive role cannot make a drive writable.
     for f in drive_folders() {
         std::os::unix::fs::lchown(f.join("file"), Some(device.drive_user), None)?;

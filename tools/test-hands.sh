@@ -3,7 +3,8 @@
 #   tools/test-hands.sh       after tools/build.sh
 # Real there: the kernel's gadget framework, configfs, the lines in sysfs, our program for the card and all its users. Simulated: the USB
 # controller (dummy_hcd), so the machine is plugged into itself; the lines lead nowhere; and the power light is a line that we set.
-# The kernel is a newer one than on the card.
+# The kernel is older than the one on the card and has no /sys/class/gpio/chipN (Linux 6.17). So those folders are made here, and the
+# lines in them are real ones of this kernel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
@@ -32,16 +33,22 @@ for n in 1 2 3 4 5; do for f in /m/*.ko; do insmod $f 2>/dev/null; done; done
 mount -t configfs none /sys/kernel/config
 cd /t
 base=$(cat /sys/class/gpio/gpiochip*/base | head -n 1)
-# Our names for the lines of this machine. The light is an input for the server, and an output for us.
+# As on the card: chipN is a link, and chip0 is another chip with lines of the same numbers. The light is an input for the server, and an
+# output for us.
 i=3
-for n in 503 504 505; do
-    l=$((base + i)); i=$((i + 1))
-    echo $l >/sys/class/gpio/export; echo out >/sys/class/gpio/gpio$l/direction
-    mkdir /lines/gpio$n; ln -s /sys/class/gpio/gpio$l/value /lines/gpio$n/value; ln -s /sys/class/gpio/gpio$l/direction /lines/gpio$n/direction
+for c in 0/3021000 7/3020000; do
+    d=/chips/${c#*/}.gpio; mkdir -p $d; echo ${c#*/}.gpio >$d/label; ln -s $d /lines/chip${c%/*}
+    for n in 23 24 25; do
+        l=$((base + i)); i=$((i + 1))
+        echo $l >/sys/class/gpio/export; echo out >/sys/class/gpio/gpio$l/direction
+        mkdir $d/gpio$n; ln -s /sys/class/gpio/gpio$l/value $d/gpio$n/value; ln -s /sys/class/gpio/gpio$l/direction $d/gpio$n/direction
+    done
+    rm $d/gpio24/direction; echo in >$d/gpio24/direction
 done
-rm /lines/gpio504/direction; echo in >/lines/gpio504/direction
-levels() { cat /lines/gpio503/value /lines/gpio505/value | tr '\n' ' '; }
-down() { echo 1 >/lines/gpio503/value; echo 1 >/lines/gpio505/value; }
+L7=/chips/3020000.gpio; L0=/chips/3021000.gpio
+echo 1 >$L0/gpio23/value; echo 1 >$L0/gpio25/value
+levels() { cat $L7/gpio23/value $L7/gpio25/value | tr '\n' ' '; }
+down() { echo 1 >$L7/gpio23/value; echo 1 >$L7/gpio25/value; }
 server() { ./gluur run --board nanokvm-pcie --buttons-at /lines --state /t/state --listen 127.0.0.1:8443 "$@" >server.txt 2>&1 & echo $! >server.pid; }
 ready() { n=0; until grep -q "$1" server.txt || [ $n = 90 ]; do sleep 1; n=$((n + 1)); done; }
 stop() { kill $(cat server.pid); sleep 3; }
@@ -64,10 +71,20 @@ is "no process for a display" "$(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' 
 is "it does not speak of them" "$(grep -c 'button\|display' server.txt)" 0
 stop
 echo "== a line that is not set up"
-echo pcie >/lines/hw; mv /lines/gpio505 /lines/away; server --usb-id none; ready 'web: listening'; sleep 3
-is "the other one stays as it is" "$(cat /lines/gpio503/value)" 1
-says 'line 505 is not set up'
-stop; mv /lines/away /lines/gpio505
+echo pcie >/lines/hw; mv $L7/gpio25 $L7/away; server --usb-id none; ready 'web: listening'; sleep 3
+is "the other one stays as it is" "$(cat $L7/gpio23/value)" 1
+says 'no power buttons: line 25 of 3020000.gpio for the reset button is not set up'
+stop; mv $L7/away $L7/gpio25
+echo "== the chip is not there"
+down; rm /lines/chip7; server --usb-id none; ready 'web: listening'; sleep 3
+says 'no power buttons: there is no GPIO chip 3020000.gpio in /lines'
+is "the lines stay as they are" "$(levels)" "1 1 "
+stop
+echo "== it has another number, and there is no light"
+ln -s $L7 /lines/chip12; mv $L7/gpio24 $L7/away; server --usb-id none; ready 'web: listening'; sleep 3
+is "both buttons are up" "$(levels)" "0 0 "
+says 'no power light: line 24 of 3020000.gpio for the power light is not set up'
+stop; mv $L7/away $L7/gpio24
 echo "== another program has the USB port"
 G=/sys/kernel/config/usb_gadget/other
 mkdir -p $G/configs/c.1 $G/functions/mass_storage.0; ln -s $G/functions/mass_storage.0 $G/configs/c.1/; ls /sys/class/udc >$G/UDC
@@ -86,7 +103,7 @@ stop; rmdir $G/functions/hid.*; rm $G/configs/c.1/mass_storage.0; rmdir $G/confi
 echo "== everything"
 down; rm -rf state; server; ready 'web: listening'; sleep 3
 is "both buttons are up after the start" "$(levels)" "0 0 "
-./gluur-peep 127.0.0.1:8443 hands /lines all 1d6b:0104 || cat server.txt
+./gluur-peep 127.0.0.1:8443 hands /lines/chip12 all 1d6b:0104 || cat server.txt
 grep -v 'video\|encoder' server.txt | tail -n 40
 ls -ln state state/web/images
 echo "== the server starts again while an image is in the drive"
@@ -141,6 +158,7 @@ is "nothing is left" "$(gadget)" ""
 touch enough
 if [ "$(cat heard.all | wc -c)" -gt 1000 ]; then echo "ok    a program hears what nobody has taken"; else echo "FAIL  nothing heard"; fi
 is "both buttons are up" "$(levels)" "0 0 "
+is "the lines of the other chip were never touched" "$(cat $L0/gpio23/value $L0/gpio25/value | tr '\n' ' ')" "1 1 "
 echo "== end"
 reboot -f
 INIT

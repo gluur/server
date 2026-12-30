@@ -125,7 +125,7 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
 
 /// Replaces a file as a whole. Without a change nothing is written.
 /// The system refuses a file with another owner or mode, so that counts as a change.
-fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+pub fn replace(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     let ours = fs::symlink_metadata(path)
         .is_ok_and(|m| m.mode() & 0o7777 == mode && m.uid() == geteuid().as_raw());
     if ours && read(path, text.len() as u64 + 1).as_deref() == Some(text) {

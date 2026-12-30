@@ -60,6 +60,8 @@ const TABLE: &[Row] = &[
     ("get", "/api/usb-drive", Ok(&["everything"])),
     ("post", "/api/usb-drive", Ok(&["everything"])),
     ("post", "/api/usb-drive/open", Ok(&["everything"])),
+    ("get", "/api/usb-speed", Ok(&["settings"])),
+    ("post", "/api/usb-speed", Ok(&["settings"])),
     ("get", "/api/screen", Ok(&["settings"])),
     ("post", "/api/screen", Ok(&["settings"])),
     // Only for who has everything, so none of the permissions alone is enough.
