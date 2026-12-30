@@ -16,6 +16,8 @@ use crate::attached::{ABSOLUTE, Computer, Event, Fault, INPUTS, KEY, RELATIVE, R
 use crate::{Report, enter, password};
 
 const LEFT: u16 = 272;
+/// The line of the power button on its GPIO chip. The light is line 24.
+const POWER: u32 = 23;
 /// Enough for a slow emulated computer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -568,7 +570,7 @@ impl Hands {
 
     async fn light(&mut self) {
         // As if the computer goes off and then sleeps: 1 is off.
-        let light = self.lines.join("gpio504/value");
+        let light = self.lines.join("gpio24/value");
         // A light that was never on could be missing.
         std::fs::write(&light, "0").unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -625,19 +627,19 @@ impl Hands {
     /// The button must come up again whatever happens to our processes.
     async fn power(&mut self) {
         self.ask(json!({ "type": "press", "press": "short" })).await;
-        self.line("the power button goes down", 503, 1, 0, 1000)
+        self.line("the power button goes down", POWER, 1, 0, 1000)
             .await;
-        self.line("and up", 503, 0, 100, 1500).await;
+        self.line("and up", POWER, 0, 100, 1500).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         for (how, most) in [("-9", 300), ("-STOP", 9000)] {
             self.ask(json!({ "type": "press", "press": "long" })).await;
-            self.line("a long press begins", 503, 1, 0, 5000).await;
+            self.line("a long press begins", POWER, 1, 0, 5000).await;
             let process = role("input").unwrap();
             // Messages from before this may still wait, and what is sent to the new one counts only after it was heard of.
             let before = self.last["role"].clone();
             shell(&format!("kill {how} {process}"));
             let what = format!("the button comes up when the input role gets {how}");
-            self.line(&what, 503, 0, 0, most).await;
+            self.line(&what, POWER, 0, 0, most).await;
             self.hears("there is a new input role", |v| {
                 v["role"] != before && v["ready"] == true && v["power"].is_object()
             })
@@ -650,11 +652,11 @@ impl Hands {
     /// Last, because the server is gone after this.
     async fn the_start_process_dies(&mut self) {
         self.ask(json!({ "type": "press", "press": "long" })).await;
-        self.line("a long press begins", 503, 1, 0, 5000).await;
+        self.line("a long press begins", POWER, 1, 0, 5000).await;
         shell("kill -9 $(cat server.pid)");
         self.line(
             "the button comes up when the starting process dies",
-            503,
+            POWER,
             0,
             0,
             500,
@@ -837,7 +839,8 @@ pub async fn run(address: SocketAddr, lines: &Path, part: &str, id: Option<&str>
     // It must see the press: a program that ends at once can take its message with it.
     if let Some(down) = ["hold:low", "hold"].iter().position(|p| *p == part) {
         h.ask(json!({ "type": "press", "press": "long" })).await;
-        h.line("a long press begins", 503, down as _, 0, 5000).await;
+        h.line("a long press begins", POWER, down as _, 0, 5000)
+            .await;
     }
     if all || part == "buttons" {
         h.power().await;

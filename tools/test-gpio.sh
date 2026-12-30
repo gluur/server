@@ -32,10 +32,10 @@ echo 1 >$C/live
 S=$(ls -d /sys/devices/platform/$(cat $C/dev_name)/*/sim_gpio23 | sed 's/23$//')
 cd /t
 echo "chips: $(ls /dev/gpiochip*), pins on $(cat $C/pins/chip_name)"
-# For gluur-peep: 503 power, 505 reset, 504 the light, where 1 is off.
-for n in 503/23 505/27; do mkdir /lines/gpio${n%/*}; ln -s $S${n#*/}/value /lines/gpio${n%/*}/value; done
-mkdir /lines/gpio504; echo 0 >/lines/gpio504/value
-(while :; do case $(cat /lines/gpio504/value) in 1) p=pull-down;; *) p=pull-up;; esac; echo $p >${S}24/pull; sleep 0.05; done) &
+# For gluur-peep, with the numbers of a NanoKVM: 23 power, 25 reset, 24 the light, where 1 is off.
+for n in 23/23 25/27; do mkdir /lines/gpio${n%/*}; ln -s $S${n#*/}/value /lines/gpio${n%/*}/value; done
+mkdir /lines/gpio24; echo 0 >/lines/gpio24/value
+(while :; do case $(cat /lines/gpio24/value) in 1) p=pull-down;; *) p=pull-up;; esac; echo $p >${S}24/pull; sleep 0.05; done) &
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: \"$2\", not \"$3\""; fi; }
 levels() { cat ${S}23/value ${S}27/value | tr '\n' ' '; }
 server() { rm -rf state; ./gluur run --board raspberry-pi --video off --state /t/state --listen 127.0.0.1:8443 "$@" >server.txt 2>&1 & echo $! >server.pid
@@ -56,7 +56,7 @@ mkdir -p /dev/pts /atx; mount -t devpts devpts /dev/pts 2>/dev/null
 n=0; until [ -e /atx/line ] || [ $n = 50 ]; do sleep 0.1; n=$((n + 1)); done; cat atx.txt
 jet() { rm -rf state; ./gluur run --board jetkvm --video off --state /t/state --listen 127.0.0.1:8443 --serial-line /atx/line "$@" >server.txt 2>&1 & echo $! >server.pid
     n=0; until grep -q 'web: listening' server.txt || [ $n = 100 ]; do sleep 0.2; n=$((n + 1)); done; sleep 1.5; }
-both() { echo "$(cat /atx/gpio503/value | head -c 1) $(cat /atx/gpio505/value | head -c 1)"; }
+both() { echo "$(cat /atx/gpio23/value | head -c 1) $(cat /atx/gpio25/value | head -c 1)"; }
 press() { ./gluur-peep 127.0.0.1:8443 hands /atx $1; }
 printf 'BTN_PWR_ON\n' >/atx/line; sleep 0.2; is "the power button is down before" "$(both)" "1 0"
 jet; says 'nobody said that the ATX board is connected'; taken; is "nothing was sent" "$(both)" "1 0"; stop

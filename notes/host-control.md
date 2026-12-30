@@ -129,9 +129,9 @@ The panel "Keys" can show a keyboard over the picture (`page/board.js`), for key
 
 | Where | Real | Not real |
 |---|---|---|
-| `tools/test-hands.sh`, a virtual machine with the program for the card | configfs, HID and mass storage of Linux, its USB host side, keyboard, mouse and disk drivers; lines in sysfs that keep their level; users, own folders and filters | the USB controller (`dummy_hcd`: the machine is plugged into itself); the lines lead nowhere; the light is a line that the test sets; a newer kernel (6.12) without `wakeup_on_write`; "cable out" means that the computer lets go of the device |
+| `tools/test-hands.sh`, a virtual machine with the program for the card | configfs, HID and mass storage of Linux, its USB host side, keyboard, mouse and disk drivers; lines in sysfs that keep their level, under the name and number of a card; users, own folders and filters | the USB controller (`dummy_hcd`: the machine is plugged into itself); the lines lead nowhere; the folders `chip0` and `chip7` with their labels, which Linux has since 6.17; the light is a line that the test sets; a newer kernel (6.12) without `wakeup_on_write`; "cable out" means that the computer lets go of the device |
 | 14 unit tests in `gluur-usb` | nothing | the computer and time are simulated: pauses, sleep, waking, both kinds of errors |
-| 2 unit tests in `board-sg2002`, 1 of the light in `gluur-core` | nothing | ordinary files instead of lines |
+| 5 unit tests in `board-sg2002`, 1 of the light in `gluur-core` | nothing | ordinary files instead of lines |
 | the simulated board and the browser | the page | everything else |
 
 In the virtual machine: 600 letters complete and in order, both mice, keys released after a killed role and after a new connection, both kinds of drive with the
