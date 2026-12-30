@@ -41,7 +41,7 @@ impl<'a> Fields<'a> {
         Ok(head)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Bad> {
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], Bad> {
         let (head, rest) = self.0.split_first_chunk::<N>().ok_or(Bad::Short)?;
         self.0 = rest;
         Ok(*head)

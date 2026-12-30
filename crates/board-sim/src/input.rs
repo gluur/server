@@ -58,7 +58,10 @@ impl InputSink for SimInput {
             return Ok(());
         }
         match event {
-            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys }
+            | ToInput::Typed {
+                modifiers, keys, ..
+            } => {
                 for (key, light) in [(0x53, 1), (0x39, 2), (0x47, 4)] {
                     if keys.contains(&key) && !self.down.contains(&key) && !self.lights_are(b"bad")
                     {

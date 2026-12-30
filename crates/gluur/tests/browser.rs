@@ -799,6 +799,69 @@ async fn when_webrtc_needs_long_the_picture_comes_the_other_way_until_then() {
     t.no_errors(&[]);
 }
 
+/// The device lets go of a key that is not proved to be held, see `Grip` in gluur-core.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn the_page_says_how_long_a_key_has_been_down() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    // Two keys at different times, then the page is held up, as by a large picture.
+    let code = "import('/input.js').then(async ({ InputSender }) => {
+        const all = []; const start = performance.now();
+        const s = new InputSender(document.createElement('div'), (d) => all.push([performance.now() - start, ...d]), () => ({ width: 1, height: 1 }), () => {});
+        const e = (type, code) => s.key(new KeyboardEvent(type, { code }), type === 'keydown');
+        const wait = (ms) => new Promise((go) => setTimeout(go, ms));
+        e('keydown', 'KeyA'); await wait(70); e('keydown', 'KeyB'); await wait(400);
+        const before = all.length;
+        e('keyup', 'KeyA'); e('keyup', 'KeyB'); e('keydown', 'KeyC');
+        while (performance.now() - start < 1000);
+        await wait(1); s.report(); e('keyup', 'KeyC');
+        await wait(150);
+        return [before, all];
+    })";
+    let r = t.js(code).await;
+    let before = r[0].as_u64().unwrap() as usize;
+    let all: Vec<Vec<f64>> = serde_json::from_value(r[1].clone()).unwrap();
+    for w in all[..before].windows(2) {
+        assert!(w[1][0] - w[0][0] < 90.0, "too long without a word: {all:?}");
+    }
+    let mut starts = [None; 2];
+    for m in &all[..before] {
+        assert_eq!((m.len(), m[1]), (15, 7.0));
+        for (i, start) in starts.iter_mut().enumerate() {
+            if m[3 + i] != 0.0 {
+                let real = m[0] - *start.get_or_insert(m[0]);
+                let says = m[9 + i] * 4.0;
+                assert!(says == 1020.0 || (real - says).abs() < 10.0, "{all:?}");
+            }
+        }
+    }
+    for start in starts.map(Option::unwrap) {
+        // The device waits for this one until 230 ms.
+        let proof = |m: &&Vec<f64>| (180.0..220.0).contains(&(m[0] - start));
+        assert!(all[..before].iter().any(|m| proof(&m)), "{all:?}");
+    }
+    // Maybe it went up meanwhile, and the browser did not say it yet.
+    let c = all.iter().rfind(|m| m[3] == 6.0).unwrap();
+    assert!(c[9] * 4.0 <= 200.0, "{all:?}");
+    assert_eq!(all.last().unwrap()[3], 0.0, "it goes on without a key");
+
+    // On the computer a held key is down all the time.
+    t.click("#stage").await;
+    let from = server.typed().len();
+    t.key("rawKeyDown", "KeyA", "a", 0).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    t.key("keyUp", "KeyA", "a", 0).await;
+    a_moment().await;
+    let mut keys = server.typed().split_off(from);
+    assert!(keys.len() > 15, "{keys:?}");
+    keys.retain(|l| l.starts_with("keyboard"));
+    keys.dedup();
+    assert_eq!(keys, ["keyboard 00 04", "keyboard 00"]);
+    t.no_errors(&[]);
+}
+
 /// macOS does not tell the browser that the keys of its own shortcuts went up.
 #[tokio::test]
 #[ignore = "needs Chromium"]
@@ -845,7 +908,7 @@ async fn a_modifier_that_nobody_holds_is_released() {
     let altgr = "import('/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
     assert_eq!(
         t.js(altgr).await,
-        json!(["6 64 0", "6 64 20", "6 64 0", "6 0 0"])
+        json!(["7 64 0", "7 64 20", "7 64 0", "7 0 0"])
     );
     // Closing a window with the keyboard or by its button gives the keys back to the computer.
     for close in ["Escape", "button"] {
