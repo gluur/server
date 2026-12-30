@@ -1,5 +1,6 @@
 //! `gluur-peep`: watches a Gluur server from another computer and writes what arrives, one line per check.
 
+mod act;
 mod agent;
 mod api;
 mod attached;
@@ -42,6 +43,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> poor [seconds for each]
        gluur-peep <address:port> sizes <size,size,...> [folder]
        gluur-peep <address:port> api <GET or POST> <path> [JSON]
+       gluur-peep <address:port> act <step> [step...]
        gluur-peep <address:port> fetch <system or server> <version>
        gluur-peep <address:port> keys <lines> <ms between two confirmations of a key>
        gluur-peep <address:port> keys-look <seconds>
@@ -92,6 +94,8 @@ With `attached` it runs as root on the computer that the server controls, and ch
 one USB device with these numbers, and types only when no other program can hear it. `look` shows what that is, and opens nothing.
 
 With `api` it makes one request and prints the answer. An empty password in the JSON becomes the one of the setup.
+
+With `act` it does what the page does, step by step: JSON, input as hexadecimal digits, or `wait:<ms>`.
 
 With `screenshots` it makes a token and takes pictures as an AI agent does, writes them as <name>-0.jpg and so on into this folder, and puts
 the settings back. It sends no input to the computer. With `watch` one viewer watches over WebRTC for 10 s, and then for 20 s while 8 pictures
@@ -517,6 +521,11 @@ fn main() -> ExitCode {
     {
         let body = body.first().copied();
         return end(runtime().block_on(api::call(address, method, path, body)));
+    }
+    if let [address, "act", steps @ ..] = &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && let Ok(address) = address.parse()
+    {
+        return end(runtime().block_on(act::act(address, steps)));
     }
     if let [address, "viewers", count, rest @ ..] =
         &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
