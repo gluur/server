@@ -1788,8 +1788,8 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
     // On a phone it has two sides. Each key is large enough to hit.
     for (width, height) in [(360, 740), (320, 568), (740, 360)] {
         t.size(width, height, true).await;
-        t.until("document.querySelector('#board').getBoundingClientRect().right <= innerWidth")
-            .await;
+        // The page moves it when it hears of the new size.
+        t.until(&format!("{place}.every((n) => n >= 0)")).await;
         t.fits(width).await;
         t.picture(&format!("board-phone-{width}")).await;
         let p = t.js(place).await;
