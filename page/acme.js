@@ -23,7 +23,7 @@ function reason({ why, text }) {
     network: "The ACME server does not answer. Check the address and the port.",
     root: "The certificate of the ACME server does not come from the root certificate that you chose, or it is for another name. If the server does not show its root certificate, choose it as a file.",
     clock: "The certificate of the ACME server is not valid now.",
-    now: "The device does not know the right time yet, and certificates need it. Look at Time above.",
+    now: "The device does not know the right time yet, and certificates need it. Look at Time in the settings.",
     site: "There is no ACME server at this address, or it answers in a strange way. The address usually ends with /directory.",
     cut: "The ACME server ended the connection, or it took too long.",
     outside: "This server wants the number and the key of an account that you have there, or these are wrong.",
