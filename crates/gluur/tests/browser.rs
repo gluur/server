@@ -3192,7 +3192,7 @@ async fn a_person_opens_the_card_as_a_usb_drive() {
         d.read("system/usb-drive-minutes").filter(|m| m == "15\n")
     });
     t.click("#usb-drive summary").await;
-    t.sees("Nothing is erased.").await;
+    t.sees("so it can take over this device").await;
     everywhere(&mut t, "#usb-drive", "usb-drive").await;
     t.write("#usb-drive-password", "not my password").await;
     t.click("#usb-drive-form button.main").await;
@@ -3552,17 +3552,24 @@ async fn the_memory_card_of_a_device_with_its_own_storage() {
     t.picture("card-other").await;
     t.on_a_phone("card-phone").await;
     t.click("#memory-button").await;
-    t.sees("Really erase it: all files on this card are lost")
-        .await;
+    t.sees("All files on this card are lost").await;
+    t.picture("card-password").await;
+    t.on_a_phone("card-password-phone").await;
+    t.write("#memory-password", "another password").await;
+    t.click("#memory-form .danger").await;
+    t.sees("The password is not right.").await;
     assert!(d.read("system/card").is_none());
     // Another card is another question.
     says(card("other", "").replace(ID, "0123456789"));
-    t.sees("Erase this card").await;
+    t.until("!document.querySelector('#memory-form').checkVisibility() && document.querySelector('#memory-button').checkVisibility()")
+        .await;
     says(card("other", "contents=ext4\n"));
     t.sees("with other files (ext4)").await;
     t.click("#memory-button").await;
-    t.sees("Really erase it").await;
+    t.click("#memory-cancel").await;
     t.click("#memory-button").await;
+    t.write("#memory-password", PASSWORD).await;
+    t.click("#memory-form .danger").await;
     common::eventually("the wish", || {
         d.read("system/card")
             .filter(|w| *w == format!("erase {ID}\n"))
@@ -3583,7 +3590,7 @@ async fn the_memory_card_of_a_device_with_its_own_storage() {
     t.click("#memory-button").await;
     t.sees("The device restarts").await;
     assert_eq!(d.read("system/card").as_deref(), Some("restart\n"));
-    t.no_errors(&[]);
+    t.no_errors(&["403 (Forbidden)"]);
 }
 
 #[tokio::test]

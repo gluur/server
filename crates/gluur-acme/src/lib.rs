@@ -182,6 +182,9 @@ fn unpack(text: &str) -> Done<Vec<u8>> {
     BASE64_STANDARD.decode(text).map_err(bad)
 }
 
+/// The longest wait that a server can ask for, in seconds. What it says is not checked by anybody else, and a wait of years is as good as the end.
+pub const DAY: u64 = 86_400;
+
 #[cfg(test)]
 mod tests {
     use super::*;

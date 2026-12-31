@@ -15,7 +15,7 @@ use crate::http::{Answer, Http};
 use crate::jws::Account;
 use crate::place::Address;
 use crate::{
-    Done, Job, Problem, READY, Way, What, Why, Wish, Word, hear, is_name, say, tls, unpack,
+    DAY, Done, Job, Problem, READY, Way, What, Why, Wish, Word, hear, is_name, say, tls, unpack,
 };
 
 /// For everything together. The server looks at the device in this time, perhaps several times.
@@ -146,7 +146,7 @@ fn refusal(a: &Answer) -> Problem {
     if a.status == 429 {
         problem.why = Why::Limit;
     }
-    problem.wait = a.again.unwrap_or_default();
+    problem.wait = a.again.unwrap_or_default().min(DAY);
     problem
 }
 
@@ -320,7 +320,15 @@ impl<S: Read + Write> Client<'_, S> {
             return Err(gone());
         }
         self.post(&to, Some(&json!({})))?;
-        let v = self.until(url, &["pending", "processing"])?;
+        let v = loop {
+            let a = self.post(url, None)?;
+            let v = object(&a)?;
+            let open = ["pending", "processing"].iter().any(|s| v["status"] == *s);
+            if !open || gave_up(&v) {
+                break v;
+            }
+            self.wait(&a)?;
+        };
         if v["status"] == "valid" {
             return Ok(());
         }
@@ -333,6 +341,13 @@ impl<S: Read + Write> Client<'_, S> {
         }
         Err(problem)
     }
+}
+
+/// Whether the server looked, saw nothing good, and now waits for us to ask again. step-ca does this and leaves everything open. A server that goes
+/// on looking by itself says `processing` (RFC 8555, 8.2).
+fn gave_up(v: &Value) -> bool {
+    let mut all = v["challenges"].as_array().into_iter().flatten();
+    all.any(|c| c["status"] == "pending" && c["error"].is_object())
 }
 
 fn certificate<S: Read + Write>(
@@ -413,7 +428,7 @@ fn when(http: &mut Http<impl Read + Write>, address: &Address, id: &str) -> Done
     let time = |name: &str| seconds(v["suggestedWindow"][name].as_str()?);
     let window = time("start").zip(time("end")).filter(|(s, e)| s <= e);
     let (from, until) = window.ok_or_else(|| Problem::strange("the time to renew"))?;
-    let again = a.again.unwrap_or(AGAIN.1).clamp(AGAIN.0, 86_400);
+    let again = a.again.unwrap_or(AGAIN.1).clamp(AGAIN.0, DAY);
     Ok(Word::When { from, until, again })
 }
 
@@ -517,6 +532,14 @@ mod tests {
         ] {
             let p = say(status, kind);
             assert_eq!((p.why, &p.text[..], p.wait), (why, "a b", 9), "{kind}");
+        }
+        for (again, wait) in [(DAY - 1, DAY - 1), (315_360_000, DAY), (u64::MAX, DAY)] {
+            let p = refusal(&Answer {
+                status: 429,
+                again: Some(again),
+                ..Answer::default()
+            });
+            assert_eq!(p.wait, wait);
         }
         let bare = refusal(&Answer {
             status: 502,

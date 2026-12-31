@@ -22,7 +22,7 @@ server pool.ntp.org
 - Every line ends with a line end, there are no empty lines, and the file has at most 1100 bytes. The system checks it again: with one wrong line it uses nothing of the file but
   `pool.ntp.org`. So the server refuses such a name in the page and in the import.
 
-**`time-dhcp`,** beside it: `on` or `off` and a line end; without the file it is on. If somebody had chosen time servers before the update to 0.1.0-rc.7, it is off until it is switched on. When on, the system also uses the time servers that the router gives (DHCP option 42), after those in
+**`time-dhcp`,** beside it: `on` or `off` and a line end; without the file it is on, but off when `time` names servers: versions before 0.1.0-rc.7 had no such file, and whoever chose servers then did not want others. When on, the system also uses the time servers that the router gives (DHCP option 42), after those in
 `time` and before its default, at most 4 in all. With `ntp off` nothing is used.
 
 **`/run/gluur-time`,** or the file of `--time-file`, written by the system and replaced as a whole. The starting process reads it every second.

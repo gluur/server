@@ -53,6 +53,11 @@ impl Settings {
         })
     }
 
+    /// Somebody chose servers.
+    pub fn has_own(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
     /// Those that count, so the default if there are no others.
     pub fn servers(&self) -> Vec<&str> {
         match &self.servers[..] {

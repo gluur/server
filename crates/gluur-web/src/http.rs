@@ -1514,11 +1514,14 @@ async fn show_hostname(State(app): State<Arc<App>>, who: SignedIn) -> Response {
 struct CardWish {
     /// Erase this card, and restart. Without it: only restart, so that the device looks for its images again.
     erase: Option<String>,
+    /// Only for erasing. A passkey is not enough for this.
+    password: Option<String>,
 }
 
 async fn change_card(
     State(app): State<Arc<App>>,
     who: SignedIn,
+    ends: Ends,
     Given(b): Given<CardWish>,
 ) -> Result<Response, Refusal> {
     // What the page showed can be about another card by now.
@@ -1532,6 +1535,10 @@ async fn change_card(
         None if now.needs_restart() => card::Wish::Restart,
         None => return Err(other()),
     };
+    if matches!(wish, card::Wish::Erase(_)) {
+        let password = b.password.unwrap_or_default();
+        app.auth.check(ends.remote.ip(), &who, password).await?;
+    }
     let a = app.clone();
     let work = async move {
         let mut turn = a.system.turn().await;
@@ -1589,8 +1596,9 @@ async fn new_hostname(
 }
 
 async fn show_reset(State(app): State<Arc<App>>, _: SignedIn) -> Response {
-    let possible = app.system.state().is_some_and(|s| s.can_reset);
-    Json(json!({ "possible": possible })).into_response()
+    let state = app.system.state();
+    let (possible, unfinished) = state.map_or((false, false), |s| (s.can_reset, s.unfinished));
+    Json(json!({ "possible": possible, "unfinished": unfinished })).into_response()
 }
 
 #[derive(Deserialize)]

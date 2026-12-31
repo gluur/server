@@ -63,8 +63,17 @@ impl Test {
     }
 
     async fn until(&mut self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        self.within(600, what, f).await
+    }
+
+    /// For real servers and real lives of certificates.
+    async fn until_long(&mut self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        self.within(1600, what, f).await
+    }
+
+    async fn within(&mut self, times: u32, what: &str, f: impl Fn(&Value) -> bool) -> Value {
         let mut last = Value::Null;
-        for _ in 0..600 {
+        for _ in 0..times {
             last = self.state().await;
             if f(&last) {
                 return last;
@@ -192,8 +201,9 @@ async fn whatever_goes_wrong_changes_nothing() {
         ..Rules::default()
     };
     type Change = fn(&mut Rules);
-    let all: [(&str, Change); 11] = [
+    let all: [(&str, Change); 12] = [
         ("proof", |r| r.device = None),
+        ("proof", |r| (r.device, r.leaves_open) = (None, true)),
         ("proof", |r| r.device = Some("127.0.0.1:1".parse().unwrap())),
         ("kind", |r| r.proof = "dns-01"),
         ("terms", |r| r.terms = true),
@@ -359,35 +369,97 @@ async fn the_next_certificate_comes_by_itself_and_an_old_one_ends() {
 }
 
 #[tokio::test]
-async fn the_server_can_say_when_to_renew() {
-    let mut t = Test::new(2000).await;
+async fn the_server_can_say_when_to_renew_but_not_all_the_time() {
+    // The certificate lives a day, so there are 24 "hours" from one to the next: 6 seconds.
+    let mut t = Test::new(250).await;
     t.ca.rules().window = Some((-100, -50));
     let form = t.form();
+    let begin = std::time::Instant::now();
     assert_eq!(t.tries(&form).await, None);
-    for _ in 0..200 {
-        if t.ca.seen().issued > 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    while t.ca.seen().issued < 2 && begin.elapsed() < Duration::from_secs(15) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    t.ca.rules().window = Some((5000, 6000));
+    assert!(begin.elapsed() > Duration::from_secs(5), "too soon");
     let name = t.ca.seen().asked_when[0].clone();
     assert_eq!(name.split('.').count(), 2, "{name}");
-    assert!(t.ca.seen().issued > 1);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(t.ca.seen().issued, 2);
+    // A person does not have to wait.
+    assert_eq!(t.tries(&form).await, None);
+    assert_eq!(t.ca.seen().issued, 3);
 }
 
-/// For `tools/test-acme.sh`, which starts the server.
+/// A server that wants a wait of any length must neither stop the web role nor the renewal for ever.
 #[tokio::test]
-#[ignore = "needs a real ACME server"]
-async fn a_real_server_gives_a_certificate() {
+async fn no_wait_that_the_server_wants_does_harm() {
+    for wait in [u64::MAX, 315_360_000] {
+        let mut t = Test::new(1000).await;
+        let web = t.server.role("web");
+        let device = Some(t.server.address);
+        *t.ca.rules() = Rules {
+            device,
+            again: Some(wait),
+            window: Some((5000, 6000)),
+            life: (-58, 32),
+            ..Rules::default()
+        };
+        let form = t.form();
+        assert_eq!(t.tries(&form).await, None);
+        // It asks when to renew, and gets an answer with this wait.
+        common::eventually("the question", || {
+            (!t.ca.seen().asked_when.is_empty()).then_some(())
+        });
+        // Then the next one is refused with it, and the question too.
+        t.ca.rules().no_time = true;
+        t.ca.rules().refuses = Some((429, "rateLimited"));
+        let v = t.until("a problem", |v| !v["renewal"].is_null()).await;
+        assert_eq!(v["renewal"]["why"], "limit", "{v}");
+        let again = v["again"].as_u64().unwrap();
+        assert!((86_000..=86_400).contains(&again), "{again}");
+        assert_eq!(t.certificate().await["acme"], true);
+        t.ca.rules().refuses = None;
+        assert_eq!(t.tries(&form).await, None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            (t.certificate().await["acme"].clone(), t.server.role("web")),
+            (json!(true), web)
+        );
+    }
+}
+
+/// A real server. `$GLUUR_ACME_RUN` starts it, with the life of its certificates in seconds.
+struct Real(std::process::Child);
+
+impl Real {
+    fn start(life: u32) -> Self {
+        let run = std::env::var("GLUUR_ACME_RUN").unwrap();
+        let mut c = std::process::Command::new(run);
+        let real = Real(c.arg(life.to_string()).spawn().unwrap());
+        let address = std::env::var("GLUUR_ACME").unwrap();
+        let place = address.split('/').nth(2).unwrap().to_owned();
+        common::eventually("the ACME server listens", || {
+            std::net::TcpStream::connect(&place).ok()
+        });
+        real
+    }
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A device for it, and what a person types. The proof is asked for at the port of the device.
+async fn device_for_real(hour: u32) -> (Test, Value) {
     let env = |n: &str| std::env::var(n).unwrap();
     let site = Site::start(Does::Silent);
-    let option = site.option(3_600_000);
+    let option = site.option(hour);
     let listen = format!("127.0.0.1:{}", env("GLUUR_ACME_PORT"));
-    let options = ["--look-instead", &option, "--listen", &listen];
-    let server = Server::with(&options);
+    let server = Server::with(&["--look-instead", &option, "--listen", &listen]);
     let c = server.owner().await;
-    let mut t = Test {
+    let t = Test {
         ca: Ca::start(),
         server,
         c,
@@ -399,9 +471,38 @@ async fn a_real_server_gives_a_certificate() {
     form["root"] = json!(std::fs::read_to_string(env("GLUUR_ACME_ROOT")).unwrap());
     form["names"] = json!(["127.0.0.1"]);
     form["terms"] = json!(true);
-    // The second time with an account that is there already.
-    for _ in 0..2 {
-        let before = t.certificate().await["fingerprint"].clone();
+    (t, form)
+}
+
+/// For `tools/test-acme.sh`, as the next one.
+#[tokio::test]
+#[ignore = "needs a real ACME server"]
+async fn a_real_server_gives_a_certificate_and_a_failure_changes_nothing() {
+    let real = Real::start(86400);
+    let (mut t, form) = device_for_real(3_600_000).await;
+    let own = t.certificate().await;
+
+    // First without any certificate from there, then with one.
+    for round in 0..2 {
+        let before = (t.certificate().await, t.shown(), t.file());
+        let mut wrong = form.clone();
+        wrong["root"] = json!(t.ca.root());
+        let mut refused = form.clone();
+        refused["names"] = json!(["blocked.example"]);
+        let mut elsewhere = form.clone();
+        // Nothing listens there, so the proof fails.
+        elsewhere["names"] = json!(["127.0.0.2"]);
+        for (f, why) in [(&wrong, "root"), (&refused, "names"), (&elsewhere, "proof")] {
+            assert_eq!(
+                t.tries(f).await.as_deref(),
+                Some(why),
+                "{}",
+                t.state().await
+            );
+            let now = (t.certificate().await, t.shown(), t.file());
+            assert!(now == before, "{round} {why}");
+        }
+        // The second time with an account that is there already.
         let why = t.tries(&form).await;
         assert_eq!(why, None, "{}", t.state().await);
         let c = t.certificate().await;
@@ -409,6 +510,75 @@ async fn a_real_server_gives_a_certificate() {
             (&c["acme"], &c["about"]["names"][0]),
             (&json!(true), &json!("127.0.0.1"))
         );
-        assert_ne!(c["fingerprint"], before);
+        assert!(c["fingerprint"] != before.0["fingerprint"] && t.shown() != before.1);
     }
+
+    // Programs get the root only when the certificate really is from there.
+    let same = std::env::var("GLUUR_ACME_SIGNS").unwrap() == "yes";
+    let trust = t.trust().await;
+    let root = if same {
+        form["root"].clone()
+    } else {
+        Value::Null
+    };
+    assert_eq!((&trust["from"], &trust["pem"]), (&json!("acme"), &root));
+
+    // A server that shows its root is asked for it. The other one needs the file.
+    let mut find = form.clone();
+    find["root"] = Value::Null;
+    let (_, found) = t.send(&find).await;
+    eprintln!("the root without a file: {found}");
+    assert!(found["root"] == form["root"] || found["problem"]["why"] == "root");
+
+    drop(real);
+    let before = (t.certificate().await, t.shown(), t.file());
+    assert_eq!(t.tries(&form).await.as_deref(), Some("network"));
+    assert!((t.certificate().await, t.shown(), t.file()) == before);
+    // After a restart too.
+    let listen = t.server.address.to_string();
+    let option = t.option.clone();
+    t.server
+        .restart(&["--look-instead", &option, "--listen", &listen]);
+    t.c = common::other(&t.server).await;
+    assert!((t.certificate().await, t.shown(), t.file()) == before);
+    assert_ne!(before.0["fingerprint"], own["fingerprint"]);
+}
+
+#[tokio::test]
+#[ignore = "needs a real ACME server"]
+async fn a_real_server_gives_the_next_one_before_the_end() {
+    let real = Real::start(45);
+    let (mut t, form) = device_for_real(4000).await;
+    assert_eq!(t.tries(&form).await, None, "{}", t.state().await);
+    let mut last = t.certificate().await["fingerprint"].clone();
+    let mut until = t.state().await["until"].as_u64();
+    // Twice, and nobody does anything.
+    for _ in 0..2 {
+        let v = t
+            .until_long("the next one", |v| v["until"].as_u64() != until)
+            .await;
+        let time = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        assert!(time.as_secs() < until.unwrap(), "too late: {v}");
+        until = v["until"].as_u64();
+        let c = t.certificate().await;
+        assert!(c["acme"] == true && c["fingerprint"] != last);
+        last = c["fingerprint"].clone();
+    }
+
+    // The server is away when the next one is due. The old one stays, and the page says why.
+    drop(real);
+    let v = t.until_long("a problem", |v| !v["renewal"].is_null()).await;
+    assert_eq!(
+        (&v["renewal"]["why"], &v["ended"]),
+        (&json!("network"), &json!(false))
+    );
+    assert_eq!(t.certificate().await["fingerprint"], last);
+    // It is there again.
+    let _real = Real::start(86400);
+    let v = t
+        .until_long("one after all", |v| v["until"].as_u64() != until)
+        .await;
+    assert_eq!((&v["renewal"], &v["ended"]), (&Value::Null, &json!(false)));
+    let c = t.certificate().await;
+    assert!(c["acme"] == true && c["fingerprint"] != last);
 }

@@ -202,6 +202,17 @@
   <div id="memory" hidden>
     <p id="memory-text" role="status"></p>
     <button id="memory-button" type="button" hidden></button>
+    <form id="memory-form" hidden>
+      <input type="text" name="username" autocomplete="username" hidden>
+      <p><strong>All files on this card are lost, and the device restarts.</strong></p>
+      <label for="memory-password">Your Gluur password</label>
+      <input id="memory-password" type="password" autocomplete="current-password" maxlength="200" required>
+      <p class="problem" role="alert"></p>
+      <div class="buttons">
+        <button class="danger">Erase this card</button>
+        <button id="memory-cancel" type="button">Cancel</button>
+      </div>
+    </form>
     <p id="memory-problem" class="problem" role="alert"></p>
   </div>
   <ul id="images" class="sessions"></ul>
@@ -776,7 +787,7 @@
     <summary>Open the card as a USB drive</summary>
     <form id="usb-drive-form">
       <input type="text" name="username" autocomplete="username" hidden>
-      <p><strong>The device restarts and this page is away until the drive is ejected or closes.</strong> The computer at the USB port can read everything on the card, settings included. Nothing is erased.</p>
+      <p><strong>The device restarts and this page is away until the drive is ejected or closes.</strong> The computer at the USB port can read and change everything on the card, settings included, so it can take over this device. Open it only for a computer that you trust. Gluur erases nothing.</p>
       <label for="usb-drive-password">Your Gluur password</label>
       <input id="usb-drive-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
@@ -981,6 +992,7 @@
   <section id="reset" hidden>
     <h3>Factory reset</h3>
     <p>Erases everything that somebody has set on this device. The computer keeps running.</p>
+    <p id="reset-left" class="problem" hidden>The last reset could not erase some old files on the memory card, because the device cannot write to that part of the card. Old SSH keys there do not work any more. The device tries again at each start. If this stays, use a new card.</p>
     <details id="reset-part">
     <summary>Erase all settings</summary>
     <form id="reset-form" class="trial">

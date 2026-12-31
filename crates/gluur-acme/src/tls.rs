@@ -43,6 +43,14 @@ fn is_possible(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether both ends are at the same address, so on the same device.
+fn is_own(s: &TcpStream) -> bool {
+    match (s.peer_addr(), s.local_addr()) {
+        (Ok(there), Ok(here)) => there.ip().to_canonical() == here.ip().to_canonical(),
+        _ => true,
+    }
+}
+
 impl Way {
     pub fn connect(&self, to: &Address) -> Done<TcpStream> {
         let all = match to.ip() {
@@ -61,6 +69,10 @@ impl Way {
                 Ok(s)
             });
             match done {
+                // An address in the network that is our own one leads to the programs of the device too.
+                Ok(s) if !self.to_itself && is_own(&s) => {
+                    problem = Problem::new(Why::Name, "this is the address of the device itself");
+                }
                 Ok(s) => return Ok(s),
                 Err(e) => problem = Problem::new(Why::Network, e),
             }
@@ -207,6 +219,25 @@ pub fn fits(root: &CertificateDer<'_>, chain: &[CertificateDer<'_>], to: &Addres
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_own_address_in_the_network_is_the_device_too() {
+        // This sends nothing. The system only chooses the address for it.
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        s.connect("192.0.2.1:9").unwrap();
+        let own = s.local_addr().unwrap().ip();
+        assert!(is_possible(own), "{own}");
+        let there = std::net::TcpListener::bind((own, 0)).unwrap();
+        let url = format!("https://{}/directory", there.local_addr().unwrap());
+        let to = Address::read(&url).unwrap();
+        let way = |to_itself| Way {
+            resolvers: vec![],
+            to_itself,
+        };
+        let problem = way(false).connect(&to).err().unwrap();
+        assert_eq!(problem.why, Why::Name, "{}", problem.text);
+        assert!(way(true).connect(&to).is_ok());
+    }
 
     #[test]
     fn nobody_can_use_this_to_reach_the_device_itself() {
