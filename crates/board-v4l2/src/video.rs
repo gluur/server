@@ -70,6 +70,8 @@ struct Stream {
     due: u64,
     step: u64,
     last: Instant,
+    /// The next picture can lack its first lines.
+    first: bool,
 }
 
 /// The formats that come out of the parts of an input, for each of ours. In one step per dot, or in two.
@@ -476,6 +478,8 @@ impl Video {
             due: 0,
             step: 1_000_000 / u64::from(rate.fps),
             last: Instant::now(),
+            // Some receivers begin in the middle of a picture, and nothing says so.
+            first: self.chain.is_some(),
         });
         started?;
         // A new encoder begins with a complete picture.
@@ -547,7 +551,8 @@ impl Video {
         while let Some(done) = self.device.dequeue(Way::In, foreign)? {
             stream.last = Instant::now();
             // Half a picture, for example at the start.
-            let usable = !done.broken && is_due(&mut stream.due, stream.step, done.time);
+            let whole = !done.broken && !std::mem::take(&mut stream.first);
+            let usable = whole && is_due(&mut stream.due, stream.step, done.time);
             let back = if usable {
                 newest.replace(done)
             } else {
