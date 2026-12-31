@@ -68,3 +68,15 @@ Card test 12 on the PCIe card confirms it: 169 of 600 pictures, 0.4 s the longes
 
 Tried: after a loss, not to go below 0.7 or 0.8 of the speed before. It helped a little in some networks and cost pictures in others (at exactly the needed speed: 244 in place of 285 for the worst tenth), and
 one form failed an older test. So nothing was changed. `poor` keeps this case as a step of its own, with a low limit.
+
+## Without WebRTC
+
+There the pictures go over the same connection as the keys, and what is too old is skipped until the next complete picture. The limit for that was half a second and what the last complete picture needed. That
+counted its waiting too, so after a standstill the limit could stay high, and the picture stayed old. Now only the time of sending counts, up to a second (2026-12-31). `the_picture_does_not_get_older_and_older`
+in `crates/gluur/tests/weak.rs` has 1 Mbit/s for 2.7 Mbit/s of pictures, and nothing for 3 s: 12 s and more after that the oldest picture was 8.9 s old, now 3.5 s.
+
+On a line that is always too slow this changes nothing: `gluur-peep ... slow 1000` shows pictures of about 3 s before and after. Most of that waits in the network, where the server does not see it. Two steps for a later
+version:
+
+- The page confirms pictures, and the server keeps only about 300 ms of them unconfirmed. Then little waits in the network, and the answers to keys come sooner too.
+- The server chooses "Slow network" itself when it skips pictures again and again, and goes back with care.

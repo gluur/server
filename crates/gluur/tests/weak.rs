@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Server, a_moment, eventually, has_control};
 use futures_util::{SinkExt, StreamExt};
 use gluur_client::weak::{Link, Weak};
-use gluur_client::{Client, Page, heard};
+use gluur_client::{Client, Page, direct, heard};
 use gluur_core::random::Random;
 use hands::{Act, CTRL, Script, TEXT, Z, check_everything, everything, got};
 use serde_json::{Value, json};
@@ -171,6 +171,46 @@ async fn a_network_that_takes_2_to_400_ms() {
 async fn a_network_that_stands_still_again_and_again() {
     let one = |seed| works_over("pausing", Link::pausing(seed));
     tokio::join!(one(1), one(2), one(3), one(4));
+}
+
+/// Without WebRTC, over a connection that carries less than half of the pictures. It stands still for 3 s, and afterwards the picture must not stay
+/// as old as it was then.
+#[tokio::test]
+async fn the_picture_does_not_get_older_and_older() {
+    let link = Link {
+        rate: 1e6 / 8.0,
+        ..Link::GOOD
+    };
+    let server = Server::start();
+    server.screen("busy");
+    let mut c = server.owner().await;
+    let weak = Weak::new(ANY.parse().unwrap(), server.address, link).unwrap();
+    // When each picture came, by the clock of the pictures.
+    let start = Instant::now();
+    let good = direct(&mut c.page().await, 60, Duration::from_secs(10)).await;
+    let way = |(at, made): (&Duration, &f64)| at.as_secs_f64() - made;
+    let ways = good.at.iter().zip(&good.made).map(way);
+    let fastest = ways.fold(f64::INFINITY, f64::min);
+    c.address = weak.address;
+    let mut page = c.page().await;
+    let later = start.elapsed().as_secs_f64();
+    let pause = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        weak.is_silent();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        weak.works();
+    };
+    let time = Duration::from_secs(35);
+    let (p, ()) = tokio::join!(direct(&mut page, usize::MAX, time), pause);
+    let all = p.at.iter().zip(&p.made);
+    // Twelve seconds are enough to forget it.
+    let ages: Vec<_> = all
+        .filter(|(at, _)| at.as_secs() >= 20)
+        .map(|p| way(p) + later - fastest)
+        .collect();
+    let oldest = ages.iter().copied().fold(0.0, f64::max);
+    println!("{} pictures, the oldest {oldest:.1} s", ages.len());
+    assert!(ages.len() > 15 && oldest < 5.0, "{oldest:.1} s: {ages:.1?}");
 }
 
 const BOTH: [&str; 2] = ["modifiers 01", "the mouse button"];

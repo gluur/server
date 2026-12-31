@@ -31,9 +31,10 @@ const SILENCE: Duration = Duration::from_secs(35);
 /// A page that does not take a message for this long is gone.
 const SEND: Duration = Duration::from_secs(10);
 
-/// A picture without WebRTC may wait this long, and what the last complete picture needed on top. Then pictures are skipped until the
-/// next complete one.
+/// A picture without WebRTC may wait this long, and what sending the last complete picture took on top, up to [`LARGE`]. Then pictures are
+/// skipped until the next complete one.
 const LATE: Duration = Duration::from_millis(500);
+const LARGE: Duration = Duration::from_secs(1);
 
 /// A page that does not say in this time that it knows of a new input role has to connect again, and then it is new for that role. This is
 /// for a page of an older version that is still open after an update, because it does not know that question.
@@ -401,7 +402,7 @@ fn event(data: &[u8]) -> Option<ToInput> {
 struct Late {
     /// Pictures are skipped until a complete one.
     behind: bool,
-    /// How long the last complete picture took.
+    /// How long it took to send the last complete picture. Not how long it waited: then each one could make the next ones wait for longer.
     needed: Duration,
 }
 
@@ -409,6 +410,12 @@ impl Late {
     fn takes(&mut self, complete: bool, age: Duration) -> bool {
         self.behind = !complete && (self.behind || age > LATE + self.needed);
         !self.behind
+    }
+
+    fn sent(&mut self, complete: bool, took: Duration) {
+        if complete {
+            self.needed = took.min(LARGE);
+        }
     }
 }
 
@@ -500,12 +507,11 @@ pub async fn run(
                             }
                             continue;
                         }
+                        let start = Instant::now();
                         if !matches!(timeout(SEND, out.send(Message::Binary(p.message))).await, Ok(Ok(()))) {
                             return;
                         }
-                        if p.complete {
-                            late.needed = made.elapsed();
-                        }
+                        late.sent(p.complete, start.elapsed());
                         continue;
                     }
                     else => return,
@@ -712,8 +718,12 @@ mod tests {
         assert!(!l.takes(false, ms(600)) && !l.takes(false, ms(0)));
         assert!(l.takes(true, ms(0)) && l.takes(false, ms(0)));
         // What follows a complete picture had to wait for it.
-        l.needed = ms(800);
+        l.sent(true, ms(800));
+        l.sent(false, ms(5000));
         assert!(l.takes(false, ms(1200)) && !l.takes(false, ms(1400)));
+        // But not for ever.
+        l.sent(true, ms(5000));
+        assert!(l.takes(true, ms(0)) && l.takes(false, ms(1400)) && !l.takes(false, ms(1600)));
     }
 
     /// Fails when somebody adds a message and does not say here who may send it.
