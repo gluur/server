@@ -153,6 +153,8 @@ pub enum Usb {
     Unplugged,
     Asleep,
     Ready,
+    /// It is connected, but the computer fetches no keys. A BIOS does so for some seconds while it starts.
+    Quiet,
 }
 
 /// Whether a button can be pressed now.
@@ -225,6 +227,7 @@ impl Message for FromInput {
                     Some(Usb::Unplugged) => 1,
                     Some(Usb::Asleep) => 2,
                     Some(Usb::Ready) => 3,
+                    Some(Usb::Quiet) => 4,
                 };
                 return out.extend_from_slice(&[3, u]);
             }
@@ -272,6 +275,7 @@ impl Message for FromInput {
                 1 => Some(Usb::Unplugged),
                 2 => Some(Usb::Asleep),
                 3 => Some(Usb::Ready),
+                4 => Some(Usb::Quiet),
                 _ => return Err(Bad::Value("usb")),
             })),
             4 => match f.u8()? {

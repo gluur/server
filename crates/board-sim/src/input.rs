@@ -131,6 +131,7 @@ impl InputSink for SimInput {
             b"off" => Usb::Unplugged,
             // `nap` ends with a key, `zzz` does not.
             b"nap" | b"zzz" => Usb::Asleep,
+            b"mum" => Usb::Quiet,
             _ => Usb::Ready,
         })
     }

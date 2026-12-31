@@ -366,6 +366,7 @@ fn desk(d: &Desk, page: PageId, sees: &SignedIn, version: &str) -> Message {
             Usb::Unplugged => "unplugged",
             Usb::Asleep => "asleep",
             Usb::Ready => "ready",
+            Usb::Quiet => "quiet",
         }),
         locks: d.locks.map(|l| Lights {
             num: l.num,

@@ -44,6 +44,8 @@ what was not is at the end.
 - Mouse movement is joined, clicks never. "Capture mouse" in the "Keys" menu uses the relative mouse.
 - Only a pressed key wakes a sleeping computer, at most once per second, and the key itself does not arrive.
 - The page says when the computer sleeps or is not connected.
+- **Connected and quiet:** a BIOS sets the keyboard up and then reads no key for some seconds. Keys in that time are lost. When a key could not be sent for
+  300 ms, the page says so until the computer takes a report again. Before the first key nobody can know it.
 
 ### Speed
 

@@ -912,6 +912,7 @@ fn status(agent: &Agent) -> Value {
         }
         Some(Usb::Asleep) => "the computer sleeps; a key wakes it",
         Some(Usb::Ready) => "ready",
+        Some(Usb::Quiet) => "connected, but the computer does not read the keyboard yet, so keys are lost; it may still be starting",
     }
     .into();
     s["caps_lock"] = match desk.caps() {

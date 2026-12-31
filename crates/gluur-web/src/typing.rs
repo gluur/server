@@ -136,6 +136,8 @@ pub enum End {
     Usb,
     /// The computer slept.
     Asleep,
+    /// It does not read the keyboard, as a BIOS that still starts.
+    Quiet,
     /// Caps Lock is on and does not go off, or somebody else switched it on.
     Caps,
 }
@@ -167,6 +169,7 @@ pub async fn paste(app: &App, page: PageId, keys: &[Strokes], typed: &AtomicUsiz
         match desk.usb {
             Some(Usb::Ready) => Ok(()),
             Some(Usb::Asleep) => Err(End::Asleep),
+            Some(Usb::Quiet) => Err(End::Quiet),
             Some(Usb::Unplugged) | None => Err(End::Usb),
         }
     };

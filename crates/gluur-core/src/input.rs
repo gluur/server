@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn the_state_of_power_and_usb_survives_the_way() {
         let mut all = vec![FromInput::Power(None), FromInput::Usb(None)];
-        for usb in [Usb::Unplugged, Usb::Asleep, Usb::Ready] {
+        for usb in [Usb::Unplugged, Usb::Asleep, Usb::Ready, Usb::Quiet] {
             all.push(FromInput::Usb(Some(usb)));
         }
         all.push(FromInput::Locks(None));

@@ -353,7 +353,7 @@ impl Agent {
             Some(Usb::Unplugged) => {
                 Err("The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.".into())
             }
-            Some(Usb::Asleep | Usb::Ready) => Ok(page),
+            Some(Usb::Asleep | Usb::Ready | Usb::Quiet) => Ok(page),
         }
     }
 

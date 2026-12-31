@@ -464,6 +464,7 @@ function showControl(control) {
     none: "Keyboard and mouse for the computer are not set up on this device.",
     unplugged: "The computer does not see the keyboard and mouse. It is off, or the USB cable is not connected.",
     asleep: "The computer sleeps. Press a key to wake it.",
+    quiet: "The computer does not read the keyboard yet, so keys are lost. It may still be starting.",
     ready: "",
   };
   const usbText = usbTexts[usb ?? "none"];

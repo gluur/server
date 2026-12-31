@@ -37,6 +37,8 @@ const STALE: Duration = Duration::from_millis(50);
 /// So many reports are a text and not somebody at the keys. To lose the rest of it for a short pause is worse than to send it late.
 const TEXT: usize = 8;
 const STALE_TEXT: Duration = Duration::from_secs(1);
+/// The computer takes nothing for so long: then it does not read the keyboard, and somebody at the keys should know.
+const SILENT: Duration = Duration::from_millis(300);
 /// How often to try that.
 const RELEASE_AGAIN: Duration = Duration::from_millis(100);
 /// How old may our knowledge of the bus be?
@@ -57,6 +59,8 @@ struct Line<N> {
     sent: Report,
     /// Since when the first one cannot be sent.
     stuck: Option<Instant>,
+    /// Something was thrown away because the computer takes nothing, and that is still so.
+    silent: bool,
     /// Not before this.
     due: Instant,
     pace: Duration,
@@ -73,6 +77,7 @@ impl<N: Node> Line<N> {
             release: true,
             sent: start,
             stuck: None,
+            silent: false,
             due: now,
             pace,
             full: None,
@@ -121,6 +126,7 @@ impl<N: Node> Line<N> {
     fn lose(&mut self) {
         self.queue.clear();
         self.stuck = None;
+        self.silent = false;
         self.release = true;
     }
 
@@ -140,6 +146,7 @@ impl<N: Node> Line<N> {
                 Ok(()) => {
                     self.sent = r.still();
                     self.stuck = None;
+                    self.silent = false;
                     self.due = now + self.pace;
                     if self.release {
                         self.release = false;
@@ -158,6 +165,7 @@ impl<N: Node> Line<N> {
                         self.full = text.then_some(now);
                         self.queue.clear();
                         self.release = true;
+                        self.silent |= now >= since + SILENT;
                         self.due = now + RELEASE_AGAIN;
                     }
                 }
@@ -302,7 +310,7 @@ impl<N: Node, B: Bus> InputSink for Hid<N, B> {
                 self.lines().into_iter().for_each(Line::lose);
             }
             Usb::Asleep => self.wake(now),
-            Usb::Ready => {
+            Usb::Ready | Usb::Quiet => {
                 let results = self.lines().map(|l| l.work(now));
                 if results.iter().any(Result::is_err) {
                     self.refused = true;
@@ -325,7 +333,10 @@ impl<N: Node, B: Bus> InputSink for Hid<N, B> {
     }
 
     fn usb(&self) -> Option<Usb> {
-        Some(self.usb)
+        Some(match self.usb {
+            Usb::Ready if self.keyboard.silent => Usb::Quiet,
+            usb => usb,
+        })
     }
 
     fn locks(&self) -> Option<Locks> {
@@ -611,6 +622,34 @@ mod tests {
             t.run(5 * MS);
             assert_eq!(t.keys(), [4, 0, 7]);
         }
+    }
+
+    /// As a BIOS that has set the device up and is not ready for the keyboard.
+    #[test]
+    fn a_computer_that_does_not_read_keys_is_quiet_until_it_does() {
+        let mut t = Test::new(false, 0);
+        let far = t.now() + Duration::from_secs(5);
+        t.c.0.borrow_mut().fetch = [Some(far); 3];
+        // Nobody can know it before a key.
+        t.run(Duration::from_secs(1));
+        assert_eq!(t.hid.usb(), Some(Usb::Ready));
+        t.mouse(0, 9);
+        t.run(Duration::from_secs(1));
+        assert_eq!(t.hid.usb(), Some(Usb::Ready));
+        t.key(4);
+        t.run(200 * MS);
+        assert_eq!(t.hid.usb(), Some(Usb::Ready));
+        t.run(300 * MS);
+        assert_eq!(t.hid.usb(), Some(Usb::Quiet));
+        t.key(0);
+        t.run(Duration::from_secs(1));
+        assert_eq!(t.hid.usb(), Some(Usb::Quiet));
+        t.run(Duration::from_secs(3));
+        assert_eq!(t.hid.usb(), Some(Usb::Ready));
+        assert!(t.keys().iter().all(|k| *k == 0));
+        t.key(5);
+        t.run(5 * MS);
+        assert_eq!(t.keys().last(), Some(&5));
     }
 
     #[test]

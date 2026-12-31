@@ -210,6 +210,9 @@ async fn a_computer_that_does_not_listen_gets_no_text_with_a_hole() {
     usb(&mut page, "off", "unplugged").await;
     paste(&mut page, 3, "ab").await;
     assert_eq!(end(&mut page, 3).await, ("usb".into(), 0));
+    usb(&mut page, "mum", "quiet").await;
+    paste(&mut page, 6, "ab").await;
+    assert_eq!(end(&mut page, 6).await, ("quiet".into(), 0));
     assert_eq!(downs(&server).len(), 2);
 
     usb(&mut page, "on ", "ready").await;

@@ -275,6 +275,7 @@ impl Message for ToScreen {
             1 => Some(Usb::Unplugged),
             2 => Some(Usb::Asleep),
             3 => Some(Usb::Ready),
+            4 => Some(Usb::Quiet),
             _ => return Err(Bad::Value("usb")),
         };
         let locks = match f.u8()? {

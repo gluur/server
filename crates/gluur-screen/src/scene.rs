@@ -454,7 +454,7 @@ impl Touched {
                             None => ("Not known", false),
                             Some(Usb::Unplugged) => ("Not connected", false),
                             Some(Usb::Asleep) => ("Asleep", true),
-                            Some(Usb::Ready) => ("Connected", true),
+                            Some(Usb::Ready | Usb::Quiet) => ("Connected", true),
                         },
                     ],
                     locks: self.facts.locks.map(|l| [l.num, l.caps, l.scroll]),

@@ -100,6 +100,7 @@ function ended(end) {
     control: `${none}, because this page does not control the computer now.`,
     lost: `${far}, because keyboard and mouse stopped working. ${look}`,
     usb: `${none}, because the computer does not see the keyboard. It is off, or the USB cable is not connected.`,
+    quiet: `${none}, because the computer does not read the keyboard at the moment. It may still be starting. ${look}`,
     asleep: `${none}, because the computer slept. It may be waking up now. ${look}`,
     caps: done ? `${far}, because Caps Lock went on. ${look}` : `${none}, because Caps Lock is on and the computer does not switch it off.`,
     connection: `${far}, because the connection was lost. ${look}`,
