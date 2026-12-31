@@ -46,7 +46,7 @@ This does not apply to the touch screens, which are LCDs.
 
 ## Touch screens with colours
 
-The first page has the face: setup, ready, watched, in use, no network, or update. The next ones show the device itself (temperature, processor, memory), the network traffic, the picture from the computer, the storage, the computer, and what happened last. The last one is the power page, if that is allowed. The pages are for pictures with 240 lines and 240 or 300 columns. The ground is dark when nobody watches, and yellow when somebody does. The eyes are shut only if there is no picture from the computer. The eyes blink and look around only while the screen is bright.
+The first page has the face: setup, ready, watched, in use, no network, or update. The next ones show the device itself (temperature, processor, memory), the network traffic, the picture from the computer, the storage, the computer, and what happened last. The last one is the power page, if that is allowed. The pages are for pictures with 240 lines and 240 or 280 columns. The glass with 280 columns has round corners, so text and bars stay further from the sides near the upper and lower edge. The ground is dark when nobody watches, and yellow when somebody does. The eyes are shut only if there is no picture from the computer. The eyes blink and look around only while the screen is bright.
 
 A swipe to the left or a tap goes to the next page, a swipe to the right goes back, and a swipe down goes to the main screen, which is the face without another choice. The bar at the top shows how many pages there are and which one this is. The setup page has a QR code with only the address in it. It has no password or code, and the code is gone after the setup.
 
@@ -67,7 +67,7 @@ The screen becomes darker after a minute and turns off after the time in the set
 An administrator can turn the picture by 90, 180 or 270 degrees in the page. This is for all displays, and touches turn with it. It is not on the device itself, and it is kept in the file `screen-turn` in the state folder.
 
 - On a tiny display that stands on its short side, one page shows everything: the face, the address and the state, one below the other. If it is only 32 pixels wide, it shows the address with one number on each line.
-- On a display with 240x300 pixels, the pages with 240 lines are in the middle.
+- On a display with 240x280 pixels, the pages with 240 lines are in the middle.
 
 ## Main screen
 
@@ -101,7 +101,7 @@ A driver that hangs can hold the process in the kernel, where nothing can end it
 
 ## Tests
 
-`--board sim-touch` has a simulated touch screen with 300x240 pixels, or with `--screen-size 240x240`. The picture is `sim-display.png` in the folder of the simulator. Write lines to `sim-touch` there: `120 200` for a finger at that place, `up`, or `lost`. The tests are in `crates/gluur/tests/touch.rs`.
+`--board sim-touch` has a simulated touch screen with 280x240 pixels, or with `--screen-size 240x240`. The picture is `sim-display.png` in the folder of the simulator. Write lines to `sim-touch` there: `120 200` for a finger at that place, `up`, or `lost`. The tests are in `crates/gluur/tests/touch.rs`.
 
 `tools/arm/vm-arm.sh glass` runs the real program on 32-bit ARM with the kernel `soc/rv1106` of `gluur/gluur`, with a framebuffer that the kernel has for tests, a touch panel made by uinput and a plain folder for the backlight. It does not test the panel, its wiring or its driver.
 
@@ -116,11 +116,11 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
 ## Real displays
 
 - **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked. For that the picture is turned round: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This is the default since then, and the display works with the image of 0.1.0-rc.6.
-- **JetKVM and PicoKVM:** the screen works on a PicoKVM (2026-12-29): upright, the right colours, and touching and swiping work. Nobody has run this on a JetKVM. These facts are from their own software:
+- **JetKVM and PicoKVM:** the screen works on a PicoKVM (2026-12-29): upright, the right colours, and touching and swiping work. On a JetKVM (2026-12-31) the picture is upright, and swiping works. JetKVM's own software uses 300 lines, but the first 20 are not on the glass. These facts are from their own software:
 
   | | JetKVM | PicoKVM |
   |---|---|---|
-  | Panel | ST7789V, 240 x 300 | ST7789V, 240 x 240 |
+  | Panel | ST7789V, 240 x 280 with round corners. The memory has 20 lines before them | ST7789V, 240 x 240 |
   | Turned by | 270 degrees | 180 degrees |
   | Touch | at 0x15 on I2C 3 | CST816S at 0x15 on I2C 4 |
   | Source | `jetkvm/rv1106-system`, `jetkvm/kvm` | device tree and kernel in Luckfox's system 0.1.10, `LuckfoxTECH/kvm` |

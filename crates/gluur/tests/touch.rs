@@ -57,7 +57,7 @@ fn scene(seen: Seen, taps: usize) -> Sheet {
 /// The same for a server that was told its port.
 fn scene_at(port: u16, seen: Seen, taps: usize) -> Sheet {
     let now = Instant::now();
-    let mut t = Touched::new(Keeper::new(port, now), (300, 240), now);
+    let mut t = Touched::new(Keeper::new(port, now), (280, 240), now);
     t.place(
         Place {
             name: String::new(),
@@ -75,7 +75,7 @@ fn scene_at(port: u16, seen: Seen, taps: usize) -> Sheet {
 }
 
 fn shows(server: &Server, what: &str, sheet: &Sheet) {
-    shows_as(server, what, show(sheet, 300, 240));
+    shows_as(server, what, show(sheet, 280, 240));
 }
 
 fn shows_as(server: &Server, what: &str, picture: tiny_screen::Colors) {
@@ -181,7 +181,7 @@ async fn taps_go_through_the_pages_and_nothing_reaches_the_computer() {
         ..sheet
     };
     let wanted: Vec<_> = (3..=Face::CLOSED)
-        .map(|l| show(&half(l), 300, 240).to_png())
+        .map(|l| show(&half(l), 280, 240).to_png())
         .collect();
     let file = server.dir.0.join("sim/sim-display.png");
     eventually("closed eyes", || {
@@ -298,13 +298,13 @@ async fn it_becomes_darker_and_then_dark() {
             .is_some_and(|l| l == "off")
             .then_some(())
     });
-    assert_eq!(light(&server), ["light 80", "on", "light 16", "off"]);
+    assert_eq!(light(&server), ["light 100", "on", "light 32", "off"]);
     // The first touch only wakes it.
     tap(&server);
     shows(&server, "ready", &scene(SIM, 0));
     // The picture is there a moment before the light.
     eventually("lit again", || {
-        (light(&server).get(4..6)? == ["light 80", "on"]).then_some(())
+        (light(&server).get(4..6)? == ["light 100", "on"]).then_some(())
     });
     // Without the web role it still becomes dark.
     signal(&server, "web", Signal::STOP);
@@ -352,7 +352,7 @@ async fn the_picture_and_the_fingers_can_be_turned() {
     for (by, quarters) in [(90, 1), (180, 2), (270, 3), (0, 0), (90, 1)] {
         assert_eq!(turn(&mut c, by).await, StatusCode::OK);
         let turn = tiny_screen::Turn::clockwise(quarters);
-        let (w, h) = turn.size((300, 240));
+        let (w, h) = turn.size((280, 240));
         let picture = |taps| show(&scene(SIM, taps), w, h).turned(turn);
         shows_as(&server, "turned", picture(0));
         // Down on the glass is to the right in a picture that is turned to the right.
@@ -368,7 +368,7 @@ async fn the_picture_and_the_fingers_can_be_turned() {
     shows_as(
         &server,
         "still turned",
-        show(&scene(SIM, 0), 240, 300).turned(turn),
+        show(&scene(SIM, 0), 240, 280).turned(turn),
     );
     let mut c = server.client();
     assert_eq!(c.login_as("admin", PASSWORD).await.0, StatusCode::OK);
