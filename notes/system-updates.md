@@ -6,7 +6,7 @@ system that hung. Not tried there: a new system that fails and goes back, and an
 `board-sim` and `board-sg2002` implement `TwoSystems`. Other boards, and cards with another layout, offer updates of the server alone, as before.
 
 The card has two complete systems, A and B. An update overwrites the one that does not run. The device starts it once. When its server has started cleanly,
-it stays, and nobody has to log in. If not, the device restarts into the one before. For updates of the server alone, see `milestone-6.md`.
+it stays, and nobody has to log in. If not, the device restarts into the one before. For updates of the server alone, see [milestone-6.md](milestone-6.md).
 
 ## When it stays
 

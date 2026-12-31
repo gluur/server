@@ -14,11 +14,11 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **USB speed:** slow at first, so that a BIOS can use the keyboard, and fast when the operating system asks for it. You can also [choose one](notes/host-control.md#speed). This needs our kernel for the NanoKVM boards.
 - **Users:** a password and permissions for each user, with optional passkeys and two-factor authentication.
 - **AI agents:** an optional server for the Model Context Protocol (MCP), off by default.
-- **Screen on the device:** its address, the state, and who is in control, on a tiny OLED display with a button, or on a touch screen with colours. It turns off after a time that you choose.
+- **Screen on the device:** its address, the state, and who is in control, on a small OLED screen with a button, or on a touch screen with colours. It turns off after a time that you choose.
 - **Updates:** the page tells you about a new version, and one button installs it. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
-- **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the memory card as a drive](notes/usb-drive.md), on devices that can do it. That computer can then read and change everything on the card.
+- **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the SD card as a USB drive](notes/usb-drive.md), on devices that can do it. That computer can then read and change everything on the card.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it. A device without a right clock can take the time from the browser of an administrator.
 - **Certificate:** the device makes its own, takes one that you upload, or gets one from [your own ACME server](notes/acme.md) and renews it.
 - **Factory reset:** administrators can [erase all settings](notes/reset.md), if the system around the server supports it.
@@ -85,7 +85,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 |---|---|---|
 | NanoKVM Cube | `nanokvm-cube` | The kernel and drivers from [`gluur/gluur`](https://github.com/gluur/gluur/tree/main/soc/sg200x) |
 | NanoKVM PCIe | `nanokvm-pcie` | The same |
-| NanoKVM Lite | `nanokvm-lite` | The same. Without power buttons and display |
+| NanoKVM Lite | `nanokvm-lite` | The same. It has no power buttons and no screen |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
 | JetKVM and Luckfox PicoKVM (in development, never tried on a JetKVM) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
@@ -98,7 +98,7 @@ No HDMI HAT, capture stick, or power button has been tested with the Raspberry P
 
 For a NanoKVM, write the SD card image from the [releases of `gluur/gluur`](https://github.com/gluur/gluur/releases), and follow the page of your [device](https://gluur.github.io/docs/hardware/). A NanoKVM that already runs Gluur gets new versions with a button in its settings, or from signed [update files](https://gluur.github.io/updates/).
 
-For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. The package 0.1.0-dev.5 under [Releases](https://github.com/gluur/server/releases) is older: it knows no PiKVM, no power buttons, and no display. To list all commands and options, run `cargo run -p gluur -- --help`.
+For the Raspberry Pi 4, `tools/build.sh` and `tools/build-deb.sh` make a Debian package. Its [README.Debian](packaging/debian/README.Debian) describes the first start. The package 0.1.0-dev.5 under [Releases](https://github.com/gluur/server/releases) is older: it knows no PiKVM, no power buttons, and no screen on the device. To list all commands and options, run `cargo run -p gluur -- --help`.
 
 ## Connecting an AI agent
 
@@ -126,9 +126,9 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Video in 17 other [screen sizes](notes/sizes.md) | Works on the NanoKVM |
 | Keyboard, mouse, and drive | Works on the NanoKVM |
 | Pasting a text, and Caps Lock | Works on the NanoKVM |
-| The memory card as a USB drive | Works on the NanoKVM |
+| The SD card as a USB drive | Works on the NanoKVM |
 | Time servers from the router | Works on the NanoKVM |
-| Tiny display on the device | Works on the NanoKVM |
+| Screen on the device | Works on the NanoKVM |
 | Name of the device, SSH and its keys, in the page | Works on the NanoKVM |
 | AI agents | Works on the NanoKVM |
 | Updates of the whole system, also with one button | Works on the NanoKVM |
@@ -142,14 +142,12 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Factory reset | Not tried on a device yet |
 | Certificate from an ACME server | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
-| Touch screen with colours | Works on a PicoKVM |
-| The memory card of a device with storage of its own | Not tried on a device yet |
+| Touch screen with colours | Works on the PicoKVM. Not tried on the JetKVM yet |
+| Virtual drive images on the memory card of a JetKVM or PicoKVM | Not tried on a device yet |
 
 The automatic tests cover all of these with simulated parts.
 
-These limits are known:
-
-- The largest screen size is 1920 × 1080. With a size that does not work, such as 1366 × 768 on the NanoKVM boards, the page says what to change. See [screen sizes](notes/sizes.md).
+The largest screen size is 1920 × 1080. With a size that does not work, such as 1366 × 768 on the NanoKVM boards, the page says what to change. See [screen sizes](notes/sizes.md).
 
 ## Project structure
 
@@ -195,19 +193,19 @@ The scripts in `tools` build the program for the device and run more tests in vi
 
 ## Further reading
 
-- [The settings in the page](notes/settings-page.md)
-- [First settings from the card](notes/import.md)
-- [Users and permissions](notes/users.md) and [two-factor authentication](notes/codes.md)
-- [SSH, its keys, and the password of root](notes/ssh.md)
-- [The name of the device](notes/hostname.md)
-- [Programs and AI agents](notes/mcp.md)
-- [Screen sizes](notes/sizes.md)
-- [Adding a board, and the Raspberry Pi](notes/boards.md)
-- [Gluur on a PiKVM V3 or V4](notes/pikvm.md)
-- [Keyboard, mouse, drive, and power](notes/host-control.md)
-- [Network settings](notes/network.md)
-- [The screen on the device](notes/screen.md)
-- [Slow networks and video quality](notes/slow-networks.md)
+To use a device, read the [documentation](https://gluur.github.io/docs/). These notes are for developers:
+
+| Subject | Notes |
+|---|---|
+| Users and access | [Users and permissions](notes/users.md), [two-factor authentication](notes/codes.md), [SSH, its keys, and the password of root](notes/ssh.md), [programs and AI agents](notes/mcp.md) |
+| Settings | [The settings in the page](notes/settings-page.md), [first settings from the card](notes/import.md), [the name of the device](notes/hostname.md), [network](notes/network.md), [clock](notes/time.md), [factory reset](notes/reset.md) |
+| Certificates | [HTTPS: certificate and key exchange](notes/tls.md), [certificates from an ACME server](notes/acme.md) |
+| The attached computer | [Keyboard, mouse, virtual drive, and power](notes/host-control.md), [screen sizes](notes/sizes.md), [slow networks and video quality](notes/slow-networks.md) |
+| The device | [The screen on the device](notes/screen.md), [the SD card as a USB drive](notes/usb-drive.md), [the memory card of a device with eMMC](notes/card.md) |
+| Updates | [Updates of the whole system](notes/system-updates.md), [the keys that sign releases](notes/signing-keys.md) |
+| Boards | [Adding a board, and the Raspberry Pi](notes/boards.md), [Gluur on a PiKVM V3 or V4](notes/pikvm.md), [the extension boards](notes/extension-boards.md), [ARM with 32 bits](notes/arm32.md) |
+
+The files `notes/milestone-*.md` and `notes/card-*.md` with a number are results of tests from the first days of development. They say what was so on their date.
 
 ## License
 
