@@ -326,6 +326,11 @@ fn through(chain: &Chain, t: &Timings, works: impl Fn(Code) -> bool) -> io::Resu
     Err(problem)
 }
 
+/// Whether two measured rates are the same one. A receiver can say 60 now and 61 a second later.
+fn about(a: u32, b: u32) -> bool {
+    a.abs_diff(b) * 30 <= a.max(b)
+}
+
 /// Whether a picture is due, and when the next one is. Half a period early is on time, because pictures do not come evenly.
 fn is_due(due: &mut u64, step: u64, time: u64) -> bool {
     if time + step / 2 < *due {
@@ -366,13 +371,18 @@ impl Video {
                 return;
             }
         };
-        // Measured values can differ a little each time, so only the size and the rate count.
-        let what = |t: &Timings| (t.size(), t.fps(), t.is_interlaced());
-        if changed || found.as_ref().map(what) != self.timings.as_ref().map(what) {
+        let same = match (&found, &self.timings) {
+            (Some(new), Some(old)) => {
+                (new.size(), new.is_interlaced()) == (old.size(), old.is_interlaced())
+                    && about(new.fps(), old.fps())
+            }
+            (new, old) => new.is_none() && old.is_none(),
+        };
+        if changed || !same {
             self.halt();
             self.timings = found;
         }
-        self.source = found.map(|t| (t.size(), t.fps()));
+        self.source = self.timings.map(|t| (t.size(), t.fps()));
     }
 
     fn halt(&mut self) {
@@ -815,6 +825,16 @@ mod tests {
             (0, 0),
         ] {
             assert!(!fits(large), "{large:?}");
+        }
+    }
+
+    #[test]
+    fn a_rate_measured_twice_is_the_same_and_another_one_is_not() {
+        for (a, b) in [(60, 60), (60, 61), (59, 61), (30, 31), (0, 0)] {
+            assert!(about(a, b) && about(b, a), "{a} {b}");
+        }
+        for (a, b) in [(24, 25), (25, 30), (30, 60), (50, 60), (60, 75), (0, 60)] {
+            assert!(!about(a, b) && !about(b, a), "{a} {b}");
         }
     }
 
