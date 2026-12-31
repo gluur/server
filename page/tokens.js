@@ -3,6 +3,7 @@
 
 import { call, duration, problem } from "./api.js";
 import { get } from "./dom.js";
+import { isFor } from "./names.js";
 
 /** @typedef {{ from: "acme" | "owner" | "device", pem: string | null, fingerprint: string | null, names: string[], more: number }} Trust */
 /** @typedef {{ id: string, name: string, created: number, expires: number | null, used: number | null }} Token */
@@ -79,13 +80,6 @@ gone.addEventListener("submit", async (e) => {
   await showTokens(!get("agents-switch", HTMLElement).hidden);
   if (!r.ok) wrong.textContent = told(r);
 });
-
-/** Whether a certificate with this name is good for an address. A star stands for one part of a name. @param {string} name @param {string} host */
-export function isFor(name, host) {
-  const here = host.replace(/^\[|\]$/g, "").toLowerCase();
-  name = name.toLowerCase();
-  return name === here || (name.startsWith("*.") && here.includes(".") && name.slice(1) === here.slice(here.indexOf(".")));
-}
 
 /** What Claude Code has to trust. @param {Trust} trust */
 function showTrust({ from, pem, fingerprint, names, more }) {

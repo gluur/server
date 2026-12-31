@@ -398,6 +398,7 @@ const ASSETS: &[Asset] = assets! {
     "/acme.js" "acme.js" "text/javascript; charset=utf-8",
     "/codes.js" "codes.js" "text/javascript; charset=utf-8",
     "/dom.js" "dom.js" "text/javascript; charset=utf-8",
+    "/names.js" "names.js" "text/javascript; charset=utf-8",
     "/card.js" "card.js" "text/javascript; charset=utf-8",
     "/drive.js" "drive.js" "text/javascript; charset=utf-8",
     "/live.js" "live.js" "text/javascript; charset=utf-8",
