@@ -18,7 +18,7 @@ Gluur is open source, including the [video stack](#open-video-stack): on the Nan
 - **Updates:** the page tells you about a new version, and one button installs it. The device looks for one every day only when you allow it.
 - **Network:** settings for cable and Wi-Fi. A change that is not confirmed is undone.
 - **Name:** administrators can [give the device another name](notes/hostname.md) and with it another `.local` address, if the system around the server supports it.
-- **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the memory card as a drive](notes/usb-drive.md), on devices that can do it.
+- **USB drive:** an administrator can restart the device so that the computer at the USB port [gets the memory card as a drive](notes/usb-drive.md), on devices that can do it. That computer can then read and change everything on the card.
 - **Clock:** the page shows the time of the device and lets you [choose the time servers](notes/time.md), if the system around the server supports it. A device without a right clock can take the time from the browser of an administrator.
 - **Certificate:** the device makes its own, takes one that you upload, or gets one from [your own ACME server](notes/acme.md) and renews it.
 - **Factory reset:** administrators can [erase all settings](notes/reset.md), if the system around the server supports it.
@@ -29,7 +29,7 @@ The server uses HTTPS only. Plain HTTP on port 80 only leads there. Each part of
 
 The picture passes only open code on its way from the drivers to the browser, wherever the device allows that:
 
-| Part | NanoKVM Cube and PCIe | Raspberry Pi 4 and PiKVM |
+| Part | NanoKVM Cube, Lite, and PCIe | Raspberry Pi 4 and PiKVM |
 |---|---|---|
 | Firmware of the HDMI chip | Closed, stored in the chip | Depends on the HAT or capture stick |
 | Capture and encoder drivers | Open, in [`gluur/gluur`](https://github.com/gluur/gluur/tree/main/soc/sg200x) | Open, in Linux |
@@ -139,6 +139,8 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Power button | Not tried on a computer yet |
 | Network settings and Wi-Fi | Not tried on a device yet |
 | Passkeys | Not tried on a device yet |
+| Factory reset | Not tried on a device yet |
+| Certificate from an ACME server | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
 | Touch screen with colours | Works on a PicoKVM |
 | The memory card of a device with storage of its own | Not tried on a device yet |
