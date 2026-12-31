@@ -395,6 +395,10 @@ async fn links(control: Arc<UnixStream>, hub: mpsc::Sender<ToHub>, app: &App) ->
                 app.system.told(*state);
                 continue;
             }
+            Some(ToRole::Kept) => {
+                app.updates.kept();
+                continue;
+            }
             Some(ToRole::UsbSpeed(state)) => {
                 app.usb_speed.told(state);
                 continue;

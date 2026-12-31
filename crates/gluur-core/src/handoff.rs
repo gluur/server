@@ -62,6 +62,8 @@ pub enum ToRole {
     Fetch(OwnedFd),
     /// For the role that gets a certificate from the owner's ACME server, and for the web role: the way from one to the other.
     Acme(OwnedFd),
+    /// For the web role: it is stored that this version and this system stay, so nothing is on trial any more.
+    Kept,
 }
 
 /// From the web role.
@@ -147,6 +149,10 @@ pub fn send_to_role(to: impl AsFd, message: ToRole) -> io::Result<()> {
             rustix::net::send(to, &[7], flags)?;
             return Ok(());
         }
+        ToRole::Kept => {
+            rustix::net::send(to, &[18], flags)?;
+            return Ok(());
+        }
         ToRole::VideoStuck(is) => {
             rustix::net::send(to, &[5, u8::from(*is)], flags)?;
             return Ok(());
@@ -213,6 +219,7 @@ pub fn receive_in_role(from: impl AsFd) -> io::Result<Option<ToRole>> {
         (12, Some(fd)) => Ok(Some(ToRole::Look(fd))),
         (15, Some(fd)) => Ok(Some(ToRole::Fetch(fd))),
         (17, Some(fd)) => Ok(Some(ToRole::Acme(fd))),
+        (18, None) => Ok(Some(ToRole::Kept)),
         (14, None) => match std::str::from_utf8(&data[1..got.bytes]) {
             Ok(text) => Ok(Some(ToRole::Task(text.to_owned()))),
             Err(_) => bad("bad task"),
@@ -589,6 +596,15 @@ mod tests {
             rustix::net::send(&starter, bad, SendFlags::empty()).unwrap();
             assert!(receive_in_role(&role).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn that_a_trial_is_over_arrives() {
+        let (starter, role) = pair().unwrap();
+        send_to_role(&starter, ToRole::Kept).unwrap();
+        assert!(matches!(receive_in_role(&role), Ok(Some(ToRole::Kept))));
+        rustix::net::send(&starter, &[18, 1], SendFlags::empty()).unwrap();
+        assert!(receive_in_role(&role).is_err());
     }
 
     #[test]

@@ -27,7 +27,7 @@ the next start removes what is left. So there is never half a device.
 
 ## Who may do it
 
-Only administrators, with the password. A passkey is not enough, and programs with a token cannot. It is refused while an update is installed or on trial: the restart could bring back a system that does not know the wish.
+Only administrators, with the password. A passkey is not enough, and programs with a token cannot. It is refused while an update is installed or on trial: the restart could bring back a system that does not know the wish. The trial is over when the card has stored that the new one stays, see [system-updates.md](system-updates.md).
 
 As for all changes of the system, the starting process takes the wish from the web role without a password. So somebody who has taken over the web role can erase the settings. Such a person can already lock out everybody.
 

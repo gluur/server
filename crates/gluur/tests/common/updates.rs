@@ -89,7 +89,20 @@ pub struct Device {
 
 impl Device {
     pub fn start(trial: &str) -> Self {
-        Self::new(trial, None, None, "sim")
+        Self::new(trial, None, None, "sim", &[])
+    }
+
+    /// With more options, and with two systems or one.
+    pub fn with(two: bool, more: &[&str]) -> Self {
+        let card = two.then(|| Self::card("1.0.0"));
+        Self::new("60", card, None, "sim", more)
+    }
+
+    fn card(system: &str) -> Dir {
+        let card = Dir::new();
+        systems::make(&card.0, system, program()).unwrap();
+        systems::boot(&card.0).unwrap();
+        card
     }
 
     /// With two systems. The version of the first is 1.0.0.
@@ -112,13 +125,10 @@ impl Device {
     }
 
     fn with_card(trial: &str, site: Option<&str>, board: &str, system: &str) -> Self {
-        let card = Dir::new();
-        systems::make(&card.0, system, program()).unwrap();
-        systems::boot(&card.0).unwrap();
-        Self::new(trial, Some(card), site, board)
+        Self::new(trial, Some(Self::card(system)), site, board, &[])
     }
 
-    fn new(trial: &str, card: Option<Dir>, site: Option<&str>, board: &str) -> Self {
+    fn new(trial: &str, card: Option<Dir>, site: Option<&str>, board: &str, more: &[&str]) -> Self {
         let versions = Dir::new();
         let public =
             [0, 1].map(|n| -> String { public(n).iter().map(|b| format!("{b:02x}")).collect() });
@@ -143,6 +153,7 @@ impl Device {
         if let Some(s) = site {
             options.extend(["--look-instead", s]);
         }
+        options.extend(more);
         let mut program = PathBuf::from(PROGRAM);
         if let Some(c) = &card {
             options.extend(["--systems", c.0.to_str().unwrap()]);
@@ -254,6 +265,23 @@ impl Device {
         let options: Vec<_> = self.options.iter().map(String::as_str).collect();
         self.server
             .start_again(&systems::program_file(&card), &options);
+    }
+
+    /// Starts the server after its end. It gets ready only after `before`, because its port is taken until then.
+    pub fn starts_after(&mut self, before: impl FnOnce()) {
+        // The roles of a server that was killed end a moment later.
+        let port = eventually("the port is free", || {
+            std::net::TcpListener::bind(self.server.address).ok()
+        });
+        let program = match &self.card {
+            Some(c) => systems::program_file(&c.0),
+            None => PROGRAM.into(),
+        };
+        (self.server.child, self.server.output) = self.spawn(&program);
+        self.server.output.wait("start: the web role ended");
+        before();
+        drop(port);
+        self.server.output.wait("web: listening on https://");
     }
 
     /// Waits until this line was printed so often.

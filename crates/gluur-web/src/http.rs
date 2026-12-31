@@ -1585,7 +1585,7 @@ async fn open_drive(
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     // The system would not do it then, and only its log would say so.
     if app.updates.is_busy() {
-        let why = if app.updates.is_new() {
+        let why = if app.updates.is_on_trial() {
             "trial"
         } else {
             "busy"
@@ -1783,7 +1783,7 @@ async fn erase_settings(
     }
     app.auth.check(ends.remote.ip(), &who, b.password).await?;
     // A restart now would bring the version or the system before, and perhaps that one does not know this.
-    if app.updates.is_new() {
+    if app.updates.is_on_trial() {
         return Err(Refusal(StatusCode::CONFLICT, "trial", None));
     }
     let a = app.clone();

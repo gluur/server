@@ -68,6 +68,8 @@ pub struct Updates {
     fetch: Mutex<Option<Fetch>>,
     file: PathBuf,
     used: AtomicBool,
+    /// The version or the system goes away with a restart, because it is not stored yet that it stays.
+    trial: AtomicBool,
     /// While something is installed: how many percent of it are here.
     pub progress: watch::Sender<Option<u8>>,
     /// When the last update did not work.
@@ -110,6 +112,7 @@ impl Updates {
             wanted,
             step: Step::Failed("restart"),
         });
+        let trial = AtomicBool::new(info.trial || info.system_trial);
         let came_back = fetch.is_some() || info.failed.is_some() || info.system_failed.is_some();
         Updates {
             source: Mutex::new(None),
@@ -121,6 +124,7 @@ impl Updates {
             one: Arc::default(),
             role: Mutex::new(None),
             used: AtomicBool::new(false),
+            trial,
             progress: watch::channel(None).0,
             failed_at: Mutex::new(came_back.then(Instant::now)),
         }
@@ -137,9 +141,19 @@ impl Updates {
         }
     }
 
-    /// Whether this is the first start of this version or system after an update, or after going back.
+    /// Whether this is the first start of this version or system after an update, or after going back. That stays so until the server ends.
     pub fn is_new(&self) -> bool {
         self.info.trial || self.info.system_trial
+    }
+
+    /// It is stored that this version and this system stay. That we have asked for it is not enough: the card may refuse it.
+    pub fn kept(&self) {
+        self.trial.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether a restart now would bring the version or the system before.
+    pub fn is_on_trial(&self) -> bool {
+        self.trial.load(Ordering::Relaxed)
     }
 
     /// Somebody who is logged in has the page open. Only a person makes the system the kept one that runs because the kept one does not start.
@@ -152,7 +166,7 @@ impl Updates {
 
     /// Something is being installed, or what runs is still on trial. A restart of the device would be in the way.
     pub fn is_busy(&self) -> bool {
-        self.is_new() || self.one.try_lock().is_err()
+        self.is_on_trial() || self.one.try_lock().is_err()
     }
 
     /// Goes back to the version before. Everything ends a moment later.

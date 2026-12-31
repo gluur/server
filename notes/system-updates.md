@@ -13,6 +13,8 @@ it stays, and nobody has to log in. If not, the device restarts into the one bef
 **A clean start:** the server has read its settings and users, its HTTPS port is open, and it begins to serve the page. The web role says so at that moment (`Updates::started`), and the launcher stores
 that this version or system stays. The same counts for a system and for a server alone. Normally that is some seconds after the start of the server.
 
+- Until that is stored, a factory reset and opening the card as a USB drive are refused, because a restart would bring the one before. The launcher does not say when it has stored it, and an
+  older one never will. So the starting process looks at the card once a second and then tells the web role, which has no right to look itself.
 - Nothing else counts: no login, no network, no picture, no computer. A device without a network cable keeps its update too.
 - It goes back when the server ends during its start, when it is not ready within 3 minutes (`--trial-time`), or when the kernel or the system does not start. The guard outside of the
   server restarts the device after about 15 minutes, as the last resort.

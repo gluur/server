@@ -76,6 +76,21 @@ pub(crate) fn save(folder: &Path, name: &str, data: &impl Serialize) -> io::Resu
     File::open(folder)?.sync_all()
 }
 
+/// Whether it is stored that this version stays, for other processes than the one that writes here. An error counts as no.
+pub fn is_kept(folder: &Path, version: Version) -> bool {
+    let read = || -> io::Result<bool> {
+        let state = fs::read(folder.join(STATE))?;
+        let state: State = toml::from_slice(&state).map_err(io::Error::other)?;
+        if state.trial.is_some() || state.kept != Some(version) {
+            return Ok(false);
+        }
+        // The new file has its name before the card has stored that. See `save`.
+        File::open(folder)?.sync_all()?;
+        Ok(true)
+    };
+    read().unwrap_or(false)
+}
+
 impl Versions {
     /// Without a state, or with one that nobody can read, the version of the system image counts. A folder that cannot be used must not keep
     /// the server from starting.
@@ -413,5 +428,12 @@ mod tests {
         fs::create_dir(dir.0.join("state.new")).unwrap();
         assert!(vs.keep().is_err());
         assert!(vs.state.trial.is_some(), "it can still be kept later");
+        assert!(!is_kept(&dir.0, v("1.0.0")));
+        fs::remove_dir(dir.0.join("state.new")).unwrap();
+        vs.keep().unwrap();
+        assert!(is_kept(&dir.0, v("1.0.0")));
+        assert!(!is_kept(&dir.0, v("1.0.1")));
+        fs::write(dir.0.join(STATE), "damaged").unwrap();
+        assert!(!is_kept(&dir.0, v("1.0.0")));
     }
 }

@@ -176,13 +176,17 @@ impl Systems {
     /// The process that starts the versions and the one that hands out the places both change the notes, and each must see what the other one
     /// did. An error: the other one does not let go in time. Without this file, the notes cannot be stored either.
     fn lock(&self) -> io::Result<Option<File>> {
+        self.lock_within(PATIENCE)
+    }
+
+    fn lock_within(&self, patience: Duration) -> io::Result<Option<File>> {
         let mut o = std::fs::OpenOptions::new();
         // Who can open it can also hold it, so no role may do that.
         let f = o.write(true).create(true).truncate(false).mode(0o600);
         let Ok(f) = f.open(self.folder.join("systems.lock")) else {
             return Ok(None);
         };
-        let end = Instant::now() + PATIENCE;
+        let end = Instant::now() + patience;
         loop {
             match rustix::fs::flock(&f, FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => return Ok(Some(f)),
@@ -217,6 +221,16 @@ impl Systems {
         // With a damaged mark the boot loader may have started the new one without knowing that this is a trial. Nobody knows whether it was
         // kept, and then it is safe to say that it was not.
         tried && self.board.mark().map_or(true, |m| m.kept != s.running)
+    }
+
+    /// Whether the card has stored that this system stays, for other processes than the one that stores it. While that one is at it, and when nobody
+    /// can say it, this is `false`.
+    pub fn is_kept(&self) -> bool {
+        // `keep` can still take back what it has just written.
+        let Ok(Some(_lock)) = self.lock_within(Duration::ZERO) else {
+            return false;
+        };
+        !self.is_on_trial(&self.notes())
     }
 
     /// Whether this one runs only because the kept one does not start, and nobody has used it yet.
@@ -710,7 +724,15 @@ mod tests {
         assert_eq!(status.before, Some(v("1.0.0")));
         assert!(status.trial.unwrap() > TIME - Duration::from_secs(5));
         assert_eq!(s.versions(), c.notes.0.join("b"));
+        cut_power_after(Some(0));
+        assert!(s.keep().is_err());
+        cut_power_after(None);
+        assert!(!c.systems().is_kept());
         s.keep().unwrap();
+        let busy = s.lock().unwrap();
+        assert!(!c.systems().is_kept(), "it may not be over yet");
+        drop(busy);
+        assert!(c.systems().is_kept());
         s.keep().unwrap();
         for _ in 0..3 {
             let status = c.start().1;

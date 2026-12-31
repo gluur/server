@@ -15,6 +15,7 @@ use gluur_update::link::{self, Info, Report, Wish};
 use gluur_update::package::Problem;
 use gluur_update::releases::Wanted;
 use gluur_update::systems::Systems;
+use gluur_update::versions;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::SendFlags;
 
@@ -469,6 +470,51 @@ impl Stuck {
     }
 }
 
+/// Whether a restart would bring the version or the system before. The launcher stores that they stay, but it does not say when that is done, and
+/// it can be older than this. So we look at what is stored, and tell the web role, which cannot do that.
+struct Trial {
+    is: bool,
+    told: bool,
+    next: Instant,
+}
+
+/// How often to look.
+const LOOK: Duration = Duration::from_secs(1);
+
+impl Trial {
+    fn new(info: &Info) -> Self {
+        Trial {
+            is: info.trial || info.system_trial,
+            told: false,
+            next: Instant::now(),
+        }
+    }
+
+    fn work(&mut self, options: &Options, systems: Option<&Systems>) {
+        if !self.is || Instant::now() < self.next {
+            return;
+        }
+        self.next = Instant::now() + LOOK;
+        let info = &options.info;
+        let folder = systems.map(Systems::versions);
+        let folder = folder.as_deref().or(options.versions.as_deref());
+        let version = !info.trial || folder.is_some_and(|f| versions::is_kept(f, info.version));
+        let system = !info.system_trial || systems.is_some_and(Systems::is_kept);
+        self.is = !(version && system);
+    }
+
+    /// Until it has arrived the web role says that the trial goes on, and that is safe.
+    fn tell(&mut self, web: &Running, new: bool) {
+        self.told &= !new;
+        if !self.is
+            && !self.told
+            && let Some((_, control)) = &web.running
+        {
+            self.told = handoff::send_to_role(control, ToRole::Kept).is_ok();
+        }
+    }
+}
+
 /// The process that installs an update, and what follows from that.
 struct Updating<'a> {
     launcher: Option<&'a OwnedFd>,
@@ -894,6 +940,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
     };
     let mut speed = UsbSpeed::new(options);
     let mut stuck = Stuck::default();
+    let mut trial = Trial::new(&options.info);
     let mut looking = Looking::default();
     let mut fetching = Fetching::default();
     let mut certifying = Certifying::default();
@@ -914,6 +961,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
         }
         let mut new = [false; NAMES.len()];
         updating.work(options)?;
+        trial.work(options, updating.systems.as_ref());
         looking.work()?;
         fetching.work(options);
         certifying.work();
@@ -959,6 +1007,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
             }
         }
         stuck.tell(&roles[WEB], new[WEB]);
+        trial.tell(&roles[WEB], new[WEB]);
         if let Some(system) = &mut system {
             if new[WEB] {
                 roles[WEB].give(system.first());
@@ -1088,9 +1137,7 @@ pub fn run(options: &Options, info: Info, launcher: Option<OwnedFd>) -> io::Resu
                 // A restart now could bring a system that does not know what to erase, or that is only half there.
                 Some(s)
                     if matches!(change, Change::Reset { .. })
-                        && (updating.is_busy()
-                            || options.info.trial
-                            || options.info.system_trial) =>
+                        && (updating.is_busy() || trial.is) =>
                 {
                     s.refuse("there is an update, or it is on trial");
                 }
