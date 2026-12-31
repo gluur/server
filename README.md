@@ -89,7 +89,7 @@ The simulator records what it receives in `/tmp/gluur/sim`: `sim-input.log` for 
 | NanoKVM Lite | `nanokvm-lite` | The same. It has no power buttons and no screen |
 | PiKVM V3 and V4 (experimental, never tried) | `pikvm-v3`, `pikvm-v4-mini`, or `pikvm-v4-plus` | Another SD card with a 64-bit system. See [Gluur on a PiKVM](notes/pikvm.md) |
 | Raspberry Pi 4 (experimental) | `raspberry-pi` | A system with 64 bits, and an HDMI HAT or a USB capture stick |
-| JetKVM and Luckfox PicoKVM (in development, never tried on a JetKVM) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
+| JetKVM and Luckfox PicoKVM (in development) | `jetkvm` or `picokvm` | The system from [`gluur/gluur`](https://github.com/gluur/gluur). See [the notes](notes/boards.md#jetkvm-and-luckfox-picokvm) |
 | GL.iNet Comet PoE (in development, never tried) | `comet-poe` | A Linux system with open drivers for the video. See [the notes](notes/boards.md#glinet-comet-poe) |
 
 No HDMI HAT, capture stick, or power button has been tested with the Raspberry Pi yet. See [Adding a board, and the Raspberry Pi](notes/boards.md#raspberry-pi).
@@ -143,8 +143,8 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Factory reset | Not tried on a device yet |
 | Certificate from an ACME server | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
-| Touch screen with colours | Works on the PicoKVM. Not tried on the JetKVM yet |
-| Virtual drive images on the memory card of a JetKVM or PicoKVM | Not tried on a device yet |
+| Touch screen with colours | Works on the PicoKVM and the JetKVM |
+| Virtual drive on a JetKVM or PicoKVM | Works on the JetKVM. Not tried on the PicoKVM yet |
 
 The automatic tests cover all of these with simulated parts.
 
