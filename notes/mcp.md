@@ -11,11 +11,26 @@ It is `POST /mcp` in the web role. How an agent should use it is in [skills/gluu
 - A token belongs to the user who made it, with the own password. It does what this user may do **at that moment**, but never "manage users", and there is no tool for users, tokens, passwords, the network,
   the certificate or updates. So a stolen token cannot make itself stay. To allow an agent less than oneself, one makes a user for it.
 - A token counts only in the header `Authorization`, only for `/mcp`. The API of the page does not take tokens, and `/mcp` does not take the login of a browser.
-- It ends at its date, when it is removed, when its user is deleted or turned off, when an administrator gives the user a new password, and with `[admin]` on the card (`import.md`). The own change of the
-  password keeps tokens, as it keeps passkeys. What the token was doing ends at that moment too: keys come up, control is free.
+- It ends at its date, when it is removed, when its user is deleted or turned off, when an administrator gives the user a new password, and with `[admin]` on the card (`import.md`). When users change their own password, the
+  page removes their tokens and passkeys too, unless they turn that off. What the token was doing ends at that moment too: keys come up, control is free.
 - If the clock is certainly wrong (before December 2026), tokens with a date do not work, and none can be made. Tokens without a date work.
 - A version from before the tokens does not read an `auth.toml` that has some. There is no such release.
 - 16 for each user. When a token was last used is known only since the start, so that not each use writes to the card.
+
+## The certificate
+
+Programs refuse a certificate that the device made itself. Under the tokens the page has the file that a program must trust, its SHA-256 fingerprint and the steps for Claude Code. Everybody who may make a token sees them. `GET /api/tokens` has it in `trust`:
+
+| `from` | `pem` and `fingerprint` |
+|---|---|
+| `device` | the certificate that the device made. The steps are needed again when it makes a new one |
+| `acme` | the root certificate of the owner's ACME server. New certificates need no new steps. Some servers sign with another root than the one of their own certificate. The device looks whether its certificate comes from this root, and if not, there is no file, and the page says that the person must get the right one from the server |
+| `owner` | the certificate that the owner gave, if nobody else signed it. Otherwise `null`: the device does not know the root |
+
+The key is never there. The fingerprint comes over the same connection as the page, so it proves something only in a network that one trusts, or when it is compared with the one in the log of the device.
+The page also warns when the certificate is not for the address in the browser, because the command has that address.
+
+Tried on 2026-12-30 with Claude Code 2.1.352 on macOS: `NODE_EXTRA_CA_CERTS` works in the shell and in `env` of `settings.json`. A path that begins with `~` does not work, and neither does an address that is not in the certificate.
 
 ## Off until somebody turns it on
 

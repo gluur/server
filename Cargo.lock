@@ -853,6 +853,7 @@ dependencies = [
  "board-sim",
  "board-v4l2",
  "futures-util",
+ "gluur-acme",
  "gluur-client",
  "gluur-core",
  "gluur-look",
@@ -877,6 +878,21 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+]
+
+[[package]]
+name = "gluur-acme"
+version = "0.1.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "gluur-core",
+ "gluur-look",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "x509-cert",
 ]
 
 [[package]]
@@ -1011,6 +1027,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "getrandom 0.3.4",
+ "gluur-acme",
  "gluur-core",
  "gluur-rtc",
  "gluur-update",

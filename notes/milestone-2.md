@@ -16,7 +16,7 @@ What it changes outside the folder: the state of the video drivers, which it tak
 receiver (value 3). It removes an encoder and memory pools that a killed process left behind. It does not touch GPIO, I2C, the
 watchdog, USB or flash. The HDMI bridge must already be running, and the source must send 1920x1080, or the size that `--size` says.
 
-Tested without hardware: every argument is compared with the bytes that nanokvm-go makes; a simulated kernel checks the order of the
+Tested without hardware: every argument is compared with the bytes that another program of ours makes; a simulated kernel checks the order of the
 calls, leftovers of a killed process, and that a failure at any step leaves nothing behind.
 
 Result on the PCIe card (2026-12-25, fresh boot): passed. First picture after 78 ms, 29.9 pictures/s, longest gap 38 ms, a complete
@@ -89,7 +89,7 @@ The engine and groups are on by default; `--engine off` and `--groups off` switc
 
 Today the web role then reads slower from the video role, whose write waits, so the encoder makes fewer pictures for everybody. The
 delay is limited by what fits in the socket between them. A viewer whose packets wait for more than 500 ms loses them and gets a new
-complete picture. This is about the processor; for one slow network see "A viewer with a slow network". Planned: lower the bit rate of
+complete picture. This is about the processor; for one slow network see "A viewer with a slow network". Not done: lower the bit rate of
 the encoder, for all viewers.
 
 `gluur-peep` writes the "extra delay": how much longer a picture was on its way than the fastest picture of the same test. The real
@@ -131,18 +131,18 @@ not known. The requests to the drivers and their order were the same as in the t
 the encoder stayed open from the start until the process ended, and the counters in `/proc/cvitek/vi_dbg` were opened once and read only
 after the start. The own user, folder and filter were new too.
 
-A likely explanation, not proven (`nanokvm-go/specs/s6-capture-stop.md`, 3, and `s7-encoder-node.md`, 2 and 3): the encoder's driver
+A likely explanation, not proven: the encoder's driver
 reads its firmware for each new encoder, in the root folder of the calling process. The video role was already in its empty folder, so its
 first encoder must have failed. The role then ended, and capture stopped moments after its start, perhaps during the first picture. A stop
 at that moment does not wait for the picture, and that may be able to stall the chip.
 
-These two specs replace what the kernel side told us before. Most of what they say was read in the driver's source and not tested. What we
+This replaces what we thought before. Most of it was read in the driver's source and not tested. What we
 do now:
 
 - The video role's folder has a copy of the firmware, which only root can change. Without a readable firmware capture does not start.
-- Before capture stops, the role waits for the first complete picture, 2 s at most, also when something else failed (s6, 5.1). A picture
+- Before capture stops, the role waits for the first complete picture, 2 s at most, also when something else failed. A picture
   from the encoder shows it, or the counter `VIPreFECh0Cnt`. That counter is read once before the start, so the role starts 1 s later.
-- Capture is stopped once for each start. Only the clean-up after a killed process may do it a second time (s6, 5.5).
+- Capture is stopped once for each start. Only the clean-up after a killed process may do it a second time.
 - The capture device closes last, 200 ms after the others, and after the last read of the counters. It is opened anew for each start.
 - After an error of the encoder capture goes on, and the next try comes after 2 s, then later each time.
 - The video role ignores the usual signals, and waits for a picture at most 1 s at a time. A system call that the filter refuses fails
@@ -150,21 +150,21 @@ do now:
 - The encoder's device stays open, and a second encoder is created on it. That this works was only read. Step 2 tests it; if it fails, the
   device has to be opened for each encoder, and the role needs a way to do that without its rights.
 
-Not done: creating the encoder before capture starts (s6, 5.2, allowed but untested). A crash of the video role still closes the capture
+Not done: creating the encoder before capture starts (allowed but untested). A crash of the video role still closes the capture
 device without the wait.
 
 `tools/card-steps.sh` now does one new thing at a time, and each step is on the disk before it is done. Since then the video role closes
-the encoder's device before the memory pools go away, as the spec says (6.2). Whether that matters is not known.
+the encoder's device before the memory pools go away. Whether that matters is not known.
 
 ## Picture size from the HDMI bridge
 
 `crates/board-sg2002/src/bridge.rs` asks the bridge whether there is a signal and how large the picture is, following
-`nanokvm-go/specs/s3-bridge.md`. Tested against a simulated bridge that accepts only what the spec lists; never tried on hardware.
+our description of the bridge. Tested against a simulated bridge that accepts only what this description lists; never tried on hardware.
 `gluur test-bridge` does it once. The server does not use it yet, for three reasons:
 
-- The spec allows access only to the variant `ux`, and no register of that variant has been observed yet. On `c`, `d` and `ue` even
-  reading is forbidden, so there the size stays unknown until the spec allows more.
-- Capture of another size than 1920x1080 has never worked in our tests (video-interface.md, 5.8).
+- This description allows access only to the variant `ux`, and no register of that variant has been observed yet. On `c`, `d` and `ue` even
+  reading is forbidden, so there the size stays unknown until it allows more.
+- Capture of another size than 1920x1080 has never worked in our tests.
 - A new size means to stop and start capture, and that waits for the result of the split test.
 
 We leave out one optional write that the stock software does (register 0x10, "watchdog" of the bridge). Whether that matters is open.

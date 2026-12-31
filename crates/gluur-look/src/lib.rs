@@ -10,7 +10,7 @@
 //! The requests have no version of this device, no number of it, and not even the name of this program. Each one needs one connection, and ends
 //! after one answer. Nothing that comes from a site can lead to another connection of the same process.
 
-mod dns;
+pub mod dns;
 
 use std::fmt;
 use std::io::{self, Read, Write};

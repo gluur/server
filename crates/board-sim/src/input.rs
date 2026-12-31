@@ -13,6 +13,7 @@ use gluur_core::power::{Button, Computer, Locks, Usb};
 /// Records all input and passes it on to the simulated screen.
 pub struct SimInput {
     record: File,
+    keys: File,
     socket: UnixDatagram,
     screen: PathBuf,
     computer: File,
@@ -20,23 +21,43 @@ pub struct SimInput {
     lights: File,
     /// These are on now.
     on: u8,
-    /// The keys that are down.
-    down: [u8; 6],
+    /// The keys that are down, and since when.
+    down: Vec<(u8, Instant)>,
 }
 
 impl SimInput {
-    pub(crate) fn new(record: &Path, screen: PathBuf, computer: &Path) -> io::Result<Self> {
+    pub(crate) fn new(
+        record: &Path,
+        keys: &Path,
+        screen: PathBuf,
+        computer: &Path,
+    ) -> io::Result<Self> {
         let socket = UnixDatagram::unbound()?;
         socket.set_nonblocking(true)?;
         Ok(SimInput {
             record: File::create(record)?,
+            keys: File::create(keys)?,
             socket,
             screen,
             computer: open_computer(computer)?,
             lights: open_computer(&computer.with_file_name("sim-lights"))?,
             on: 0,
-            down: [0; 6],
+            down: Vec::new(),
         })
+    }
+
+    /// These are all that are down now.
+    fn hold(&mut self, keys: &[u8], now: Instant) -> io::Result<()> {
+        for (k, since) in self.down.extract_if(.., |(k, _)| !keys.contains(k)) {
+            let time = now.saturating_duration_since(since);
+            writeln!(self.keys, "{k:02x} {}", time.as_millis())?;
+        }
+        for k in keys.iter().filter(|k| **k != 0) {
+            if !self.down.iter().any(|(d, _)| d == k) {
+                self.down.push((*k, now));
+            }
+        }
+        Ok(())
     }
 
     fn lights_are(&self, word: &[u8; 3]) -> bool {
@@ -46,7 +67,7 @@ impl SimInput {
 }
 
 impl InputSink for SimInput {
-    fn send(&mut self, event: &ToInput, _: Instant) -> io::Result<()> {
+    fn send(&mut self, event: &ToInput, now: Instant) -> io::Result<()> {
         if self.usb() == Some(Usb::Asleep) {
             // As with a real one, the key that wakes it does not arrive.
             let mut state = [0; 3];
@@ -58,14 +79,17 @@ impl InputSink for SimInput {
             return Ok(());
         }
         match event {
-            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys }
+            | ToInput::Typed {
+                modifiers, keys, ..
+            } => {
                 for (key, light) in [(0x53, 1), (0x39, 2), (0x47, 4)] {
-                    if keys.contains(&key) && !self.down.contains(&key) && !self.lights_are(b"bad")
-                    {
+                    let new = keys.contains(&key) && !self.down.iter().any(|(k, _)| *k == key);
+                    if new && !self.lights_are(b"bad") {
                         self.on ^= light;
                     }
                 }
-                self.down = *keys;
+                self.hold(keys, now)?;
                 write!(self.record, "keyboard {modifiers:02x}")?;
                 for k in keys.iter().filter(|k| **k != 0) {
                     write!(self.record, " {k:02x}")?;
@@ -86,7 +110,10 @@ impl InputSink for SimInput {
                 dy,
                 wheel,
             } => writeln!(self.record, "move {buttons:02x} {dx} {dy} {wheel}")?,
-            ToInput::Release => writeln!(self.record, "release")?,
+            ToInput::Release | ToInput::Silent => {
+                self.hold(&[], now)?;
+                writeln!(self.record, "release")?
+            }
             ToInput::Press(_) => return Ok(()),
         }
         let mut bytes = Vec::new();

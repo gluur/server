@@ -77,7 +77,10 @@ impl Screen {
     pub fn input(&mut self, event: &ToInput) {
         let (width, height) = (self.picture.width, self.picture.height);
         match event {
-            ToInput::Keyboard { modifiers, keys } | ToInput::Typed { modifiers, keys } => {
+            ToInput::Keyboard { modifiers, keys }
+            | ToInput::Typed {
+                modifiers, keys, ..
+            } => {
                 let old = std::mem::replace(&mut self.keys, *keys);
                 self.modifiers = *modifiers;
                 for k in keys.iter().filter(|k| **k != 0 && !old.contains(k)) {
@@ -110,7 +113,7 @@ impl Screen {
                 let (x, y) = self.pointer;
                 self.pointer = (go(x, *dx, width), go(y, *dy, height));
             }
-            ToInput::Release => {
+            ToInput::Release | ToInput::Silent => {
                 self.keys = [0; 6];
                 self.modifiers = 0;
                 self.buttons = 0;

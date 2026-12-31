@@ -2,6 +2,7 @@
 // The screens of the page.
 
 import { call, duration, problem } from "./api.js";
+import { sendAcme, showAcme } from "./acme.js";
 import { Board } from "./board.js";
 import { showMouse } from "./mouse.js";
 import { showPanel } from "./screen.js";
@@ -9,7 +10,7 @@ import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
-import { followCard, setCardRestart } from "./card.js";
+import { eraseCard, followCard, setCardRestart } from "./card.js";
 import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
@@ -21,6 +22,7 @@ import { addPasskey, obstacle, passkeyForm, passkeyLogin, showPasskeys } from ".
 import { openSettings, route, setSettings } from "./settings.js";
 import { explain, goBack, hasArrived, hasFailed, install, installNew, later, lookNow, openUpdate, refreshNews, remember, restarted, setLook, setReader, setRestart, showVersion } from "./update.js";
 import { saveHostname, showHostname } from "./hostname.js";
+import { eraseSettings, showReset } from "./reset.js";
 import { openUsbDrive, setDriveRestart, showUsbDrive } from "./usb-drive.js";
 import { showUsbSpeed } from "./usb-speed.js";
 import { showSsh, sshAddKeys, sshOff, sshOn, sshRemoveKey, sshTake } from "./ssh.js";
@@ -617,6 +619,7 @@ function loadSettings() {
   else showSsh(false);
   showHostname(isAdministrator());
   showUsbDrive(isAdministrator());
+  showReset(isAdministrator());
   closeUser();
   openUpdate("");
   if (may("updates")) showVersion();
@@ -777,14 +780,18 @@ async function showCertificate() {
     ? "Browsers show no warning when they trust it and it is for the name in the address bar."
     : `This device made its own certificate, so browsers show a warning. ${isAdministrator() ? "If you have one for the name of this device, choose it here." : "An administrator can choose another one."}`;
   get("certificate-renewed", HTMLElement).hidden = !r.data.renewed;
-  get("certificate-title", HTMLElement).textContent = r.data.own ? "Your own certificate" : "Made by this device";
+  get("certificate-title", HTMLElement).textContent = r.data.acme ? "From your ACME server" : r.data.own ? "Your own certificate" : "Made by this device";
   showCertificateAbout(r.data.about);
+  // It has a short life, and the device gets the next one by itself. What is wrong with that stands below.
+  if (r.data.acme) get("certificate-late", HTMLElement).textContent = "";
+  get("certificate-reset-acme", HTMLElement).hidden = true;
   // A new line begins only after a colon, and copying gives exactly the fingerprint.
   const pairs = String(r.data.fingerprint).split(/(?<=:)/);
   get("certificate-print", HTMLElement).replaceChildren(...pairs.flatMap((pair) => [pair, document.createElement("wbr")]));
   // Everybody with the permission for the settings sees it.
   get("certificate-new", HTMLElement).hidden = !isAdministrator();
   get("certificate-remove", HTMLElement).hidden = !r.data.own || !isAdministrator();
+  showAcme(isAdministrator());
 }
 
 /** One of the two forms, or none. @param {"certificate" | "certificate-reset" | ""} which */
@@ -817,6 +824,8 @@ onSubmit(get("certificate", HTMLFormElement), async () => {
   const text = (await Promise.all(files.map((f) => f.text()))).join("\n");
   return newCertificate(await call("POST", "/api/certificate", { text, password: value("certificate-password") }));
 });
+
+onSubmit(get("acme", HTMLFormElement), () => sendAcme(value("acme-password")));
 
 onSubmit(get("certificate-reset", HTMLFormElement), async () =>
   newCertificate(await call("POST", "/api/certificate/reset", { password: value("certificate-reset-password") })));
@@ -910,11 +919,23 @@ onSubmit(get("agents-allow", HTMLFormElement), () => letIn(true, value("agents-p
 onSubmit(get("agents-off", HTMLFormElement), () => letIn(false, ""));
 onSubmit(get("token", HTMLFormElement), () => addToken(may("settings")));
 onSubmit(get("user", HTMLFormElement), sendUser);
+onSubmit(get("reset-form", HTMLFormElement), async () => {
+  const text = await eraseSettings(value("reset-password"));
+  if (text) return text;
+  get("restart-title", HTMLElement).textContent = "The device erases its settings\u2026";
+  get("restart-text", HTMLElement).textContent = "It restarts for that, which takes one or two minutes. Then load this page again and make the new administrator. The device has a new certificate, so your browser warns. If the page does not come, look for the address of the device on its screen or in your router.";
+  get("restart-bar", HTMLElement).hidden = true;
+  get("restart-button", HTMLElement).hidden = false;
+  // It must not look for the device by itself: until the restart the old page still answers.
+  show(restart);
+  return "";
+});
 onSubmit(get("hostname-form", HTMLFormElement), async () => {
   const said = await saveHostname(value("hostname-password"));
   if (said === null) showCertificate();
   return said;
 });
+onSubmit(get("memory-form", HTMLFormElement), () => eraseCard(value("memory-password")));
 onSubmit(get("usb-drive-form", HTMLFormElement), () => openUsbDrive(value("usb-drive-password")));
 onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
 onSubmit(get("ssh-off", HTMLFormElement), sshOff);

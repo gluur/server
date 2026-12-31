@@ -207,6 +207,23 @@ async fn the_router_is_asked_unless_somebody_says_no() {
     assert_eq!(d.read("system/time-dhcp").as_deref(), Some("on\n"));
 }
 
+/// As after an update from a version that did not know the file for this.
+#[tokio::test]
+async fn servers_that_somebody_chose_earlier_stay_the_only_ones() {
+    for (text, dhcp) in [
+        ("ntp on\nserver ntp.example.org\n", false),
+        ("ntp on\n", true),
+    ] {
+        let d = Device::prepared(|dir| {
+            fs::write(dir.join("gluur-time"), "state waiting\n").unwrap();
+            fs::create_dir_all(dir.join("system")).unwrap();
+            fs::write(dir.join("system/time"), text).unwrap();
+        });
+        let mut c = d.server.owner().await;
+        assert_eq!(time(&mut c).await["dhcp"], dhcp, "{text}");
+    }
+}
+
 /// Logs in as the page does, from a computer whose clock is so many seconds later.
 async fn log_in(server: &Server, later: i64) -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();

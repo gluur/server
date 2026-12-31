@@ -115,9 +115,8 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
 
 ## Real displays
 
-- **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked, says the owner. For that the picture is turned round, unlike in `s10-display-and-key.md`: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This is the default since then, and the display works with the image of 0.1.0-rc.6.
-- **PicoKVM (2026-12-29):** the picture was upright and its colours right, and touching and swiping worked, says the owner.
-- **JetKVM and PicoKVM:** nobody has run this on a JetKVM. What we know is from their own software:
+- **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked. For that the picture is turned round: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This is the default since then, and the display works with the image of 0.1.0-rc.6.
+- **JetKVM and PicoKVM:** the screen works on a PicoKVM (2026-12-29): upright, the right colours, and touching and swiping work. Nobody has run this on a JetKVM. These facts are from their own software:
 
   | | JetKVM | PicoKVM |
   |---|---|---|
@@ -127,4 +126,4 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
   | Source | `jetkvm/rv1106-system`, `jetkvm/kvm` | device tree and kernel in Luckfox's system 0.1.10, `LuckfoxTECH/kvm` |
 
   The server takes the size from `/dev/fb0`, and turns a square picture by 180 degrees and another one by 270. `--screen-upside-down on` adds half a turn. The direction of the touch panel is that of the glass; for the JetKVM that is assumed.
-- **NanoKVM Cube (2026-12-29):** the picture was upright with the settings that the server has for it, 128x64 pixels at address `0x3d`, says the owner. The buttons PWR and RST changed nothing that Linux can read. Nobody has pressed the key `gpio-keys` 431 on one yet.
+- **NanoKVM Cube (2026-12-29):** the picture was upright with the settings that the server has for it, 128x64 pixels at address `0x3d`. The buttons PWR and RST changed nothing that Linux can read. Nobody has pressed the key `gpio-keys` 431 on one yet.

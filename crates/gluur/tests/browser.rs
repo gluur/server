@@ -2,9 +2,13 @@
 //! `GLUUR_BROWSER=/path/to/chromium cargo test -p gluur --test browser -- --ignored`
 //! With `GLUUR_PICTURES=<folder>` the tests also store pictures of the screens.
 
+#[path = "common/ca.rs"]
+mod ca;
 mod common;
 #[path = "common/device.rs"]
 mod device;
+#[path = "common/hands.rs"]
+mod hands;
 #[path = "common/site.rs"]
 mod site;
 #[path = "common/updates.rs"]
@@ -17,6 +21,9 @@ use base64::Engine;
 use common::{Dir, Output, PASSWORD, Server, a_moment, code_of, eventually, lines};
 use device::Device;
 use futures_util::{SinkExt, StreamExt};
+use gluur_client::weak::{Link, Weak};
+use gluur_core::random::Random;
+use hands::{Act, CTRL, Script, TEXT, Z, check_everything, everything, got};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -799,6 +806,221 @@ async fn when_webrtc_needs_long_the_picture_comes_the_other_way_until_then() {
     t.no_errors(&[]);
 }
 
+/// The device lets go of a key that is not proved to be held, see `Grip` in gluur-core.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn the_page_says_how_long_a_key_has_been_down() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    // Two keys at different times, then the page is held up, as by a large picture.
+    let code = "import('/input.js').then(async ({ InputSender }) => {
+        const all = []; const start = performance.now();
+        const s = new InputSender(document.createElement('div'), (d) => all.push([performance.now() - start, ...d]), () => ({ width: 1, height: 1 }), () => {});
+        const e = (type, code) => s.key(new KeyboardEvent(type, { code }), type === 'keydown');
+        const wait = (ms) => new Promise((go) => setTimeout(go, ms));
+        e('keydown', 'KeyA'); await wait(70); e('keydown', 'KeyB'); await wait(400);
+        const before = all.length;
+        e('keyup', 'KeyA'); e('keyup', 'KeyB'); e('keydown', 'KeyC');
+        while (performance.now() - start < 1000);
+        await wait(1); s.report(); e('keyup', 'KeyC');
+        await wait(150);
+        const keys = all.length;
+        s.buttons = 1; await wait(1300); s.buttons = 0;
+        return [before, all.splice(0, keys), all.length];
+    })";
+    let r = t.js(code).await;
+    let before = r[0].as_u64().unwrap() as usize;
+    let all: Vec<Vec<f64>> = serde_json::from_value(r[1].clone()).unwrap();
+    for w in all[..before].windows(2) {
+        assert!(w[1][0] - w[0][0] < 90.0, "too long without a word: {all:?}");
+    }
+    let mut starts = [None; 2];
+    for m in &all[..before] {
+        assert_eq!((m.len(), m[1]), (15, 7.0));
+        for (i, start) in starts.iter_mut().enumerate() {
+            if m[3 + i] != 0.0 {
+                let real = m[0] - *start.get_or_insert(m[0]);
+                let says = m[9 + i] * 4.0;
+                assert!(says == 1020.0 || (real - says).abs() < 10.0, "{all:?}");
+            }
+        }
+    }
+    for start in starts.map(Option::unwrap) {
+        // The device waits for this one until 230 ms.
+        let proof = |m: &&Vec<f64>| (180.0..220.0).contains(&(m[0] - start));
+        assert!(all[..before].iter().any(|m| proof(&m)), "{all:?}");
+    }
+    // Maybe it went up meanwhile, and the browser did not say it yet.
+    let c = all.iter().rfind(|m| m[3] == 6.0).unwrap();
+    assert!(c[9] * 4.0 <= 200.0, "{all:?}");
+    assert_eq!(all.last().unwrap()[3], 0.0, "it goes on without a key");
+    // After 3 s without it the device lets go of a button, and the network can be silent for 2 s.
+    assert!(r[2].as_u64() >= Some(2), "{r}");
+
+    // On the computer a held key is down all the time.
+    t.click("#stage").await;
+    let from = server.typed().len();
+    t.key("rawKeyDown", "KeyA", "a", 0).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    t.key("keyUp", "KeyA", "a", 0).await;
+    a_moment().await;
+    let mut keys = server.typed().split_off(from);
+    assert!(keys.len() > 15, "{keys:?}");
+    keys.retain(|l| l.starts_with("keyboard"));
+    keys.dedup();
+    assert_eq!(keys, ["keyboard 00 04", "keyboard 00"]);
+    t.no_errors(&[]);
+}
+
+/// Does all this with the keyboard and the mouse of the browser.
+async fn play(t: &mut Tab, script: &Script, buttons: &mut u32) {
+    let stage = "(() => { const b = document.querySelector('#stage').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()";
+    let stage: [f64; 4] = serde_json::from_value(t.js(stage).await).unwrap();
+    let (mut at, mut modifiers) = (json!([0, 0]), 0);
+    let start = Instant::now();
+    for (time, act) in script.sorted() {
+        let time = start + Duration::from_millis(time);
+        tokio::time::sleep_until(time.into()).await;
+        match act {
+            Act::Key(key, down) => {
+                let kind = if down { "rawKeyDown" } else { "keyUp" };
+                let (code, name) = match key {
+                    0x2c => ("Space".into(), " ".into()),
+                    k => {
+                        let c = char::from(b'A' + k - 4);
+                        (format!("Key{c}"), c.to_ascii_lowercase().to_string())
+                    }
+                };
+                t.key(kind, &code, &name, modifiers).await;
+            }
+            Act::Modifier(bit, down) => {
+                let kind = if down { "rawKeyDown" } else { "keyUp" };
+                let (code, name, is) = if bit == CTRL {
+                    ("ControlLeft", "Control", 2)
+                } else {
+                    ("ShiftLeft", "Shift", 8)
+                };
+                modifiers = modifiers & !is | if down { is } else { 0 };
+                t.key(kind, code, name, modifiers).await;
+            }
+            Act::Move(x, y) => {
+                at = json!([
+                    stage[0] + stage[2] * f64::from(x) / 1280.0,
+                    stage[1] + stage[3] * f64::from(y) / 720.0
+                ]);
+                t.mouse("mouseMoved", &at, *buttons).await;
+            }
+            Act::Button(down) => {
+                *buttons = down.into();
+                let kind = if down {
+                    "mousePressed"
+                } else {
+                    "mouseReleased"
+                };
+                t.mouse(kind, &at, *buttons).await;
+            }
+        }
+    }
+}
+
+const NO_WEBRTC: &str = "delete window.RTCPeerConnection;";
+
+/// The page over this network, with control.
+async fn over(link: Link, webrtc: bool) -> (Server, Weak, Tab) {
+    let server = Server::start();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let weak = Weak::new(any, server.address, link).unwrap();
+    let mut t = Tab::empty(&[]).await;
+    if !webrtc {
+        t.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": NO_WEBRTC }),
+        )
+        .await;
+    }
+    t.go(&weak.address.to_string()).await;
+    t.setup().await;
+    t.click("#stage").await;
+    // That was a click for the computer too.
+    eventually("the click arrives", || {
+        (got(&server.record()).clicks.len() == 2).then_some(())
+    });
+    (server, weak, t)
+}
+
+/// See `weak.rs` for the same without a browser.
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_weak_network_loses_and_repeats_nothing() {
+    let slow = Link {
+        rate: 3e6 / 8.0,
+        ..Link::jumpy(3)
+    };
+    for (who, link, webrtc) in [
+        ("jumpy", Link::jumpy(1), true),
+        ("pausing", Link::pausing(2), true),
+        // The pictures come over the same connection.
+        ("3 Mbit/s", slow, false),
+    ] {
+        let (server, _weak, mut t) = over(link, webrtc).await;
+        if !webrtc {
+            server.screen("busy");
+        }
+        play(&mut t, &everything(link.seed), &mut 0).await;
+        check_everything(&server, who);
+        t.no_errors(&[]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_connection_that_breaks_leaves_nothing_down() {
+    let (server, weak, mut t) = over(Link::jumpy(1), true).await;
+    let mut s = Script::default();
+    s.add(0, Act::Move(300, 300));
+    s.add(100, Act::Modifier(CTRL, true));
+    s.add(150, Act::Key(Z, true));
+    s.add(170, Act::Button(true));
+    let mut buttons = 0;
+    play(&mut t, &s, &mut buttons).await;
+    eventually("all is down", || {
+        let g = got(&server.record());
+        (g.clicks.len() == 3 && g.text == "^z").then_some(())
+    });
+    weak.breaks();
+    eventually("everything is up", || {
+        got(&server.record()).down.is_empty().then_some(())
+    });
+    t.sees("Connection lost").await;
+    weak.works();
+    t.until("!document.querySelector('#watching').checkVisibility() && document.querySelector('#status').textContent.startsWith('1280')")
+        .await;
+    a_moment().await;
+    // The person still holds the button and moves. What was dragged is dropped, and nothing else must be dragged from here.
+    let mut s = Script::default();
+    s.add(0, Act::Move(500, 400));
+    s.add(100, Act::Move(600, 500));
+    s.add(800, Act::Button(false));
+    s.add(850, Act::Key(Z, false));
+    s.add(900, Act::Modifier(CTRL, false));
+    play(&mut t, &s, &mut buttons).await;
+    a_moment().await;
+    let g = got(&server.record());
+    let text = g.text;
+    assert_eq!((g.clicks.len(), g.down.len()), (4, 0), "{:?}", g.clicks);
+    let mut s = Script::default();
+    s.text(TEXT, &mut Random::new(1));
+    s.add(19_900, Act::Move(600, 500));
+    s.add(20_000, Act::Button(true));
+    s.add(20_100, Act::Button(false));
+    play(&mut t, &s, &mut buttons).await;
+    a_moment().await;
+    let g = got(&server.record());
+    assert_eq!(g.text, format!("{text}{TEXT}"));
+    assert_eq!((g.clicks.len(), g.down.len()), (6, 0), "{:?}", g.clicks);
+}
+
 /// macOS does not tell the browser that the keys of its own shortcuts went up.
 #[tokio::test]
 #[ignore = "needs Chromium"]
@@ -845,7 +1067,7 @@ async fn a_modifier_that_nobody_holds_is_released() {
     let altgr = "import('/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
     assert_eq!(
         t.js(altgr).await,
-        json!(["6 64 0", "6 64 20", "6 64 0", "6 0 0"])
+        json!(["7 64 0", "7 64 20", "7 64 0", "7 0 0"])
     );
     // Closing a window with the keyboard or by its button gives the keys back to the computer.
     for close in ["Escape", "button"] {
@@ -1179,7 +1401,38 @@ async fn a_person_lets_an_agent_in() {
     t.js("document.querySelector('#token-fresh').scrollIntoView()")
         .await;
     t.picture("phone-token-made").await;
+
+    // The part about the certificate is open now, and the file is exactly the certificate.
+    t.js("document.querySelector('#trust').scrollIntoView()")
+        .await;
+    t.picture("phone-trust").await;
+    t.size(320, 640, true).await;
+    t.fits(320).await;
     t.size(1280, 800, false).await;
+    t.sees("Do these steps once on each computer with Claude Code.")
+        .await;
+    t.sees("This certificate is not for 127.0.0.1, so Claude Code cannot use that address. Use one of these in the command: gluur.local,").await;
+    t.picture("trust").await;
+    let folder = server.dir.0.join("saved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = json!({ "behavior": "allow", "downloadPath": folder });
+    t.call("Page.setDownloadBehavior", p).await;
+    t.click("#trust-get").await;
+    let file = folder.join("gluur.pem");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let ours = std::fs::read_to_string(server.dir.0.join("web/device-certificate.pem")).unwrap();
+    assert!(ours.replace('\r', "").ends_with(&saved) && saved.starts_with("-----BEGIN CERT"));
+    let print = t
+        .js("document.querySelector('#trust-print').textContent")
+        .await;
+    assert_eq!(print.as_str().unwrap().len(), 95);
+    // It is for `gluur.local`, for a name with a star too, but not for more than one part.
+    let here = "import('/tokens.js').then(({ isFor }) => [['gluur.local', 'GLUUR.local'], ['*.example.org', 'kvm.example.org'], ['*.example.org', 'a.b.example.org'], ['*.example.org', 'example.org'], ['2001:db8::1', '[2001:db8::1]']].map(([n, h]) => isFor(n, h)))";
+    assert_eq!(t.js(here).await, json!([true, true, false, false, true]));
 
     // It works, and the person sees that and takes control back.
     let use_it = async |body: Value| {
@@ -2963,7 +3216,7 @@ async fn a_person_opens_the_card_as_a_usb_drive() {
         d.read("system/usb-drive-minutes").filter(|m| m == "15\n")
     });
     t.click("#usb-drive summary").await;
-    t.sees("Nothing is erased.").await;
+    t.sees("so it can take over this device").await;
     everywhere(&mut t, "#usb-drive", "usb-drive").await;
     t.write("#usb-drive-password", "not my password").await;
     t.click("#usb-drive-form button.main").await;
@@ -3323,17 +3576,24 @@ async fn the_memory_card_of_a_device_with_its_own_storage() {
     t.picture("card-other").await;
     t.on_a_phone("card-phone").await;
     t.click("#memory-button").await;
-    t.sees("Really erase it: all files on this card are lost")
-        .await;
+    t.sees("All files on this card are lost").await;
+    t.picture("card-password").await;
+    t.on_a_phone("card-password-phone").await;
+    t.write("#memory-password", "another password").await;
+    t.click("#memory-form .danger").await;
+    t.sees("The password is not right.").await;
     assert!(d.read("system/card").is_none());
     // Another card is another question.
     says(card("other", "").replace(ID, "0123456789"));
-    t.sees("Erase this card").await;
+    t.until("!document.querySelector('#memory-form').checkVisibility() && document.querySelector('#memory-button').checkVisibility()")
+        .await;
     says(card("other", "contents=ext4\n"));
     t.sees("with other files (ext4)").await;
     t.click("#memory-button").await;
-    t.sees("Really erase it").await;
+    t.click("#memory-cancel").await;
     t.click("#memory-button").await;
+    t.write("#memory-password", PASSWORD).await;
+    t.click("#memory-form .danger").await;
     common::eventually("the wish", || {
         d.read("system/card")
             .filter(|w| *w == format!("erase {ID}\n"))
@@ -3354,7 +3614,7 @@ async fn the_memory_card_of_a_device_with_its_own_storage() {
     t.click("#memory-button").await;
     t.sees("The device restarts").await;
     assert_eq!(d.read("system/card").as_deref(), Some("restart\n"));
-    t.no_errors(&[]);
+    t.no_errors(&["403 (Forbidden)"]);
 }
 
 #[tokio::test]
@@ -4176,5 +4436,100 @@ async fn the_settings_have_a_menu_for_mouse_keys_and_small_screens() {
     t.click("#settings-back").await;
     t.until(&is("")).await;
     t.until(&focus("device")).await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn an_administrator_erases_all_settings() {
+    let d = Device::prepared(|f| {
+        std::fs::write(f.join("gluur-factory-reset"), "possible\n").unwrap();
+    });
+    let mut t = Tab::open(&d.server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.sees("Factory reset").await;
+    t.js("document.querySelector('#reset summary').click(); document.querySelector('#reset').scrollIntoView()")
+        .await;
+    t.sees("The next person who opens the page becomes the administrator.")
+        .await;
+    t.picture("reset").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-reset").await;
+    t.size(1280, 800, false).await;
+    t.write("#reset-password", "another password").await;
+    t.click("#reset-form button").await;
+    t.sees("The password is not right.").await;
+    assert_eq!(d.read("system/factory-reset"), None);
+    t.js("document.querySelector('#reset-password').value = ''")
+        .await;
+    t.click("#reset-images").await;
+    t.write("#reset-password", PASSWORD).await;
+    t.click("#reset-form button").await;
+    t.sees("The device erases its settings").await;
+    t.picture("reset-restart").await;
+    let wish = d.read("system/factory-reset");
+    assert_eq!(wish.as_deref(), Some("erase images\n"));
+    t.no_errors(&["403"]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
+async fn a_person_uses_an_acme_server() {
+    let site = site::Site::start(site::Does::Silent);
+    let option = site.option(3_600_000);
+    let server = Server::with(&["--look-instead", &option]);
+    let ca = ca::Ca::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.dark(false).await;
+    t.setup().await;
+    t.settings("device").await;
+    t.click("#acme-new").await;
+    t.until("document.querySelector('#acme-names').value === 'gluur.local'")
+        .await;
+    t.write("#acme-address", &ca.address()).await;
+    t.write("#acme-password", PASSWORD).await;
+    t.click("#acme-send").await;
+    t.sees("Is this the root certificate of your server?").await;
+    t.js("document.querySelector('#acme').scrollIntoView()")
+        .await;
+    t.picture("acme").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-acme").await;
+    t.size(1280, 800, false).await;
+    // The server does not find the device. What the person typed stays.
+    t.click("#acme-send").await;
+    t.sees("The server did not find this device").await;
+    t.picture("acme-problem").await;
+    ca.rules().device = Some(server.address);
+    t.js("window.before = true").await;
+    t.click("#acme-send").await;
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
+    t.sees("From your ACME server").await;
+    t.sees("The device gets the next one by itself").await;
+    t.js("document.querySelector('#certificate-title').scrollIntoView()")
+        .await;
+    t.picture("acme-works").await;
+    // Now the form has everything but the password.
+    t.click("#acme-new").await;
+    t.sees("Is this the root certificate of your server?").await;
+    t.click("#acme-cancel").await;
+    t.click("#certificate-remove").await;
+    t.sees("The device does not ask the ACME server any more.")
+        .await;
+    t.write("#certificate-reset-password", PASSWORD).await;
+    t.js("window.before = true").await;
+    t.click("#certificate-reset button").await;
+    t.until(
+        "window.before === undefined && document.querySelector('#page-device')?.checkVisibility()",
+    )
+    .await;
+    t.sees("Made by this device").await;
     t.no_errors(&[]);
 }

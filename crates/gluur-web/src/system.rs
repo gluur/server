@@ -121,6 +121,8 @@ impl Turn<'_> {
             // It takes longer than anybody waits here. The card says how it goes on.
             Change::Card(_) => true,
             Change::Name(name) => answer.naming.chosen == *name,
+            // The system takes the wish away when it does not follow it.
+            Change::Reset { .. } => answer.resets,
         };
         (is && answer.works).then_some(answer).ok_or(Failed)
     }

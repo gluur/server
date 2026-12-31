@@ -14,6 +14,7 @@ mod moving;
 mod old_kernel;
 mod poor;
 mod sizes;
+mod slow;
 mod systems;
 mod update;
 mod writes;
@@ -47,6 +48,7 @@ Usage: gluur-peep <address:port> <pictures/s expected> [seconds]
        gluur-peep <address:port> fetch <system or server> <version>
        gluur-peep <address:port> keys <lines> <ms between two confirmations of a key>
        gluur-peep <address:port> keys-look <seconds>
+       gluur-peep <address:port> slow <kbit/s> [seconds]
        gluur-peep <address:port> screenshots <name> [watch]
        gluur-peep card make <folder> <version> <gluur program>
        gluur-peep card start <folder>
@@ -78,6 +80,8 @@ With `viewers` so many people look one after another, each until the first pictu
 
 With `keys` it types <lines> lines through the page, and `keys-look` watches for a while meanwhile. What arrived has to be read on the attached computer.
 A confirmation every 1000 ms or more is that of the pages up to 0.1.0-rc.6.
+
+With `slow` the picture and the keys share one connection that carries only so much, as where WebRTC is blocked. It presses Caps Lock again and again.
 
 With `choices` it changes the quality of the video from each choice to each other one, while one viewer watches and then three. Then it
 makes many changes in a row.
@@ -574,6 +578,17 @@ fn main() -> ExitCode {
         && let (Ok(address), Ok(time @ 3..=600)) = (address.parse(), time.parse())
     {
         return end(runtime().block_on(keys::look(address, Duration::from_secs(time))));
+    }
+    if let [address, what, kbits, rest @ ..] = &args[..]
+        && what == "slow"
+        && let (Ok(address), Ok(kbits @ 100..=1_000_000)) = (address.parse(), kbits.parse())
+        && let Some(seconds @ 5..=600) = match rest {
+            [] => Some(20),
+            [s] => s.parse().ok(),
+            _ => None,
+        }
+    {
+        return end(runtime().block_on(slow::run(address, kbits, Duration::from_secs(seconds))));
     }
     if let [name, bus, address, folder] = &args[..]
         && name == "glass"

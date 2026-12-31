@@ -4,10 +4,13 @@
 import { KEYS, MODIFIERS, letter } from "./keys.js";
 
 const MAX = 32767;
-/** Repeat held keys this often. When it stops, the device lets go of them after 3 seconds. */
-const REPEAT = 1000;
-// A key that is down is said again this often. When that stops, the device lets go of it before the attached computer repeats it.
+/** Say again this often which modifiers and mouse buttons are down. After 3 seconds without it the device lets go of them, and a weak network can be silent for 2. */
+const REPEAT = 500;
+// A key that is down is said again this often, with the time it has been down. When that stops, or does not prove that the key is really held, the
+// device lets go of it before the attached computer repeats it.
 const BEAT = 50;
+/** From 180 ms on a key counts as held, and the device waits for that report. */
+const HELD = 185;
 const LONG_PRESS = 500;
 const TAP_MOVES = 10;
 
@@ -34,7 +37,14 @@ export class InputSender {
     this.onlatch = () => {};
     /** @type {string[]} */
     this.down = [];
+    /** When each of them went down, on our own clock. @type {Map<string, number>} */
+    this.since = new Map();
+    this.clock = 0;
+    this.looked = 0;
+    this.beat = 0;
     this.buttons = 0;
+    /** Mouse buttons that were let go of here, but maybe not by the person. They count again when they were up: what was dragged is dropped. */
+    this.lost = 0;
     this.x = MAX >> 1;
     this.y = MAX >> 1;
     /** The place that was sent last. */
@@ -73,9 +83,6 @@ export class InputSender {
       if (!this.down.length && (this.modifiers || this.latched)) this.report();
       if (this.buttons) this.move();
     }, REPEAT);
-    setInterval(() => {
-      if (this.down.length) this.report();
-    }, BEAT);
   }
 
   async capture() {
@@ -91,6 +98,7 @@ export class InputSender {
   forget() {
     this.down = [];
     this.modifiers = 0;
+    this.lost |= this.buttons;
     this.buttons = 0;
     this.sent = "";
     this.unlatch();
@@ -98,6 +106,25 @@ export class InputSender {
 
   unlatch() {
     if (this.latched) this.onlatch(this.latched = 0);
+  }
+
+  /**
+   * The time in milliseconds. When this page was held up, or the computer slept, only a part of that counts: a key that went up meanwhile must not
+   * look as if somebody held it.
+   */
+  time() {
+    const now = performance.now();
+    this.clock += Math.max(0, Math.min(now - this.looked, 2 * BEAT));
+    this.looked = now;
+    return this.clock;
+  }
+
+  /** @param {string} code @param {boolean} down */
+  put(code, down) {
+    this.down = this.down.filter((c) => c !== code);
+    if (!down) return;
+    this.down.push(code);
+    this.since.set(code, this.time());
   }
 
   /** A modifier of the keyboard on the screen. @param {number} bit */
@@ -108,10 +135,9 @@ export class InputSender {
 
   /** Any other key of it. @param {string} code @param {boolean} down */
   screenKey(code, down) {
-    const others = this.down.filter((c) => c !== code);
     // It may have been let go in between, for example because somebody else has control now.
-    if (!down && others.length === this.down.length) return;
-    this.down = down ? [...others, code] : others;
+    if (!down && !this.down.includes(code)) return;
+    this.put(code, down);
     this.report();
     if (down) return;
     this.useHold();
@@ -120,18 +146,25 @@ export class InputSender {
     this.report();
   }
 
-  /** Sends the keys that are down now. */
+  /** Sends the keys that are down now, and again as long as they are. */
   report() {
-    const keys = this.down.map((code) => KEYS[code]).slice(0, 6);
-    this.keyboard(this.modifiers | this.latched | (keys.length ? this.hold : 0), keys);
+    clearTimeout(this.beat);
+    const now = this.time();
+    const down = this.down.slice(0, 6);
+    const ages = down.map((code) => now - (this.since.get(code) ?? now));
+    this.keyboard(this.modifiers | this.latched | (down.length ? this.hold : 0), down.map((code) => KEYS[code]), ages);
+    if (!down.length) return;
+    const wait = Math.min(BEAT, ...ages.filter((age) => age < HELD).map((age) => Math.ceil(HELD - age)));
+    this.beat = setTimeout(() => { if (this.down.length) this.report(); }, wait);
   }
 
-  /** @param {number} modifiers @param {number[]} keys */
-  keyboard(modifiers, keys) {
-    const data = new Uint8Array(8);
-    data[0] = 6;
+  /** @param {number} modifiers @param {number[]} keys @param {number[]} [ages] for how many milliseconds each key has been down. It is sent in steps of 4 */
+  keyboard(modifiers, keys, ages = []) {
+    const data = new Uint8Array(14);
+    data[0] = 7;
     data[1] = modifiers;
     data.set(keys, 2);
+    data.set(ages.map((age) => Math.min(age / 4, 255)), 8);
     this.send(data);
   }
 
@@ -195,11 +228,10 @@ export class InputSender {
       // macOS does not tell when keys are let go while Cmd is down.
       if (!down && e.code.startsWith("Meta")) this.down = [];
     } else if (e.code in KEYS) {
-      const others = this.down.filter((c) => c !== e.code);
-      this.down = down ? [...others, e.code] : others;
+      this.put(e.code, down);
       // macOS reports Caps Lock as "down" when it goes on and as "up" when it goes off.
       if (e.code === "CapsLock" && /Mac/.test(navigator.platform)) {
-        this.down = others;
+        this.put(e.code, false);
         this.press(0, KEYS.CapsLock);
         return;
       }
@@ -271,6 +303,8 @@ export class InputSender {
     this.sync(e);
     if (e.type === "pointerdown") {
       e.preventDefault();
+      // The first button that goes down, so none was.
+      this.lost = 0;
       this.stage.focus();
       if (!this.captured) try { this.stage.setPointerCapture(e.pointerId); } catch { /* it is gone already */ }
     }
@@ -281,7 +315,9 @@ export class InputSender {
       return;
     }
     // The browser and USB number the buttons in the same way: left, right, middle, back, forward.
-    const buttons = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
+    const down = e.type === "pointercancel" ? 0 : e.buttons & 0x1f;
+    this.lost &= down;
+    const buttons = down & ~this.lost;
     if (buttons === this.buttons) return this.soon();
     this.buttons = buttons;
     this.move();

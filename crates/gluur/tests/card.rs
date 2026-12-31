@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use common::Server;
+use common::{PASSWORD, Server};
 use device::Device;
 use gluur_client::Client;
 use hyper::StatusCode;
@@ -82,7 +82,19 @@ async fn only_the_card_that_the_page_showed_is_erased() {
     }
     assert_eq!((d.read("system/card"), d.runs().len()), (None, runs));
 
-    let (status, _) = wish(&mut c, json!({ "erase": ID })).await;
+    for b in [
+        json!({ "erase": ID }),
+        json!({ "erase": ID, "password": "another password" }),
+    ] {
+        let (status, v) = wish(&mut c, b).await;
+        assert_eq!(
+            (status, &v["error"]),
+            (StatusCode::FORBIDDEN, &json!("wrong"))
+        );
+    }
+    assert_eq!((d.read("system/card"), d.runs().len()), (None, runs));
+
+    let (status, _) = wish(&mut c, json!({ "erase": ID, "password": PASSWORD })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(d.read("system/card"), Some(format!("erase {ID}\n")));
     let mode = fs::metadata(d.path("system/card")).unwrap().permissions();

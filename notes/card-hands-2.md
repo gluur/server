@@ -29,16 +29,16 @@ writes them. Do not set that.
 
 On the Cube, as root, in the folder:
 
-    export BOARD=nanokvm-cube USB_ID=1209:0001
+    export BOARD=nanokvm-cube USB_ID=NUMBERS
 
 | | On the Cube | On the Pi, as root | Tests of s8, section 8 |
 |---|---|---|---|
 | 1 | `sh card-hands.sh look` | | reads only |
 | 2 | `sh card-hands.sh image` | | 7: the kernel takes an image from the drive role |
-| 3 | `sh card-hands.sh serve` | `./gluur-watch look 1209:0001` | the Pi sees the device: 3 input devices and 2 drives |
-| 4 | goes on | `./gluur-watch <cube>:8443 <code> attached 1209:0001 keys,drive` | 3, 10, 11 |
-| 5 | stop it with Ctrl-C, `serve` again | `./gluur-watch <cube>:8443 <new code> attached 1209:0001 cable` | 12, without pulling the cable |
-| 6 | `PACE=10 sh card-hands.sh serve`, then with 5, 2 and 0 | each time: `... attached 1209:0001 letters` | 6: is any of 2000 letters lost? |
+| 3 | `sh card-hands.sh serve` | `./gluur-watch look NUMBERS` | the Pi sees the device: 3 input devices and 2 drives |
+| 4 | goes on | `./gluur-watch <cube>:8443 <code> attached NUMBERS keys,drive` | 3, 10, 11 |
+| 5 | stop it with Ctrl-C, `serve` again | `./gluur-watch <cube>:8443 <new code> attached NUMBERS cable` | 12, without pulling the cable |
+| 6 | `PACE=10 sh card-hands.sh serve`, then with 5, 2 and 0 | each time: `... attached NUMBERS letters` | 6: is any of 2000 letters lost? |
 | 7 | `SECONDS_LONG=120 sh card-hands.sh writes` | restart the Pi, if that is allowed | 4: what the kernel answers. Only reports with nothing pressed |
 | 8 | `sh card-hands.sh end` | | takes our device away |
 
@@ -53,8 +53,8 @@ On the Cube, as root, in the folder:
 
 These are the only commands that run on the Pi:
 
-    sudo ./gluur-watch look 1209:0001
-    sudo ./gluur-watch <cube>:8443 <code> attached 1209:0001 <parts>
+    sudo ./gluur-watch look NUMBERS
+    sudo ./gluur-watch <cube>:8443 <code> attached NUMBERS <parts>
 
 - **`attached` and `look` start no other program**, no `/bin/sh` either. The commands of the shell in `hands.rs` belong to the test in the virtual machine (`hands`), where
   the device is its own computer. Do not use `hands`, `writes` or `drive` on the Pi.

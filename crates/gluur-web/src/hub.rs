@@ -430,7 +430,9 @@ impl InputRole {
             // Nobody wants a press that comes some time later.
             ToInput::Press(_) => {}
             // They say where the mouse is, so nothing is wrong when some are missing.
-            ToInput::Mouse { .. } | ToInput::Move { .. } | ToInput::Release => return false,
+            ToInput::Mouse { .. } | ToInput::Move { .. } | ToInput::Release | ToInput::Silent => {
+                return false;
+            }
         }
         true
     }
@@ -1258,7 +1260,11 @@ impl Hub {
             }
         }
         let silent = self.held.since().is_some_and(|t| now >= t + HOLD);
-        if silent || self.input.as_ref().is_some_and(|i| i.owes_release) {
+        if silent {
+            self.held = Held::default();
+            self.pass_on(ToInput::Silent);
+        }
+        if self.input.as_ref().is_some_and(|i| i.owes_release) {
             self.release();
         }
         if let Some(i) = self.input.as_mut().filter(|i| i.behind.is_some()) {
