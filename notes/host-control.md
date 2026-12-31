@@ -2,14 +2,14 @@
 
 **Since then** keyboard, mouse and drive work on a NanoKVM, also with a Mac, and so does the reset button of the page. The power button was not tried on a computer yet. The rest of this page is from the day before that.
 
-Date: 2026-12-25, after `s8-host-control.md`. **No device was touched.** The program for the card ran in a virtual machine; what was real there and
+Date: 2026-12-25. **No device was touched.** The program for the card ran in a virtual machine; what was real there and
 what was not is at the end.
 
 ## Options
 
 | Option | Without it |
 |---|---|
-| `--usb-id 1234:abcd` | the numbers of the USB device are `1d6b:0104`. With `none` there is no USB device, so the computer sees no keyboard, mouse and drive. Everything else works |
+| `--usb-id 1234:abcd` | the USB device has the numbers that are built in. With `none` there is no USB device, so the computer sees no keyboard, mouse and drive. Everything else works |
 | `--images <folder>` | images are in `<state>/web/images`. The folder must be empty or ours, and its file system must know users, so not exFAT |
 | `--key-pace <ms>` | 5 ms from one keyboard report to the next. On the Cube, Linux lost none of 2000 letters with 5, 2 and 0 ms; a BIOS was not tested |
 | `--video off` | the video hardware is used. With `off` it is left alone, for tests of the other parts |
@@ -105,7 +105,7 @@ Settings > Device has the choice, for everybody with the permission `settings`. 
 
 The panel "Keys" can show a keyboard over the picture (`page/board.js`), for keys that the own one does not have. It is only in the page: the server gets the same key reports.
 
-- It sends which key is pressed. What is written on the keys is that of a US keyboard, and the computer decides which character comes.
+- It sends which key is pressed. The letters on the keys are those of the chosen layout, and the computer decides which character comes.
 - Ctrl, Shift, Alt, AltGr and Win really go down on the computer, until the next key or mouse button goes up. A second press lets go of them, so Win twice opens the start menu.
 - It is dragged by its title or moved with the arrow keys, always stays over the picture, and jumps to an edge that is nearer than 28 pixels. The browser keeps the place. It
   is stored as a part of the free room, so at an edge it stays there when the window changes.

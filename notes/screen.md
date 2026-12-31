@@ -98,8 +98,8 @@ The whole memory is cleared before the display goes on, so a wrong setting shows
 
 ## Real displays
 
-- **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked, says the owner. For that the picture is turned round, unlike in `s10-display-and-key.md`: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This is the default since then, and the display works with the image of 0.1.0-rc.6.
-- **JetKVM and PicoKVM:** nobody has run this on one. What we know is from their own software:
+- **NanoKVM PCIe (2026-12-27):** the picture was complete and upright, and the button worked, says the owner. For that the picture is turned round: segments `A0`, lines `C0`. Then the pages 0 to 3 are visible. The other way it is upside down, and they are 4 to 7. This is the default since then, and the display works with the image of 0.1.0-rc.6.
+- **JetKVM and PicoKVM:** the screen works on a PicoKVM. Nobody has run this on a JetKVM. These facts are from their own software:
 
   | | JetKVM | PicoKVM |
   |---|---|---|

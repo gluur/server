@@ -34,7 +34,7 @@ our server and end with it. It gets only `PATH`. After 30 seconds it is killed w
 also runs once at each start of the server, because the power may have gone between a file and the program.
 
 This has a price. Without it, somebody who takes over the web role through a mistake in our program has the rights of every user, but not the system. With it, they can set
-their own hash and turn SSH on, and so become root. The starting process cannot tell their message from a real one. The log shows it, and the plan accepts it. A system
+their own hash and turn SSH on, and so become root. The starting process cannot tell their message from a real one. The log shows it. A system
 without the two options does not have this problem.
 
 ## Whose password it is

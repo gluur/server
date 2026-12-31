@@ -11,8 +11,8 @@ It is `POST /mcp` in the web role. How an agent should use it is in [skills/gluu
 - A token belongs to the user who made it, with the own password. It does what this user may do **at that moment**, but never "manage users", and there is no tool for users, tokens, passwords, the network,
   the certificate or updates. So a stolen token cannot make itself stay. To allow an agent less than oneself, one makes a user for it.
 - A token counts only in the header `Authorization`, only for `/mcp`. The API of the page does not take tokens, and `/mcp` does not take the login of a browser.
-- It ends at its date, when it is removed, when its user is deleted or turned off, when an administrator gives the user a new password, and with `[admin]` on the card (`import.md`). The own change of the
-  password keeps tokens, as it keeps passkeys. What the token was doing ends at that moment too: keys come up, control is free.
+- It ends at its date, when it is removed, when its user is deleted or turned off, when an administrator gives the user a new password, and with `[admin]` on the card (`import.md`). When users change their own password, the
+  page removes their tokens and passkeys too, unless they turn that off. What the token was doing ends at that moment too: keys come up, control is free.
 - If the clock is certainly wrong (before December 2026), tokens with a date do not work, and none can be made. Tokens without a date work.
 - A version from before the tokens does not read an `auth.toml` that has some. There is no such release.
 - 16 for each user. When a token was last used is known only since the start, so that not each use writes to the card.

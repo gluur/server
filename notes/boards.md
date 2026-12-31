@@ -175,7 +175,7 @@ To measure this on a device with an encoder, build the tests of `board-v4l2` for
 ## JetKVM and Luckfox PicoKVM
 
 > [!NOTE]
-> Nobody has run this on a real JetKVM yet. Our image for both, in `gluur/gluur`, has the Linux system with open drivers for the video. It has only started in a virtual machine. `tools/build.sh` does not make the server for ARM with 32 bits yet; `tools/arm` does it on our build machine.
+> Nobody has run this on a real JetKVM yet. Our image for both, in `gluur/gluur`, has the Linux system with open drivers for the video. The video and the touch screen work on a PicoKVM. `tools/build.sh` does not make the server for ARM with 32 bits yet; `tools/arm` does it on our build machine.
 
 `--board jetkvm` and `--board picokvm` are the same, but for updates of the system: those are made for one of the two. The server takes the video through V4L2, like the Raspberry Pi. The touch screen of the device is on, with `/dev/fb0`, the backlight and the touch panel from the kernel. `--screen off` leaves it dark, and `--screen-upside-down on` turns it. See [the screen on the device](screen.md).
 
@@ -212,7 +212,7 @@ What is known about both boards is in [the fact sheet](extension-boards.md). `to
 
 The encoder of its chip, the RV1126B, has no V4L2 driver. The program uses Rockchip's library `mpp` for it, which is open source (Apache-2.0 or MIT), with the driver `/dev/mpp_service` in Rockchip's kernel. This part is in `crates/board-rockchip`.
 
-- The library is only in a program that was built with it: `tools/mpp/build.sh aarch64`, and then `GLUUR_MPP=$NK/comet/mpp-aarch64 cargo build -p gluur --features mpp --target aarch64-unknown-linux-musl`. Such a program must come with the licence of `mpp`. Without the library the processor encodes.
+- The library is only in a program that was built with it: `tools/mpp/build.sh aarch64`, and then `GLUUR_MPP=FOLDER cargo build -p gluur --features mpp --target aarch64-unknown-linux-musl`. Such a program must come with the licence of `mpp`. Without the library the processor encodes.
 - `mpp` normally starts itself in every program that contains it and opens devices. Ours only starts when the role for the video asks for it. After that this role opens nothing more.
 - The test `cargo test -p board-rockchip --features simulated` runs the real library with a driver that does not exist. It shows the order of the steps, the parameters and what the library opens. It says nothing about the picture, the speed or the real driver.
 

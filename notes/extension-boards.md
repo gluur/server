@@ -2,13 +2,13 @@
 
 Everything that `crates/board-jetkvm` knows about these boards, and where it is from. All facts were read on 2026-12-26.
 
-| | Source | Version | Licence |
-|---|---|---|---|
-| A | github.com/jetkvm/atx-extension-firmware, `jetkvm-atx.c` | 8e382504 | none given |
-| D | github.com/jetkvm/dc-extension-firmware, `jetkvm-dc.c` | cb7e5397 | none given |
-| K | github.com/jetkvm/kvm, `serial.go` | cf8ff735 | GPL-2.0 |
+| | Source | Version |
+|---|---|---|
+| A | github.com/jetkvm/atx-extension-firmware, `jetkvm-atx.c` | 8e382504 |
+| D | github.com/jetkvm/dc-extension-firmware, `jetkvm-dc.c` | cb7e5397 |
+| K | github.com/jetkvm/kvm, `serial.go` | cf8ff735 |
 
-**Who read what.** The same session read A, D and K and then wrote the crate. So this is no clean room with two sides. The words below are what one must send to the boards; nobody can choose others. No code was copied or translated. The owner of the project decided on 2026-12-26 that this is fine.
+**Who read what.** The same session read A, D and K and then wrote the crate. So this is no clean room with two sides. The words below are what one must send to the boards; nobody can choose others. No code was copied or translated.
 
 ## The line
 
