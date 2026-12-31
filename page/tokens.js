@@ -91,13 +91,14 @@ export function isFor(name, host) {
 function showTrust({ from, pem, fingerprint, names, more }) {
   const what = {
     device: "This device made its own certificate, and Claude Code does not know it. Do these steps once on each computer with Claude Code.",
-    acme: "The certificate of this device is from your ACME server. This is the root certificate of that server. Do these steps once on each computer with Claude Code.",
+    acme: pem ? "The certificate of this device is from your ACME server. This is the root certificate of that server. Do these steps once on each computer with Claude Code."
+      : "The certificate of this device is from your ACME server. That server signs with another root certificate than its own, and this device does not have it. Get it from the server, and do these steps with it.",
     owner: pem ? "You gave this device its certificate. Nobody else signed it, so Claude Code does not know it. Do these steps once on each computer with Claude Code."
       : "You gave this device its certificate. If it is from a public authority, there is nothing to do. If it is from your own authority, do these steps with the root certificate of that authority.",
   };
   const again = {
     device: "When this device makes a new certificate, for example for another name, do the steps again. If you have an ACME server of your own, the device can get its certificates there. Then trust the root certificate of that server, and a new certificate needs no new steps.",
-    acme: "New certificates from this server need no new steps.",
+    acme: "New certificates need no new steps, as long as the server signs with the same root certificate.",
     owner: pem ? "When you give this device another certificate, do the steps again." : "New certificates from the same authority need no new steps.",
   };
   get("trust-what", HTMLElement).textContent = what[from];

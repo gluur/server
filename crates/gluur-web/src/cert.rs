@@ -4,16 +4,19 @@ use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use gluur_core::names;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::ring::kx_group::{SECP384R1, X25519};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ClientHello;
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
-use rustls::{NamedGroup, ServerConfig};
+use rustls::{NamedGroup, RootCertStore, ServerConfig};
 use sha2::{Digest, Sha256};
 use x509_cert::der::Decode;
 use x509_cert::ext::pkix::SubjectAltName;
@@ -167,6 +170,28 @@ fn alone(text: &str) -> Option<Vec<u8>> {
     let c = x509_cert::Certificate::from_der(&first).ok()?;
     let c = c.tbs_certificate();
     (c.issuer() == c.subject()).then(|| first.to_vec())
+}
+
+/// Whether a program that trusts only `root` accepts this certificate, as long as it is valid.
+pub fn leads_to(text: &str, root: &[u8]) -> bool {
+    let chain: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(text.as_bytes()).collect();
+    let (Ok(chain), Some(about)) = (chain, about(text)) else {
+        return false;
+    };
+    let ([first, more @ ..], Some(name)) = (&chain[..], about.names.first()) else {
+        return false;
+    };
+    let Ok(name) = ServerName::try_from(name.as_str()) else {
+        return false;
+    };
+    let mut roots = RootCertStore::empty();
+    if roots.add(CertificateDer::from(root)).is_err() {
+        return false;
+    }
+    let time = UnixTime::since_unix_epoch(Duration::from_secs(about.until));
+    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(provider(&[X25519])))
+        .build()
+        .is_ok_and(|v| v.verify_server_cert(first, more, &name, &[], time).is_ok())
 }
 
 /// The SHA-256 sum of a certificate, as browsers show it.
@@ -624,6 +649,26 @@ const OLD_KEY: &str = "tls.key";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_root_counts_only_for_what_it_signed() {
+        let root = |name: &str| {
+            let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+            p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            p.distinguished_name = rcgen::DistinguishedName::new();
+            p.distinguished_name.push(rcgen::DnType::CommonName, name);
+            rcgen::CertifiedIssuer::self_signed(p, rcgen::KeyPair::generate().unwrap()).unwrap()
+        };
+        let (ours, other) = (root("ours"), root("other"));
+        let key = rcgen::KeyPair::generate().unwrap();
+        for name in ["kvm.local", "192.0.2.7"] {
+            let p = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+            let text = p.signed_by(&key, &ours).unwrap().pem();
+            assert!(leads_to(&text, ours.der()), "{name}");
+            assert!(!leads_to(&text, other.der()) && !leads_to(&text, b"x"));
+        }
+        assert!(!leads_to("", ours.der()));
+    }
 
     #[test]
     fn it_says_for_what_and_how_long_it_is() {

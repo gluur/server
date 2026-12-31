@@ -43,6 +43,12 @@ pub struct Rules {
     pub closes: bool,
     /// When to renew, in seconds from now.
     pub window: Option<(i64, i64)>,
+    /// After so many seconds the device may ask again, with a refusal and with the time to renew.
+    pub again: Option<u64>,
+    /// After a proof that failed, everything stays open, as step-ca does it.
+    pub leaves_open: bool,
+    /// The question when to renew gets no answer.
+    pub no_time: bool,
 }
 
 impl Default for Rules {
@@ -60,6 +66,9 @@ impl Default for Rules {
             elsewhere: false,
             closes: false,
             window: None,
+            again: None,
+            leaves_open: false,
+            no_time: false,
         }
     }
 }
@@ -378,14 +387,18 @@ impl Work {
             "proof" => {
                 let (n, i) = (number(1), number(2));
                 let o = &self.orders.lock().unwrap()[n];
-                let kind = self.rules.lock().unwrap().proof;
+                let (kind, open) = {
+                    let rules = self.rules.lock().unwrap();
+                    (rules.proof, rules.leaves_open)
+                };
                 let url = format!("{}/try/{n}/{i}", self.url);
                 let (status, error) = match &o.proved[i] {
                     None => ("pending", Value::Null),
                     Some(Ok(())) => ("valid", Value::Null),
                     Some(Err(e)) => {
                         let kind = "urn:ietf:params:acme:error:connection";
-                        ("invalid", json!({ "type": kind, "detail": e }))
+                        let status = if open { "pending" } else { "invalid" };
+                        (status, json!({ "type": kind, "detail": e }))
                     }
                 };
                 ok(json!({
@@ -393,7 +406,7 @@ impl Work {
                     "identifier": { "type": "dns", "value": o.names[i] },
                     "challenges": [
                         { "type": "http-01", "url": "x", "token": "y" },
-                        { "type": kind, "url": url, "token": "token-1_x", "error": error },
+                        { "type": kind, "url": url, "token": "token-1_x", "status": status, "error": error },
                     ],
                 }))
             }
@@ -458,6 +471,10 @@ impl Work {
                     }
                     (200, v, String::new())
                 }
+                ("GET", p) if p.starts_with("/when/") && rules.no_time => {
+                    self.seen.lock().unwrap().asked_when.push(String::new());
+                    problem(503, "serverInternal", "not now")
+                }
                 ("GET", p) if p.starts_with("/when/") => {
                     let name = p["/when/".len()..].to_owned();
                     self.seen.lock().unwrap().asked_when.push(name);
@@ -489,8 +506,9 @@ impl Work {
             if !place.is_empty() {
                 answer += &format!("Location: {place}\r\n");
             }
-            if status == 429 {
-                answer += "Retry-After: 7200\r\n";
+            let again = rules.again.or((status == 429).then_some(7200));
+            if let Some(s) = again.filter(|_| status >= 400 || path.starts_with("/when/")) {
+                answer += &format!("Retry-After: {s}\r\n");
             }
             if rules.closes {
                 answer += "Connection: close\r\n";

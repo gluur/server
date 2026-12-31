@@ -24,7 +24,7 @@ Programs refuse a certificate that the device made itself. Under the tokens the 
 | `from` | `pem` and `fingerprint` |
 |---|---|
 | `device` | the certificate that the device made. The steps are needed again when it makes a new one |
-| `acme` | the root certificate of the owner's ACME server. New certificates need no new steps |
+| `acme` | the root certificate of the owner's ACME server. New certificates need no new steps. Some servers sign with another root than the one of their own certificate. The device looks whether its certificate comes from this root, and if not, there is no file, and the page says that the person must get the right one from the server |
 | `owner` | the certificate that the owner gave, if nobody else signed it. Otherwise `null`: the device does not know the root |
 
 The key is never there. The fingerprint comes over the same connection as the page, so it proves something only in a network that one trusts, or when it is compared with the one in the log of the device.

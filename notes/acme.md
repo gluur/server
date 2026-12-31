@@ -25,7 +25,7 @@ Browsers accept the certificate only when they trust the root certificate too. T
 | the starting process | starts the other one, at most 8 times in 15 minutes | |
 
 `acme` opens one connection, and a second filter of the kernel then takes the right to open others, before it reads anything from the server. So the whole work must fit in one connection that stays open. A server that closes it after each answer does not work, and the page says
-so. It connects to private addresses, but never to the device itself. The addresses in the answers must be at the same server.
+so. It connects to private addresses, but never to the device itself, also not by its address in the network. The addresses in the answers must be at the same server.
 
 `crates/gluur-acme` is our own client, because the ones that exist bring their own HTTP library or other cryptography. It has RFC 8555, with the parts of RFC 8737, 8738 and 9773 that are needed here, and only `ring` for signatures. Answers have limits for size and time.
 
@@ -37,11 +37,12 @@ said over such a connection. No other port must be open.
 ## The next certificate
 
 - It is due after two thirds of the life of the old one, or earlier when the server says so (RFC 9773). The device looks every hour, without writing anything.
-- After a failure the next try is a quarter of an hour later, and then after twice the time, up to 6 hours. If the server wants a longer wait, that counts.
+- From one certificate to the next one that nobody asked for there is at least a sixth of what is left of its life, from half an hour to a day, whatever the server says. This does not hold for a person at the page. The device does not remember it after a restart.
+- After a failure the next try is a quarter of an hour later, and then after twice the time, up to 6 hours. If the server wants a longer wait, that counts, up to a day.
 - The old one stays as long as it is valid. The page warns when half of the rest is over. After its end the device uses the certificate that it made itself, and goes on trying.
 - Without the right time nothing happens, because the dates of certificates mean nothing then.
 
-A certificate with a life of some hours works, but each new one is written to the card.
+A certificate with a life of some hours works, but each new one is written to the card. One that is valid for less than 45 minutes is refused: it would end before the next one may come.
 
 ## The file
 
@@ -57,4 +58,5 @@ Otherwise the work begins, `busy` is true until it ends, and then `worked` is tr
 
 ## Tests
 
-`cargo test -p gluur-acme` and `cargo test -p gluur --test acme`, with a server that stands for the real ones and does many things wrong. `tools/test-acme.sh` does the same with Pebble and step-ca. It downloads nothing: put `pebble`, `step` and `step-ca` into `$NK/acme` first.
+`cargo test -p gluur-acme` and `cargo test -p gluur --test acme`, with a server that stands for the real ones and does many things wrong. `tools/test-acme.sh` does the main parts with the real programs Pebble and step-ca, in a network of its own in which there is nothing but this computer: a certificate, the next one before the end, a refused name, a failed proof, a wrong root, and a server that is away and comes back.
+It downloads nothing: put `pebble`, `step` and `step-ca` into `$NK/acme` first.

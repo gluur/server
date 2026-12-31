@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
-use gluur_acme::{Address, Job, LINE, NAMES, READY, What, Wish, Word, is_mac_key, is_name};
+use gluur_acme::{Address, DAY, Job, LINE, NAMES, READY, What, Wish, Word, is_mac_key, is_name};
 use gluur_core::clock::Step;
 use gluur_core::handoff::{self, FromWeb};
 use gluur_core::hostname::Hostname;
@@ -107,6 +107,14 @@ impl Problem {
     }
 }
 
+/// The other role looks at the wait too. But it talks to the server, so this one does not rely on it.
+fn refused(why: &str, text: impl std::fmt::Display, wait: u64) -> Problem {
+    Problem {
+        wait: Duration::from_secs(wait.min(DAY)),
+        ..Problem::new(why, text)
+    }
+}
+
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.why, self.text)
@@ -127,6 +135,8 @@ struct Now {
     /// The moment that the server chose for the next one, and when to ask it again.
     chosen: Option<u64>,
     ask: Option<Instant>,
+    /// Not earlier than this, whatever the server says and however short the certificate lives.
+    earliest: Option<Instant>,
 }
 
 pub struct Acme {
@@ -279,6 +289,17 @@ fn due(from: u64, until: u64, chosen: Option<u64>) -> u64 {
     usual.min(chosen.unwrap_or(u64::MAX))
 }
 
+/// A certificate must be valid for so long. A shorter one would end before the next one may come.
+fn least(hour: Duration) -> Duration {
+    hour / 4 * 3
+}
+
+/// The least time from one certificate to the next one that nobody asked for: a sixth of what is left of its life, from half an hour to a day.
+/// So neither a server that always says "now" nor a short life wears out the storage, or uses up what persons may try.
+fn pause(left: Duration, hour: Duration) -> Duration {
+    (left / 6).clamp(hour / 2, hour * 24)
+}
+
 impl Acme {
     pub fn load(folder: &Path, hour: Duration, control: Arc<UnixStream>) -> Self {
         let (links, jobs) = mpsc::channel(1);
@@ -349,6 +370,10 @@ impl Acme {
         all["fingerprint"] = json!(cert::fingerprint(&root));
         if let Some(about) = cert::about(&s.certificate) {
             let (time, due) = (clock(), due(about.from, about.until, now.chosen));
+            let earliest = now
+                .earliest
+                .map(|e| time + e.saturating_duration_since(Instant::now()).as_secs());
+            let due = due.max(earliest.unwrap_or(0)).min(about.until);
             let late = due + about.until.saturating_sub(due) / 2;
             all["until"] = json!(about.until);
             all["due"] = json!(due);
@@ -363,10 +388,12 @@ impl Acme {
         all
     }
 
-    /// The root certificate of the server, which the owner compared.
+    /// The root certificate of the server, which the owner compared. `None` if the server signs with another one than its own.
     pub fn trusted(&self) -> Option<Vec<u8>> {
         let now = self.now();
-        BASE64_STANDARD.decode(&now.stored.as_ref()?.root).ok()
+        let stored = now.stored.as_ref()?;
+        let root = BASE64_STANDARD.decode(&stored.root).ok()?;
+        cert::leads_to(&stored.certificate, &root).then_some(root)
     }
 
     /// Gives one job to the role and helps it with the proofs, until it is done or a person decides something else.
@@ -395,9 +422,7 @@ impl Acme {
         match result? {
             Word::Problem { why, text, wait } => {
                 let why = json!(why);
-                let mut p = Problem::new(why.as_str().unwrap_or_default(), text);
-                p.wait = Duration::from_secs(wait);
-                Err(p)
+                Err(refused(why.as_str().unwrap_or_default(), text, wait))
             }
             word => Ok(word),
         }
@@ -499,7 +524,8 @@ impl Acme {
             return Err(Problem::new("inside", "a strange answer"));
         };
         let text = key.serialize_pem() + &chain;
-        fits(&text, &stored.names, clock()).map_err(|e| Problem::new("fit", e))?;
+        fits(&text, &stored.names, clock(), least(self.hour))
+            .map_err(|e| Problem::new("fit", e))?;
         (stored.certificate, stored.when) = (text, when);
         // From here on there is no other task in between.
         if *self.turn.borrow() != mine {
@@ -514,8 +540,11 @@ impl Acme {
             stored.names.join(", "),
             app.certificate.info().0
         ));
+        let left = cert::about(&stored.certificate).map_or(0, |a| a.until);
+        let left = Duration::from_secs(left.saturating_sub(clock()));
         let mut now = self.now();
         *now = Now {
+            earliest: Some(Instant::now() + pause(left, self.hour)),
             stored: Some(stored),
             busy: now.busy,
             tried: now.tried.take(),
@@ -527,9 +556,16 @@ impl Acme {
     /// Does what is due, and says how long there is nothing to do.
     async fn step(&self, app: &App) -> Duration {
         let mine = *self.turn.borrow();
-        let (stored, next, chosen, ask, busy) = {
+        let (stored, next, chosen, ask, busy, earliest) = {
             let now = self.now();
-            (now.stored.clone(), now.next, now.chosen, now.ask, now.busy)
+            (
+                now.stored.clone(),
+                now.next,
+                now.chosen,
+                now.ask,
+                now.busy,
+                now.earliest,
+            )
         };
         if busy {
             // What comes of it can be due soon.
@@ -574,7 +610,8 @@ impl Acme {
                     again: a,
                 }) => {
                     let part = u64::from(u32::from_le_bytes(files::random()));
-                    let chosen = from + (until - from).saturating_mul(part) / u64::from(u32::MAX);
+                    let long = until.saturating_sub(from).saturating_mul(part);
+                    let chosen = from.saturating_add(long / u64::from(u32::MAX));
                     now.chosen = Some(chosen);
                     due = due.min(chosen);
                     again = again.max(Duration::from_secs(a).min(self.hour * 24));
@@ -591,6 +628,10 @@ impl Acme {
         if time < due {
             // The hour is for clocks that somebody changes meanwhile.
             return self.hour.min(Duration::from_secs(due - time));
+        }
+        // One that has ended is of no use any more.
+        if let Some(e) = earliest.filter(|e| *e > at && time <= about.until) {
+            return self.hour.min(e - at);
         }
         if let Some(n) = next.filter(|n| *n > at) {
             return self.hour.min(n - at);
@@ -660,7 +701,7 @@ async fn talk(role: UnixStream, certificate: &Certificate, job: &Job) -> io::Res
 }
 
 /// Whether this certificate is one that we want. The text says why not.
-fn fits(text: &str, names: &[String], now: u64) -> Result<(), String> {
+fn fits(text: &str, names: &[String], now: u64, least: Duration) -> Result<(), String> {
     if text.len() > cert::SIZE {
         return Err("it is too large".into());
     }
@@ -676,6 +717,13 @@ fn fits(text: &str, names: &[String], now: u64) -> Result<(), String> {
     }
     if about.from > now + APART || about.until <= now {
         return Err("it is not valid now".into());
+    }
+    if about.until - now < least.as_secs() {
+        return Err(format!(
+            "it ends in {} minutes, and this device needs one for {} minutes or longer",
+            (about.until - now) / 60,
+            least.as_secs() / 60
+        ));
     }
     Ok(())
 }
@@ -745,6 +793,23 @@ mod tests {
         assert_eq!(due(4000, 1000, None), 1000);
     }
 
+    #[test]
+    fn a_wait_is_never_longer_than_a_day() {
+        for (wait, is) in [(5, 5), (315_360_000, DAY), (u64::MAX, DAY)] {
+            assert_eq!(refused("limit", "", wait).wait, Duration::from_secs(is));
+        }
+    }
+
+    #[test]
+    fn the_next_one_does_not_come_too_soon_and_not_too_late() {
+        let (hour, day) = (Duration::from_secs(3600), Duration::from_secs(DAY));
+        assert_eq!(pause(Duration::ZERO, hour), hour / 2);
+        assert_eq!(pause(day, hour), hour * 4);
+        assert_eq!(pause(day * 90, hour), day);
+        // Even the shortest one that we take lives longer than that.
+        assert!(pause(least(hour), hour) < least(hour));
+    }
+
     fn signed(names: &[&str], from: i32, until: i32) -> String {
         let key = rcgen::KeyPair::generate().unwrap();
         let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
@@ -758,22 +823,27 @@ mod tests {
     fn only_the_certificate_that_we_asked_for_counts() {
         let now = rcgen::date_time_ymd(2027, 1, 1).unix_timestamp() as u64;
         let names = ["kvm.local".to_owned(), "192.0.2.7".to_owned()];
+        let least = least(Duration::from_secs(3600));
         let good = signed(&["KVM.local", "192.0.2.7", "more"], 2026, 2028);
-        assert_eq!(fits(&good, &names, now), Ok(()));
+        assert_eq!(fits(&good, &names, now, least), Ok(()));
         for (text, why) in [
             (signed(&["kvm.local"], 2026, 2028), "not for 192.0.2.7"),
             (signed(&["kvm.local", "192.0.2.7"], 2020, 2021), "not valid"),
             (signed(&["kvm.local", "192.0.2.7"], 2028, 2029), "not valid"),
             (String::new(), "does not work"),
         ] {
-            let said = fits(&text, &names, now).unwrap_err();
+            let said = fits(&text, &names, now, least).unwrap_err();
             assert!(said.contains(why), "{said}");
         }
+        let end = cert::about(&good).unwrap().until;
+        assert_eq!(fits(&good, &names, end - 2700, least), Ok(()));
+        let said = fits(&good, &names, end - 2699, least).unwrap_err();
+        assert!(said.contains("ends in 44 minutes"), "{said}");
         // The key of another one.
         let cut = good.find("-----BEGIN CERTIFICATE").unwrap();
         let other = signed(&["kvm.local"], 2026, 2028);
         let other = &other[..other.find("-----BEGIN CERTIFICATE").unwrap()];
-        assert!(fits(&(other.to_owned() + &good[cut..]), &names, now).is_err());
+        assert!(fits(&(other.to_owned() + &good[cut..]), &names, now, least).is_err());
     }
 
     /// The example of RFC 9773, 4.1.
