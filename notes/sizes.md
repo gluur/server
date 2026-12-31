@@ -4,15 +4,15 @@ The computer chooses the size of its screen, and it changes that while it starts
 
 ## Sizes that work
 
-| Size | NanoKVM, stock capture driver | NanoKVM, capture driver of Gluur | Raspberry Pi with an HDMI HAT |
-|---|---|---|---|
-| 1920 × 1080, 1600 × 900, 1440 × 900, 1280 × 1024, 1280 × 960, 1280 × 800, 1280 × 720, 1152 × 864, 1024 × 768, 800 × 600, 640 × 480 | Yes | Yes | Yes, and the computer is told so |
-| 1440 × 1080 | Yes | Yes | Yes |
-| 720 × 400, 720 × 480, 720 × 576 | No | Yes | Yes, and the computer is told so |
-| 1360 × 768, 1400 × 1050, 1680 × 1050 | No | Yes | Yes |
-| 1366 × 768 | No | No | Yes |
-| Other sizes up to 1920 × 1080 | If the driver measures the size and the width is a multiple of 32, not tried on a device | The same with a multiple of 8 | Yes |
-| Larger than 1920 × 1080 | No | No | No |
+| Size | NanoKVM, stock capture driver | NanoKVM, capture driver of Gluur | Raspberry Pi with an HDMI HAT | JetKVM |
+|---|---|---|---|---|
+| 1920 × 1080, 1600 × 900, 1440 × 900, 1280 × 1024, 1280 × 960, 1280 × 800, 1280 × 720, 1152 × 864, 1024 × 768, 800 × 600, 640 × 480 | Yes | Yes | Yes, and the computer is told so | Yes |
+| 1440 × 1080 | Yes | Yes | Yes | Yes |
+| 720 × 400, 720 × 480, 720 × 576 | No | Yes | Yes, and the computer is told so | Yes |
+| 1360 × 768, 1400 × 1050, 1680 × 1050 | No | Yes | Yes | Yes |
+| 1366 × 768 | No | No | Yes | Yes |
+| Other sizes up to 1920 × 1080 | If the driver measures the size and the width is a multiple of 32, not tried on a device | The same with a multiple of 8 | Yes | Not tried |
+| Larger than 1920 × 1080 | No | No | No | No |
 
 This table says what the server **accepts**. The NanoKVM columns come from tests of the drivers with another program. The server itself showed all 18 sizes on the Cube: the 12 sizes with the stock capture driver, and the other 6 with the capture driver of Gluur. That was with Linux 5.10. With Linux 7.3 and the capture driver of 0.1.0-rc.7, all 18 sizes were complete and straight too.
 
@@ -77,5 +77,6 @@ The times in this table are without a measured size.
 | The page: shape of the picture, place of the mouse, messages | In Chromium: `the_page_follows_the_size_of_the_screen` and `the_eyes_say_why_there_is_no_picture` |
 | The rights of a video role that was started again | In a virtual machine, as root: `tools/test-root.sh` |
 | A real device | On the Cube with Linux 5.10, card tests 15 and 16: all 18 sizes, quick changes, and 1366 × 768. Every picture was straight and complete, no role ended early, and in 9 changes with the shorter tries no right size was given up too soon |
+| A real device with the TC358743 | On a JetKVM with Linux 7.3: all 19 sizes with 60 Hz, one after the other. Every picture was straight and complete, with 30 pictures per second |
 
 Not tested on a real device: a cable that is unplugged during a change, a signal that is away for some seconds, and the PCIe card with other sizes.
