@@ -6,6 +6,7 @@
 
 - Rust 1.101.0, pinned in `rust-toolchain.toml`. `tools/setup-build-machine.sh` prepares everything in one folder, see `tools/env.sh`,
   `tools/build.sh` builds for the PC and the SG2002 side by side.
+- The web page needs esbuild 0.25.5, from Debian's package, and `gzip`: `crates/gluur-web/build.rs` makes one script of its modules.
 - Linking uses Rust's own `rust-lld` and the musl files that come with the toolchain. The result is fully static.
 - `ring` has some C. For that, Debian's riscv64 gcc is unpacked (not installed) under `cross-riscv64` there.
 - The files are built for plain rv64gc and ran under `qemu` with the vector unit switched off.

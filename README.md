@@ -47,6 +47,7 @@ You need no KVM device for this. The simulated computer shows what you type and 
 
 - A Linux PC with Git and a C compiler
 - [Rust, installed with rustup](https://rustup.rs). The first build downloads the pinned version of the compiler.
+- [esbuild](https://esbuild.github.io/) 0.25.5 and `gzip`, which put the web page together. Debian 13 has that version in its package `esbuild`. If the program is not in `PATH`, give its path in `GLUUR_ESBUILD`.
 
 ### Starting the server
 
@@ -166,7 +167,7 @@ The largest screen size is 1920 × 1080. With a size that does not work, such as
 | `crates/screen-h264` | The H.264 encoder for boards without one, made for screens |
 | `crates/tiny-screen` | Drawing and drivers for tiny displays, usable [without Gluur](crates/tiny-screen/README.md) |
 | `crates/board-sg2002`, `crates/board-v4l2`, `crates/board-gpio`, `crates/board-jetkvm`, `crates/board-glinet`, `crates/board-rockchip`, `crates/board-sim` | The boards with the SG2002 chip, the video and the buttons of the Raspberry Pi, the extension boards of the JetKVM, the power extension and the video encoder of the GL.iNet Comet, and the simulated board |
-| `page` | The web page, which is built into the program |
+| `page` | The web page. The build makes one file of its JavaScript, and puts the page into the program |
 | `skills` | The skill for AI agents |
 | `tools` | Builds, tests, a test client (`gluur-peep`), and a program that signs updates (`gluur-sign`) |
 | `vendor` | [Changed copies of other people's code](vendor/README.md) |

@@ -814,7 +814,7 @@ async fn the_page_says_how_long_a_key_has_been_down() {
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
     // Two keys at different times, then the page is held up, as by a large picture.
-    let code = "import('/input.js').then(async ({ InputSender }) => {
+    let code = "import('/source/input.js').then(async ({ InputSender }) => {
         const all = []; const start = performance.now();
         const s = new InputSender(document.createElement('div'), (d) => all.push([performance.now() - start, ...d]), () => ({ width: 1, height: 1 }), () => {});
         const e = (type, code) => s.key(new KeyboardEvent(type, { code }), type === 'keydown');
@@ -1064,7 +1064,7 @@ async fn a_modifier_that_nobody_holds_is_released() {
     t.key("keyUp", "KeyB", "B", 8).await;
     ends("keyboard 02");
     t.key("keyUp", "ShiftLeft", "Shift", 0).await;
-    let altgr = "import('/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
+    let altgr = "import('/source/input.js').then(({ InputSender }) => { const all = []; const s = new InputSender(document.createElement('div'), (d) => all.push([...d].slice(0, 3).join(' ')), () => ({ width: 1, height: 1 }), () => {}); const e = (type, code, more) => s.key(new KeyboardEvent(type, { code, ...more }), type === 'keydown'); e('keydown', 'AltRight', { modifierAltGraph: true }); e('keydown', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'KeyQ', { modifierAltGraph: true }); e('keyup', 'AltRight', {}); return all; })";
     assert_eq!(
         t.js(altgr).await,
         json!(["7 64 0", "7 64 20", "7 64 0", "7 0 0"])
@@ -1431,7 +1431,7 @@ async fn a_person_lets_an_agent_in() {
         .await;
     assert_eq!(print.as_str().unwrap().len(), 95);
     // It is for `gluur.local`, for a name with a star too, but not for more than one part.
-    let here = "import('/tokens.js').then(({ isFor }) => [['gluur.local', 'GLUUR.local'], ['*.example.org', 'kvm.example.org'], ['*.example.org', 'a.b.example.org'], ['*.example.org', 'example.org'], ['2001:db8::1', '[2001:db8::1]']].map(([n, h]) => isFor(n, h)))";
+    let here = "import('/source/names.js').then(({ isFor }) => [['gluur.local', 'GLUUR.local'], ['*.example.org', 'kvm.example.org'], ['*.example.org', 'a.b.example.org'], ['*.example.org', 'example.org'], ['2001:db8::1', '[2001:db8::1]']].map(([n, h]) => isFor(n, h)))";
     assert_eq!(t.js(here).await, json!([true, true, false, false, true]));
 
     // It works, and the person sees that and takes control back.
@@ -2198,7 +2198,7 @@ async fn a_keyboard_on_the_screen_types_and_moves() {
         }
         seen.sort();
         seen.dedup();
-        let signs = "import('/layouts.js').then(({ LAYOUTS }) => LAYOUTS[document.querySelector('#board-layout').value].keys[0].join('').replaceAll(' ', '').length)";
+        let signs = "import('/source/layouts.js').then(({ LAYOUTS }) => LAYOUTS[document.querySelector('#board-layout').value].keys[0].join('').replaceAll(' ', '').length)";
         let named = [
             "Key", "Digit", "Bracket", "Backs", "Backq", "Intl", "Minus", "Equal", "Semi", "Quote",
             "Comma", "Period", "Slash",
@@ -2287,7 +2287,7 @@ async fn a_person_pastes_a_text() {
 
     // Every character of a US keyboard, and exactly these.
     let all: String = (' '..='~').chain(['\t', '\n']).collect();
-    let same = "import('/paste.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i), 'us').size) no.push(i); return [0x3000 - no.length, without('a\u{201c}\u{1f600}\u{1f600}', 'us').get('\u{1f600}')]; })";
+    let same = "import('/source/layout.js').then(({ without }) => { const no = []; for (let i = 0; i < 0x3000; i++) if (without(String.fromCodePoint(i), 'us').size) no.push(i); return [0x3000 - no.length, without('a\u{201c}\u{1f600}\u{1f600}', 'us').get('\u{1f600}')]; })";
     assert_eq!(t.js(same).await, json!([97, 2]));
     paste(&mut t, &all).await;
     t.until(can).await;
@@ -2361,7 +2361,7 @@ async fn a_person_pastes_a_text() {
     assert_eq!(downs()[97..], keys.map(|k| format!("keyboard {k}")));
     assert_eq!(t.js("localStorage.getItem('gluur-layout')").await, "be");
     // Page and server have the same rule for what can be typed.
-    let sizes = "Promise.all([import('/paste.js'), import('/layouts.js')]).then(([{ typable }, { LAYOUTS }]) => Object.keys(LAYOUTS).map((l) => [l, [...typable(l)].join('')]))";
+    let sizes = "Promise.all([import('/source/layout.js'), import('/source/layouts.js')]).then(([{ typable }, { LAYOUTS }]) => Object.keys(LAYOUTS).map((l) => [l, [...typable(l)].join('')]))";
     let sizes = t.js(sizes).await;
     assert_eq!(sizes.as_array().unwrap().len(), 8);
     for one in sizes.as_array().unwrap() {
@@ -4123,7 +4123,7 @@ async fn the_browser_and_the_device_look_for_updates_only_when_asked() {
         let code = format!("fetch('{other}').then(() => 'read', () => 'refused')");
         assert_eq!(t.js(&code).await, "refused", "{other}");
     }
-    let code = "import('/releases.js').then(({ isNewer }) => ['1.0.0-dev.1', '1.0.0-dev.2', '1.0.0-dev.10', '1.0.0-rc', '1.0.0-rc.1', '1.0.0', '1.0.1', '1.10.0', '2.0.0'].every((a, i, all) => all.every((b, j) => isNewer(a, b) === i > j)) && !isNewer('1.0', '0.1.0') && !isNewer('01.0.0', '0.1.0') && isNewer('1.0.1', '1.0.0+3.gabc'))";
+    let code = "import('/source/releases.js').then(({ isNewer }) => ['1.0.0-dev.1', '1.0.0-dev.2', '1.0.0-dev.10', '1.0.0-rc', '1.0.0-rc.1', '1.0.0', '1.0.1', '1.10.0', '2.0.0'].every((a, i, all) => all.every((b, j) => isNewer(a, b) === i > j)) && !isNewer('1.0', '0.1.0') && !isNewer('01.0.0', '0.1.0') && isNewer('1.0.1', '1.0.0+3.gabc'))";
     assert_eq!(t.js(code).await, true);
     t.no_errors(&[
         "404 (Not Found)",

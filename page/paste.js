@@ -3,15 +3,12 @@
 // the panel is open.
 
 import { get } from "./dom.js";
-import { changed, layout, offer } from "./layout.js";
-import { LAYOUTS } from "./layouts.js";
+import { changed, layout, offer, typable, without } from "./layout.js";
 
 /** The server takes no longer text at once. */
 const MAX = 10_000;
 /** More different ones than this are only counted. */
 const SHOWN = 24;
-/** What comes from a key that waits for the next one, and a space. The server has the same rule in `layouts.rs`. */
-const ALONE = "^~`";
 
 const panel = get("paste", HTMLElement);
 const field = get("paste-text", HTMLTextAreaElement);
@@ -34,24 +31,6 @@ let turn = 0;
 
 /** @param {number} n */
 const characters = (n) => `${n.toLocaleString("en")} ${n === 1 ? "character" : "characters"}`;
-
-/** All characters that this layout can type. @param {string} name */
-export function typable(name) {
-  const { keys, dead } = LAYOUTS[name];
-  const all = new Set([" ", "\n", "\t"]);
-  for (const c of keys.flat().join("")) if (!(c in dead) || ALONE.includes(c)) all.add(c);
-  for (const pairs of Object.values(dead)) [...pairs].forEach((c, i) => { if (i % 2) all.add(c); });
-  return all;
-}
-
-/** What has no key, and how often it is there. @param {string} text @param {string} name of the layout */
-export function without(text, name) {
-  const all = typable(name);
-  /** @type {Map<string, number>} */
-  const found = new Map();
-  for (const c of text) if (!all.has(c)) found.set(c, (found.get(c) ?? 0) + 1);
-  return found;
-}
 
 /** Many of them cannot be seen. @param {string} c */
 const shown = (c) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(c) ? c : `U+${c.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;

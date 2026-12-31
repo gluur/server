@@ -381,61 +381,144 @@ struct Asset {
     path: &'static str,
     kind: &'static str,
     data: &'static [u8],
+    /// The same, packed with gzip.
+    gzip: Option<&'static [u8]>,
 }
 
-macro_rules! assets {
-    ($($path:literal $file:literal $kind:literal,)*) => {
-        &[$(Asset { path: $path, kind: $kind, data: include_bytes!(concat!("../../../page/", $file)) },)*]
+/// A file that `build.rs` has made.
+macro_rules! built {
+    ($file:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $file))
+    };
+}
+
+/// A file of the page as it is.
+macro_rules! file {
+    ($file:literal) => {
+        include_bytes!(concat!("../../../page/", $file))
     };
 }
 
 const HTML: &str = "text/html; charset=utf-8";
-const ASSETS: &[Asset] = assets! {
-    "/" "index.html" "text/html; charset=utf-8",
-    "/style.css" "style.css" "text/css; charset=utf-8",
-    "/app.js" "app.js" "text/javascript; charset=utf-8",
-    "/api.js" "api.js" "text/javascript; charset=utf-8",
-    "/acme.js" "acme.js" "text/javascript; charset=utf-8",
-    "/codes.js" "codes.js" "text/javascript; charset=utf-8",
-    "/dom.js" "dom.js" "text/javascript; charset=utf-8",
-    "/card.js" "card.js" "text/javascript; charset=utf-8",
-    "/drive.js" "drive.js" "text/javascript; charset=utf-8",
-    "/live.js" "live.js" "text/javascript; charset=utf-8",
-    "/input.js" "input.js" "text/javascript; charset=utf-8",
-    "/board.js" "board.js" "text/javascript; charset=utf-8",
-    "/keys.js" "keys.js" "text/javascript; charset=utf-8",
-    "/layout.js" "layout.js" "text/javascript; charset=utf-8",
-    "/layouts.js" "layouts.js" "text/javascript; charset=utf-8",
-    "/paste.js" "paste.js" "text/javascript; charset=utf-8",
-    "/settings.js" "settings.js" "text/javascript; charset=utf-8",
-    "/ssh.js" "ssh.js" "text/javascript; charset=utf-8",
-    "/hostname.js" "hostname.js" "text/javascript; charset=utf-8",
-    "/reset.js" "reset.js" "text/javascript; charset=utf-8",
-    "/time.js" "time.js" "text/javascript; charset=utf-8",
-    "/usb-drive.js" "usb-drive.js" "text/javascript; charset=utf-8",
-    "/usb-speed.js" "usb-speed.js" "text/javascript; charset=utf-8",
-    "/tokens.js" "tokens.js" "text/javascript; charset=utf-8",
-    "/screen.js" "screen.js" "text/javascript; charset=utf-8",
-    "/mouse.js" "mouse.js" "text/javascript; charset=utf-8",
-    "/peek.js" "peek.js" "text/javascript; charset=utf-8",
-    "/network.js" "network.js" "text/javascript; charset=utf-8",
-    "/passkeys.js" "passkeys.js" "text/javascript; charset=utf-8",
-    "/update.js" "update.js" "text/javascript; charset=utf-8",
-    "/releases.js" "releases.js" "text/javascript; charset=utf-8",
-    "/users.js" "users.js" "text/javascript; charset=utf-8",
-    "/icon.svg" "icon.svg" "image/svg+xml",
-    "/icon-small.svg" "icon-small.svg" "image/svg+xml",
-    "/wordmark.svg" "wordmark.svg" "image/svg+xml",
-};
+const JS: &str = "text/javascript; charset=utf-8";
+const SVG: &str = "image/svg+xml";
+const ASSETS: &[Asset] = &[
+    Asset {
+        path: "/",
+        kind: HTML,
+        data: file!("index.html"),
+        gzip: Some(built!("index.html.gz")),
+    },
+    Asset {
+        path: "/style.css",
+        kind: "text/css; charset=utf-8",
+        data: file!("style.css"),
+        gzip: Some(built!("style.css.gz")),
+    },
+    // All modules of the page in one.
+    Asset {
+        path: "/app.js",
+        kind: JS,
+        data: built!("app.js"),
+        gzip: Some(built!("app.js.gz")),
+    },
+    Asset {
+        path: "/icon.svg",
+        kind: SVG,
+        data: file!("icon.svg"),
+        gzip: None,
+    },
+    Asset {
+        path: "/icon-small.svg",
+        kind: SVG,
+        data: file!("icon-small.svg"),
+        gzip: None,
+    },
+    Asset {
+        path: "/wordmark.svg",
+        kind: SVG,
+        data: file!("wordmark.svg"),
+        gzip: None,
+    },
+];
 
-fn asset(a: &'static Asset, tag: &HeaderValue, headers: &HeaderMap) -> Response {
-    let same = headers.get(header::IF_NONE_MATCH) == Some(tag);
+/// Single modules, for the tests of the page. No release has them.
+#[cfg(debug_assertions)]
+macro_rules! sources {
+    ($($file:literal)*) => {
+        &[$(Asset { path: concat!("/source/", $file), kind: JS, data: file!($file), gzip: None },)*]
+    };
+}
+
+#[cfg(debug_assertions)]
+const SOURCES: &[Asset] = sources!(
+    "acme.js" "api.js" "board.js" "card.js" "codes.js" "dom.js" "drive.js" "hostname.js" "input.js" "keys.js"
+    "layout.js" "layouts.js" "live.js" "mouse.js" "names.js" "network.js" "passkeys.js" "paste.js" "peek.js" "releases.js"
+    "reset.js" "screen.js" "settings.js" "ssh.js" "time.js" "tokens.js" "update.js" "usb-drive.js" "usb-speed.js"
+    "users.js"
+);
+#[cfg(not(debug_assertions))]
+const SOURCES: &[Asset] = &[];
+
+/// One way in which a file is sent.
+#[derive(Clone)]
+struct Form {
+    data: &'static [u8],
+    /// Each form has its own.
+    tag: HeaderValue,
+}
+
+impl Form {
+    fn new(data: &'static [u8]) -> Form {
+        let tag = format!("\"{}\"", files::hex(&Sha256::digest(data)[..8]));
+        let tag = HeaderValue::try_from(tag).expect("a quoted number");
+        Form { data, tag }
+    }
+}
+
+/// Whether the browser takes an answer that is packed with gzip: it names it, or `*` without naming it, with a weight above 0.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let (mut named, mut any) = (None, None);
+    let lines = headers.get_all(header::ACCEPT_ENCODING).iter();
+    let items = lines.filter_map(|v| v.to_str().ok());
+    for item in items.flat_map(|v| v.split(',')) {
+        let mut parts = item.split(';').map(str::trim);
+        let coding = parts.next().unwrap_or_default();
+        let wanted = parts.all(|p| match p.split_once('=') {
+            Some((k, q)) if k.trim().eq_ignore_ascii_case("q") => {
+                let q = q.trim().parse::<f32>();
+                q.is_ok_and(|q| q > 0.0 && q <= 1.0)
+            }
+            _ => true,
+        });
+        if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+            named = Some(wanted);
+        } else if coding == "*" {
+            any = Some(wanted);
+        }
+    }
+    named.or(any) == Some(true)
+}
+
+fn asset(a: &Asset, plain: &Form, gzip: Option<&Form>, headers: &HeaderMap) -> Response {
+    let packed = gzip.filter(|_| accepts_gzip(headers));
+    let form = packed.unwrap_or(plain);
+    let same = headers.get(header::IF_NONE_MATCH) == Some(&form.tag);
     let mut r = if same {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([(header::CONTENT_TYPE, a.kind)], a.data).into_response()
+        let mut r = ([(header::CONTENT_TYPE, a.kind)], form.data).into_response();
+        if packed.is_some() {
+            r.headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        r
     };
-    r.headers_mut().insert(header::ETAG, tag.clone());
+    if gzip.is_some() {
+        r.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    r.headers_mut().insert(header::ETAG, form.tag.clone());
     // Keep it, but ask each time, so that a new version shows at once.
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -548,12 +631,11 @@ api! {
 
 pub fn router(app: Arc<App>) -> Router {
     let mut r = api(&app);
-    for a in ASSETS {
-        let tag = format!("\"{}\"", files::hex(&Sha256::digest(a.data)[..8]));
-        let tag = HeaderValue::try_from(tag).expect("a quoted number");
+    for a in ASSETS.iter().chain(SOURCES) {
+        let (plain, gzip) = (Form::new(a.data), a.gzip.map(Form::new));
         r = r.route(
             a.path,
-            get(move |h: HeaderMap| async move { asset(a, &tag, &h) }),
+            get(move |h: HeaderMap| async move { asset(a, &plain, gzip.as_ref(), &h) }),
         );
     }
     let mcp = routing::post(use_mcp)
@@ -2403,5 +2485,64 @@ mod tests {
             cookie(&headers(&[("cookie", "x__Host-gluur=12; __Host-gluur2=3")])),
             None
         );
+    }
+
+    #[test]
+    fn gzip_is_only_for_who_takes_it() {
+        for yes in [
+            "gzip",
+            "GZip",
+            "x-gzip",
+            "gzip, deflate, br, zstd",
+            "br;q=1.0, gzip;q=0.001",
+            "*",
+            "br, *;q=0.5",
+            "*;q=0, gzip",
+        ] {
+            assert!(accepts_gzip(&headers(&[("accept-encoding", yes)])), "{yes}");
+        }
+        for no in [
+            "",
+            "identity",
+            "br, deflate",
+            "gzip;q=0",
+            "gzip; q=0.000",
+            "gzip;q=0, *",
+            "*, gzip;q=0",
+            "*;q=0",
+            "gzip;q=yes",
+            "gzipped",
+        ] {
+            assert!(!accepts_gzip(&headers(&[("accept-encoding", no)])), "{no}");
+        }
+        assert!(!accepts_gzip(&headers(&[])));
+        assert!(accepts_gzip(&headers(&[
+            ("accept-encoding", "br"),
+            ("accept-encoding", "gzip")
+        ])));
+    }
+
+    #[test]
+    fn the_page_is_one_script() {
+        let paths: Vec<&str> = ASSETS.iter().map(|a| a.path).collect();
+        assert_eq!(
+            paths,
+            [
+                "/",
+                "/style.css",
+                "/app.js",
+                "/icon.svg",
+                "/icon-small.svg",
+                "/wordmark.svg"
+            ]
+        );
+        let script = std::str::from_utf8(built!("app.js")).unwrap();
+        // Neither of another file, nor later: `import{a}from"./b.js"`, `import"./b.js"`, `import("./b.js")`.
+        for other in ["import{", "import\"", "import(", "import*", "from\"./"] {
+            assert!(!script.contains(other), "{other}");
+        }
+        // The single modules are only in builds for tests.
+        assert!(SOURCES.iter().all(|a| a.path.starts_with("/source/")));
+        assert_eq!(SOURCES.is_empty(), !cfg!(debug_assertions));
     }
 }
