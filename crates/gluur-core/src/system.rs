@@ -142,6 +142,8 @@ pub struct State {
     pub can_reset: bool,
     /// It was asked for that, and restarts in a moment.
     pub resets: bool,
+    /// The last time some old files on the card could not be erased. The system does not use them.
+    pub unfinished: bool,
 }
 
 impl State {
@@ -177,6 +179,7 @@ impl State {
             data.extend(text.as_bytes());
         }
         data.push(self.drive.unwrap_or(NO_DRIVE));
+        data.push(self.unfinished.into());
         data.extend(ssh::lines(&self.keys).as_bytes());
         data
     }
@@ -210,7 +213,9 @@ impl State {
         };
         let names = [text(&mut rest)?, text(&mut rest)?, text(&mut rest)?];
         let naming = Naming::from_texts(names)?;
-        let (drive, rest) = rest.split_first()?;
+        let ([drive, unfinished @ 0..=1], rest) = rest.split_first_chunk()? else {
+            return None;
+        };
         let drive = match *drive {
             NO_DRIVE => None,
             m => Some(usb_drive::MINUTES.into_iter().find(|c| *c == m)?),
@@ -231,6 +236,7 @@ impl State {
             drive,
             can_reset: flags & 64 != 0,
             resets: flags & 128 != 0,
+            unfinished: *unfinished == 1,
         })
     }
 }

@@ -10,6 +10,7 @@ const section = get("memory", HTMLElement);
 const text = get("memory-text", HTMLElement);
 const wrong = get("memory-problem", HTMLElement);
 const button = get("memory-button", HTMLButtonElement);
+const form = get("memory-form", HTMLFormElement);
 /** While it is erased, and otherwise. */
 const SOON = 1000, AGAIN = 5000;
 /** After so many looks it should have begun. */
@@ -18,8 +19,8 @@ const BEGIN = 10;
 /** @typedef {{ possible: boolean, on: string, slot: string, id: string | null, size: number, contents: string, unseen: number }} Card */
 /** @type {Card | undefined} */
 let card;
-/** Whether the next click on the button does it. */
-let sure = false;
+/** Whether the page asks for the password. */
+let asks = false;
 /** @type {number | undefined} */
 let timer;
 /** @type {() => void} */
@@ -58,10 +59,11 @@ function draw() {
   text.textContent = now;
   const erase = ["other", "damaged", "failed"].includes(card?.slot ?? "") && card?.id;
   const restart = ["ready", "gone"].includes(card?.slot ?? "");
-  button.hidden = !isAdministrator() || !(erase || restart);
-  if (!erase) sure = false;
-  button.textContent = !erase ? "Restart the device"
-    : sure ? "Really erase it: all files on this card are lost, and the device restarts" : "Erase this card\u2026";
+  if (!erase || !isAdministrator()) asks = false;
+  if (!asks) form.reset();
+  form.hidden = !asks;
+  button.hidden = asks || !isAdministrator() || !(erase || restart);
+  button.textContent = erase ? "Erase this card\u2026" : "Restart the device";
 }
 
 /** Shows it, and then follows it until the panel is closed. */
@@ -70,7 +72,7 @@ export async function followCard() {
   const r = await call("GET", "/api/card");
   if (r.ok) {
     // Another card is another question.
-    if (r.data.id !== card?.id || r.data.slot !== card?.slot) sure = false;
+    if (r.data.id !== card?.id || r.data.slot !== card?.slot) asks = false;
     card = r.data;
   }
   draw();
@@ -80,26 +82,42 @@ export async function followCard() {
   }
 }
 
+/** @param {boolean} now */
+function ask(now) {
+  asks = now;
+  wrong.textContent = "";
+  const said = form.querySelector(".problem");
+  if (said) said.textContent = "";
+  draw();
+  (asks ? get("memory-password", HTMLInputElement) : button).focus();
+}
+
 button.addEventListener("click", async () => {
   if (!card) return;
-  const erase = !["ready", "gone"].includes(card.slot);
-  if (erase && !sure) {
-    sure = true;
-    return draw();
-  }
-  sure = false;
+  if (!["ready", "gone"].includes(card.slot)) return ask(true);
   wrong.textContent = "";
   button.disabled = true;
-  const r = await call("POST", "/api/card", erase ? { erase: card.id } : {}, 90000);
+  const r = await call("POST", "/api/card", {}, 90000);
   button.disabled = false;
-  if (!r.ok) {
-    wrong.textContent = problem(r, "");
-    return followCard();
-  }
-  if (!erase) return restarts();
+  if (r.ok) return restarts();
+  wrong.textContent = problem(r, "");
+  return followCard();
+});
+get("memory-cancel", HTMLButtonElement).addEventListener("click", () => ask(false));
+
+/** Returns what is wrong, or nothing. @param {string} password */
+export async function eraseCard(password) {
+  if (!card) return "";
+  const r = await call("POST", "/api/card", { erase: card.id, password }, 90000);
+  if (!r.ok) return problem(r, "The password is not right.");
   // It can fail within the first seconds, so the page waits for the end of it.
   card = { ...card, slot: "erasing" };
   draw();
+  followErasing();
+  return "";
+}
+
+async function followErasing() {
   let began = false;
   for (let n = 0; ; n += 1) {
     await new Promise((go) => setTimeout(go, SOON));
@@ -112,4 +130,4 @@ button.addEventListener("click", async () => {
     if (card?.slot !== "failed") wrong.textContent = "The card was not erased. The log of the device says why.";
     return draw();
   }
-});
+}

@@ -84,7 +84,11 @@ pub fn time(folder: &Path) -> clock::Settings {
     let mut settings = text
         .and_then(|t| clock::Settings::read(&t))
         .unwrap_or_default();
-    settings.dhcp = small(&folder.join(TIME_DHCP)).as_deref() != Some("off\n");
+    settings.dhcp = match small(&folder.join(TIME_DHCP)).as_deref() {
+        Some(t) => t != "off\n",
+        // An older version had no such file. Whoever chose servers then did not want others.
+        None => !settings.has_own(),
+    };
     settings
 }
 
@@ -114,6 +118,7 @@ fn state(folder: &Path, built_in: Option<&Path>, done: u8, works: bool) -> State
         drive: None,
         can_reset: false,
         resets: fs::symlink_metadata(folder.join(RESET)).is_ok(),
+        unfinished: false,
     };
     state.ssh = match small(&folder.join(SSH)).as_deref() {
         Some("on\n") => true,
@@ -167,7 +172,8 @@ pub struct System {
     names: (Option<Hostname>, String),
     hostname_file: PathBuf,
     /// Whether the system can erase all settings, and where it says so.
-    can_reset: bool,
+    /// Whether it can erase all settings, and whether something is left of the last time.
+    can_reset: (bool, bool),
     reset_file: PathBuf,
     announced: Option<PathBuf>,
     looked: Instant,
@@ -200,7 +206,7 @@ impl System {
             drive_file: around.drive,
             names: Default::default(),
             hostname_file: around.hostname,
-            can_reset: false,
+            can_reset: (false, false),
             reset_file: around.reset,
             announced: around.announced,
             looked: Instant::now(),
@@ -232,7 +238,7 @@ impl System {
         state.card = self.card.clone();
         state.drive = self.drive;
         (state.naming.default, state.naming.used) = self.names.clone();
-        state.can_reset = self.can_reset;
+        (state.can_reset, state.unfinished) = self.can_reset;
         state
     }
 
@@ -249,7 +255,11 @@ impl System {
         // The role of the screen says in the log when that file cannot be used.
         let used = self.announced.as_deref().map(screen::announced);
         let names = (default, used.and_then(Result::ok).unwrap_or_default());
-        let can_reset = small(&self.reset_file).as_deref() == Some("possible\n");
+        let can_reset = match small(&self.reset_file).as_deref() {
+            Some("possible\n") => (true, false),
+            Some("possible\nunfinished\n") => (true, true),
+            _ => (false, false),
+        };
         let new = now != self.time
             || card != self.card
             || drive != self.drive
@@ -354,7 +364,7 @@ impl System {
             ),
             Change::Reset { images } => (
                 "all settings will be erased, and the device restarts",
-                match (self.can_reset, images) {
+                match (self.can_reset.0, images) {
                     (false, _) => Err(io::Error::other("the system cannot do that")),
                     (true, false) => file(RESET, "erase\n", 0o600),
                     (true, true) => file(RESET, "erase images\n", 0o600),

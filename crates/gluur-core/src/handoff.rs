@@ -571,6 +571,7 @@ mod tests {
                 },
                 can_reset: n & 1 != 0,
                 resets: n & 2 != 0,
+                unfinished: n & 4 != 0,
             };
             send_to_role(&starter, ToRole::System(Box::new(state.clone()))).unwrap();
             let got = receive_in_role(&role).unwrap();

@@ -17,7 +17,7 @@ Files are deleted and not overwritten. A memory card keeps old data in places th
 
 ## The files
 
-**`/run/gluur-factory-reset`,** or the file of `--reset-file`, with the line `possible`: the system can do it. The server looks every second. Without it the page shows nothing about this.
+**`/run/gluur-factory-reset`,** or the file of `--reset-file`, with the line `possible`: the system can do it. The server looks every second. Without it the page shows nothing about this. A second line, `unfinished`: the last reset could not erase old files of the owner on the first partition. The system does not use them and tries again at each start, and the page says so.
 
 **`factory-reset` in the folder of `--system-settings`,** mode 0600, one line: `erase`, or `erase images`. After that the program of `--system-changed` runs. It restarts the device a moment later. If the system does not want to, for example because of
 an update, it removes the file and ends with an error, and the page says that nothing was erased.

@@ -56,6 +56,23 @@ async fn without_a_word_from_the_system_nobody_can_ask_for_it() {
 }
 
 #[tokio::test]
+async fn the_system_says_when_something_is_left() {
+    let (d, mut c) = device().await;
+    let left = async |c: &mut Client| c.call("GET", "/api/reset", None).await.1;
+    let now = json!({ "possible": true, "unfinished": false });
+    assert_eq!(left(&mut c).await, now);
+    fs::write(d.path("gluur-factory-reset"), "possible\nunfinished\n").unwrap();
+    let now = json!({ "possible": true, "unfinished": true });
+    for _ in 0..100 {
+        if left(&mut c).await == now {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nobody hears of it");
+}
+
+#[tokio::test]
 async fn an_administrator_asks_for_it_with_the_password() {
     let (d, mut c) = device().await;
     let runs = d.runs().len();

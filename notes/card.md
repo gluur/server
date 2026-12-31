@@ -14,7 +14,7 @@ The system around the server decides at its start where `/data` is, and the serv
 | our file system, but damaged | in the device |
 | anything else, also the card of a NanoKVM | in the device. The card is not mounted and not changed |
 
-**A card is erased only when an administrator says so in the page,** after a question that names what is on it. The request carries the id of the card, and three places compare it with the card
+**A card is erased only when an administrator says so in the page,** with the password, after a question that names what is on it. The request carries the id of the card, and three places compare it with the card
 in the slot: the web role, the starting process and the system. So a card that somebody put in after the question is safe.
 
 If the card is taken out while its images are used, the virtual drive stops working and everything else goes on. The page says so.

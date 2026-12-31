@@ -15,6 +15,7 @@ export async function showReset(decides) {
   if (!decides) return void (section.hidden = true);
   const r = await call("GET", "/api/reset");
   section.hidden = !r.ok || !r.data.possible;
+  get("reset-left", HTMLElement).hidden = !r.data?.unfinished;
 }
 
 /** Returns what is wrong, or nothing. @param {string} password */

@@ -9,7 +9,7 @@ import { showTime } from "./time.js";
 import { addToken, closeToken, letIn, showTokens } from "./tokens.js";
 import { beginCodes, closeCodes, newRecovery, showCodes, turnOffCodes, turnOnCodes } from "./codes.js";
 import { get } from "./dom.js";
-import { followCard, setCardRestart } from "./card.js";
+import { eraseCard, followCard, setCardRestart } from "./card.js";
 import { DrivePanel } from "./drive.js";
 import { InputSender } from "./input.js";
 import { COMBINATIONS, HOLDS, KEYS } from "./keys.js";
@@ -933,6 +933,7 @@ onSubmit(get("hostname-form", HTMLFormElement), async () => {
   if (said === null) showCertificate();
   return said;
 });
+onSubmit(get("memory-form", HTMLFormElement), () => eraseCard(value("memory-password")));
 onSubmit(get("usb-drive-form", HTMLFormElement), () => openUsbDrive(value("usb-drive-password")));
 onSubmit(get("ssh-on", HTMLFormElement), () => sshOn(value("ssh-password")));
 onSubmit(get("ssh-off", HTMLFormElement), sshOff);
