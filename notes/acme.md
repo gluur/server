@@ -59,4 +59,4 @@ Otherwise the work begins, `busy` is true until it ends, and then `worked` is tr
 ## Tests
 
 `cargo test -p gluur-acme` and `cargo test -p gluur --test acme`, with a server that stands for the real ones and does many things wrong. `tools/test-acme.sh` does the main parts with the real programs Pebble and step-ca, in a network of its own in which there is nothing but this computer: a certificate, the next one before the end, a refused name, a failed proof, a wrong root, and a server that is away and comes back.
-It downloads nothing: put `pebble`, `step` and `step-ca` into `$NK/acme` first.
+It downloads nothing: put `pebble`, `step` and `step-ca` into the folder `acme` of the build machine first.
