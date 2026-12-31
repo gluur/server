@@ -18,6 +18,8 @@ export LD_LIBRARY_PATH=$X/lib/x86_64-linux-gnu:$A/lib/x86_64-linux-gnu${LD_LIBRA
 export CC_riscv64gc_unknown_linux_musl=$X/bin/riscv64-linux-gnu-gcc
 export AR_riscv64gc_unknown_linux_musl=$X/bin/riscv64-linux-gnu-ar
 export CFLAGS_riscv64gc_unknown_linux_musl="-march=rv64gc -mabi=lp64d -isystem $X/riscv64-linux-gnu/include -U_FORTIFY_SOURCE -fno-stack-protector"
+# Puts the page together, see crates/gluur-web/build.rs.
+export GLUUR_ESBUILD=${GLUUR_ESBUILD:-$NK/esbuild/root/usr/bin/esbuild}
 # The same for a Raspberry Pi with 64 bits. The musl that comes with Rust has no helpers for "outline atomics".
 export CC_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-gcc
 export AR_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-ar
