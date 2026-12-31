@@ -24,7 +24,7 @@ function told(r) {
     case "users": return "There are too many tokens. Delete one first.";
     case "taken": return "You already have a token with this name.";
     case "user-name": return "This name cannot be used. Use at most 32 letters, digits, spaces and . _ - @.";
-    case "clock": return "The clock of the device is wrong, so it cannot make a token that ends. The device gets the time from the internet.";
+    case "clock": return "The clock of the device is wrong, so it cannot make a token that ends. The device gets the time from the network.";
     case "gone": return "This token is no longer there.";
     default: return problem(r, "The password is not right.");
   }

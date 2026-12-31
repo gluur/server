@@ -468,7 +468,7 @@
     <summary>Let programs in</summary>
     <form id="agents-allow">
       <input type="text" name="username" autocomplete="username" hidden>
-      <p>This counts for all users. Each user makes tokens for the own programs.</p>
+      <p>This counts for all users. Each user makes tokens for their own programs.</p>
       <label for="agents-password">Your Gluur password</label>
       <input id="agents-password" type="password" autocomplete="current-password" maxlength="200" required>
       <p class="problem" role="alert"></p>
@@ -811,7 +811,7 @@
     <p id="ssh-command-part" class="command" hidden><code id="ssh-command" class="print"></code></p>
     <p id="ssh-root" hidden></p>
     <div id="ssh-free" class="trial" hidden>
-      <p>Root has no password, because the first administrator was deleted, disabled or made less. <span id="ssh-free-keys"></span></p>
+      <p>Root has no password, because the first administrator was deleted or disabled, or is no longer an administrator. <span id="ssh-free-keys"></span></p>
       <details id="ssh-free-part">
       <summary>Use my password for root</summary>
       <form id="ssh-take">

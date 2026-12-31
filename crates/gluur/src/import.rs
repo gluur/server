@@ -367,7 +367,7 @@ fn read_config(text: &str) -> Result<Wanted, Wrong> {
         }
         let secret = match p.text("password")? {
             Some((line, s)) if !is_passphrase(&s) => {
-                let text = "`password` of a wireless network needs 8 to 63 letters without accents, digits or signs";
+                let text = "`password` of a wireless network needs 8 to 63 characters: letters without accents, digits and signs";
                 return wrong(CONFIG, line, text);
             }
             Some((_, s)) => Secret::New(s),
