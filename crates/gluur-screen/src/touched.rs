@@ -502,7 +502,7 @@ mod tests {
     const RESET: Touch = Touch::At(220, 120);
 
     fn with(keys: Keys, t: Instant) -> Touched {
-        let mut s = Touched::new(Keeper::new(443, t), (300, 240), t);
+        let mut s = Touched::new(Keeper::new(443, t), (280, 240), t);
         let seen = Seen {
             keys,
             computer: Computer::On,

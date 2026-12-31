@@ -1,4 +1,4 @@
-//! The pages for a screen with colours: 240 lines, and 240 or 300 columns.
+//! The pages for a screen with colours: 240 lines, and 240 or 280 columns.
 
 use tiny_screen::smooth::{Align, BOLD, Face as Letters, REGULAR, Shape, disc, fill, stroke};
 use tiny_screen::{Canvas, Colors, Qr, Rect, Rgb};
@@ -25,6 +25,21 @@ const FAINT: Rgb = Rgb(0x5b, 0x62, 0x70);
 
 /// Nobody can read less than this from a distance. A longer text loses its end.
 const SMALLEST: f32 = 13.;
+
+/// The glass with this many columns has round corners.
+const ROUND: i32 = 280;
+/// How round, seen on a JetKVM with a drawing of circles.
+const CORNER: f32 = 44.;
+
+/// How far from the sides something stays that is so near to the upper or lower edge.
+fn side(width: i32, near: f32) -> f32 {
+    if width != ROUND {
+        return 12.;
+    }
+    let up = (CORNER - near).clamp(0., CORNER);
+    let cut = CORNER - (CORNER * CORNER - up * up).sqrt();
+    (cut + 4.).max(12.)
+}
 
 /// Text that becomes smaller until it fits.
 struct Pen<'a> {
@@ -57,12 +72,13 @@ impl Pen<'_> {
 
     fn middle(&mut self, letters: &Letters, y: f32, size: f32, color: Rgb, text: &str) {
         let w = self.c.width() as f32;
+        let near = (LINES as f32 - y).min(y - size * 0.75);
         self.text(
             (letters, size, color),
             (w / 2., y),
             Align::Middle,
             text,
-            w - 24.,
+            w - 2. * side(self.c.width(), near),
         );
     }
 }
@@ -139,14 +155,16 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
                 let most = if narrow { 115 } else { 138 };
                 let step = most / (q.side() + 2);
                 let side = step * (q.side() + 2);
-                let x = i32::from(width) - side - 14;
+                let corner = if i32::from(width) == ROUND { 6 } else { 0 };
+                let (x, top) = (i32::from(width) - side - 14 - corner, 12 + corner);
                 left = x as f32;
-                let (x0, y0, s) = (x as f32, 12., side as f32);
+                let (x0, y0, s) = (x as f32, top as f32, side as f32);
                 fill(&mut c, &Shape::rounded(x0, y0, s, s, 8.), WHITE);
                 for y in 0..q.side() {
                     for i in 0..q.side() {
                         if q.is_dark(i, y) {
-                            let at = Rect::new(x + (i + 1) * step, 12 + (y + 1) * step, step, step);
+                            let at =
+                                Rect::new(x + (i + 1) * step, top + (y + 1) * step, step, step);
                             c.fill(at, INK);
                         }
                     }
@@ -301,8 +319,9 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             p.middle(&BOLD, 188., 26., YELLOW, title);
             p.middle(&BOLD, 210., 17., WHITE, watching);
             let grey = (&REGULAR, 16., GREY);
-            p.text(grey, (12., 230.), Align::Left, pictures, w / 2.);
-            p.text(grey, (w - 12., 230.), Align::Right, data, w / 2. - 20.);
+            let x = side(width.into(), 9.);
+            p.text(grey, (x, 230.), Align::Left, pictures, w / 2. - x);
+            p.text(grey, (w - x, 230.), Align::Right, data, w / 2. - x - 8.);
         }
         Scene::Picture {
             face: f,
@@ -331,20 +350,10 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             let nobody = pictures.is_empty();
             let (y, size) = if nobody { (212., 20.) } else { (201., 18.) };
             p.middle(&BOLD, y, size, faint, watching);
-            p.text(
-                (&REGULAR, 17., faint),
-                (12., 227.),
-                Align::Left,
-                pictures,
-                w / 2.,
-            );
-            p.text(
-                (&REGULAR, 17., faint),
-                (w - 12., 227.),
-                Align::Right,
-                data,
-                w / 2. - 20.,
-            );
+            let x = side(width.into(), 12.);
+            let small = (&REGULAR, 17., faint);
+            p.text(small, (x, 227.), Align::Left, pictures, w / 2. - x);
+            p.text(small, (w - x, 227.), Align::Right, data, w / 2. - x - 8.);
         }
         Scene::Storage {
             images,
@@ -382,6 +391,7 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
                 if used { YELLOW } else { LINE },
             );
             let mut p = Pen { c: &mut c };
+            let x = side(width.into(), 8.);
             let (small, large) = if used {
                 (DARK_ON_YELLOW, INK)
             } else {
@@ -389,13 +399,19 @@ pub fn paint(scene: &Scene, width: u16, height: u16) -> Colors {
             };
             p.text(
                 (&REGULAR, 15., small),
-                (12., 209.),
+                (x, 209.),
                 Align::Left,
                 "Virtual drive",
-                w - 24.,
+                w - 2. * x,
             );
             let name = if used { drive } else { "Empty" };
-            p.text((&BOLD, 20., large), (12., 231.), Align::Left, name, w - 24.);
+            p.text(
+                (&BOLD, 20., large),
+                (x, 231.),
+                Align::Left,
+                name,
+                w - 2. * x,
+            );
         }
         Scene::Computer {
             title,
@@ -607,10 +623,10 @@ fn page(sheet: &Sheet, width: u16, height: u16) -> Colors {
     } else {
         (YELLOW, LINE)
     };
-    let (gap, side) = (4., 12.);
-    let long = (f32::from(width) - 2. * side + gap) / f32::from(count) - gap;
+    let (gap, left) = (4., side(width.into(), 7.));
+    let long = (f32::from(width) - 2. * left + gap) / f32::from(count) - gap;
     for i in 0..count {
-        let x = side + (long + gap) * f32::from(i);
+        let x = left + (long + gap) * f32::from(i);
         let color = if i == at { on } else { off };
         fill(&mut c, &Shape::rounded(x, 7., long, 5., 2.5), color);
     }
@@ -822,7 +838,7 @@ mod tests {
             ),
             ("10-update", Some(place()), Some(update), 443, 0, None),
         ];
-        for width in [300, 240] {
+        for width in [280, 240] {
             let t = Instant::now();
             let mut seen = vec![sample(width, 240)];
             for (name, place, says, port, taps, hold) in cases.iter().cloned() {
@@ -884,10 +900,25 @@ mod tests {
                         .all(|y| p.get(0, y) == edge && p.get(i32::from(width) - 1, y) == edge),
                     "{name}"
                 );
+                if width == 280 && name != "5-vitals" {
+                    nothing_in_the_corners(&p, name);
+                }
                 if let Some(f) = &folder {
                     std::fs::write(f.join(format!("{width}-{name}.png")), p.to_png()).unwrap();
                 }
                 seen.push(p);
+            }
+        }
+    }
+
+    /// Nobody sees what is there, so it is only the ground. The graph of the processor may go on.
+    fn nothing_in_the_corners(p: &Colors, name: &str) {
+        for y in (0..44).chain(196..240) {
+            let up = (44 - y).max(y - 195);
+            for x in (0..44).filter(|x| (44 - x) * (44 - x) + up * up > 45 * 45) {
+                for x in [x, 279 - x] {
+                    assert_eq!(p.get(x, y), p.get(0, y), "{name}: {x}, {y}");
+                }
             }
         }
     }
@@ -905,13 +936,13 @@ mod tests {
             problem: false,
             text: "gluur.local".into(),
         };
-        let open = paint(&scene(0), 300, 240);
-        let middle = |c: &Colors| c.get(150 - 37, 79);
+        let open = paint(&scene(0), 280, 240);
+        let middle = |c: &Colors| c.get(140 - 37, 79);
         assert_eq!(middle(&open), INK.to_565());
-        let closed = paint(&scene(Face::CLOSED), 300, 240);
+        let closed = paint(&scene(Face::CLOSED), 280, 240);
         assert_eq!(middle(&closed), YELLOW.to_565());
         for y in 145..240 {
-            for x in 0..300 {
+            for x in 0..280 {
                 assert_eq!(open.get(x, y), closed.get(x, y));
             }
         }

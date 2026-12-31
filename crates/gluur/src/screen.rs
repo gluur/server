@@ -352,8 +352,9 @@ const MINUTES: Duration = Duration::from_secs(10);
 const MEASURE: Duration = Duration::from_secs(2);
 
 /// Not as bright as it can be: at night it stands beside somebody. JetKVM and Luckfox begin with a quarter and a third.
-const BRIGHT: u8 = 80;
-const DIM: u8 = 16;
+// JetKVM's own software allows no more than this, because of the power that it takes.
+const BRIGHT: u8 = 100;
+const DIM: u8 = 32;
 
 /// Decides what is there, for both kinds of screens.
 enum Brain {

@@ -230,7 +230,7 @@ impl Board for Sim {
         if *self == Sim::Touch {
             return Ok(Some(Wiring::Colors(Glass {
                 upside_down: wanted.upside_down == Some(true),
-                size: wanted.size.unwrap_or((300, 240)),
+                size: wanted.size.unwrap_or((280, 240)),
             })));
         }
         let (width, height) = wanted.size.unwrap_or((128, 64));
@@ -565,7 +565,7 @@ impl Board for JetKvm {
         }
         Ok(Some(Wiring::Colors(Glass {
             upside_down: wanted.upside_down == Some(true),
-            size: (300, 240),
+            size: (280, 240),
         })))
     }
 
@@ -910,7 +910,7 @@ mod tests {
                     upside_down: turned,
                     ..none.clone()
                 };
-                let size = (300, 240);
+                let size = (280, 240);
                 let upside_down = turned == Some(true);
                 assert_eq!(
                     screen(&w),
