@@ -62,7 +62,8 @@ Everything that `crates/board-jetkvm` knows about these boards, and where it is 
 Nobody has tried the ATX board.
 
 A real DC board, 2027-01-01, on the microSD model: its version is `EXTVER;jetkvm-dc;0.2.0`, and it says `Error reading ina` every second with
-only 5 V at its USB-C port and nothing at its DC input. It gave the JetKVM its power that way. Others saw that with a supply too: github.com/jetkvm/dc-extension-firmware, issue 7.
+only 5 V at its USB-C port and nothing at its DC input. It gave the JetKVM its power that way. The same with 16.8 V at the
+DC input alone, after a new start of the board; it gave the JetKVM its power that way too. So its meter does not answer at all. Others saw that with a supply too: github.com/jetkvm/dc-extension-firmware, issue 7.
 
 # Fact sheet: the power extension of the GL.iNet Comet (GL-ATXPC)
 
