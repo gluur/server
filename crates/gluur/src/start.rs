@@ -217,6 +217,8 @@ fn images(path: &Path) -> io::Result<()> {
 /// Lets go of the buttons when the input role cannot: the kernel leaves a line as it is when a process ends.
 struct Watch {
     buttons: Option<Box<dyn PowerButtons>>,
+    /// The line to a board in the supply. Only the input role reads it.
+    supply: Option<OwnedFd>,
     down: Option<Instant>,
 }
 
@@ -227,9 +229,19 @@ impl Watch {
     fn new(options: &Options) -> Self {
         let board = options.hardware();
         if !board.has_power() {
-            let (buttons, down) = (None, None);
-            return Watch { buttons, down };
+            return Watch {
+                buttons: None,
+                supply: None,
+                down: None,
+            };
         }
+        let supply = board
+            .has_supply(options)
+            .then(|| board.supply_line(options));
+        let supply = supply.and_then(|line| {
+            line.inspect_err(|e| gluur_core::log!("start: no DC board can be used: {e}"))
+                .ok()
+        });
         let buttons = match board.buttons(options) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -240,8 +252,11 @@ impl Watch {
                 None
             }
         };
-        let down = None;
-        Watch { buttons, down }
+        Watch {
+            buttons,
+            supply,
+            down: None,
+        }
     }
 
     fn release(&mut self) {
@@ -253,7 +268,11 @@ impl Watch {
 
     /// For the input role, if it cannot open them itself.
     fn share(&self) -> Option<OwnedFd> {
-        let shared = self.buttons.as_ref()?.share();
+        let shared = match (&self.buttons, &self.supply) {
+            (Some(b), _) => b.share(),
+            (None, Some(line)) => line.try_clone().map(Some),
+            (None, None) => return None,
+        };
         shared.unwrap_or_else(|e| {
             gluur_core::log!("start: no power buttons: {e}");
             None

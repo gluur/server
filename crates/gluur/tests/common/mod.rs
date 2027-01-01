@@ -218,6 +218,11 @@ impl Server {
         std::fs::write(self.dir.0.join("sim/sim-computer"), state).unwrap();
     }
 
+    /// The board in the supply of the simulated computer, see `board_sim::SimSupply`. Nothing: there is none.
+    pub fn supply(&self, state: &str) {
+        std::fs::write(self.dir.0.join("sim/sim-supply"), state).unwrap();
+    }
+
     /// How the simulated computer treats Caps Lock, see `board_sim::lights_file`.
     pub fn lights(&self, word: &str) {
         std::fs::write(self.dir.0.join("sim/sim-lights"), word).unwrap();

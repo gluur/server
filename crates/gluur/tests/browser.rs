@@ -2506,6 +2506,44 @@ async fn the_page_shows_only_the_buttons_that_are_connected() {
 
 #[tokio::test]
 #[ignore = "needs Chromium"]
+async fn a_person_switches_the_supply() {
+    let server = Server::start();
+    let mut t = Tab::open(&server, &[]).await;
+    t.setup().await;
+    t.click("#power-open").await;
+    t.until("!document.querySelector('#supply').checkVisibility()")
+        .await;
+    server.supply("10");
+    t.sees("The power supply is on.").await;
+    t.sees("12.03 V \u{b7} 0.50 A \u{b7} 6.0 W").await;
+    t.picture("supply").await;
+    t.click("#supply-off").await;
+    t.sees("Turn the power off?").await;
+    t.picture("supply-confirm").await;
+    t.click("#supply-no").await;
+    t.sees("The power supply is on.").await;
+    t.click("#supply-off").await;
+    t.click("#supply-yes").await;
+    t.sees("The power supply is off.").await;
+    t.js("(s => { s.value = 'same'; s.dispatchEvent(new Event('change')); })(document.querySelector('#supply-after'))").await;
+    let file = server.dir.0.join("sim/sim-supply");
+    eventually("the choice", || {
+        (std::fs::read_to_string(&file).unwrap() == "02").then_some(())
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Nothing to confirm this time.
+    t.click("#supply-on").await;
+    t.sees("The power supply is on.").await;
+    server.supply("?2");
+    t.sees("Gluur cannot see whether the power is on").await;
+    t.until("['on', 'off'].every(n => document.querySelector(`#supply-${n}`).checkVisibility())")
+        .await;
+    t.picture("supply-blind").await;
+    t.no_errors(&[]);
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium"]
 async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;

@@ -180,6 +180,26 @@
 
 <div id="power" class="keys" popover>
   <h2>Power</h2>
+  <section id="supply" hidden>
+    <p id="supply-state" role="status"></p>
+    <p id="supply-measured" class="hint"></p>
+    <div id="supply-choices" class="choices">
+      <div><button id="supply-on" type="button">Turn power on</button><p class="hint">Gives the computer power.</p></div>
+      <div><button id="supply-off" type="button">Turn power off</button><p class="hint">Cuts the power at once. Unsaved work is lost.</p></div>
+      <div id="supply-after-part"><label for="supply-after">After a power cut</label>
+        <select id="supply-after">
+          <option value="off">Stay off</option>
+          <option value="on">Turn on</option>
+          <option value="same">As it was before</option>
+        </select></div>
+    </div>
+    <div id="supply-confirm" class="confirm" hidden>
+      <p>This cuts the power at once, and unsaved work is lost. Turn the power off?</p>
+      <button id="supply-yes" type="button" class="main">Turn power off</button>
+      <button id="supply-no" type="button">Cancel</button>
+    </div>
+  </section>
+  <section id="power-buttons">
   <p id="power-state" role="status"></p>
   <div id="power-choices" class="choices">
     <div><button id="power-short" type="button">Press power button</button><p id="power-short-hint" class="hint"></p></div>
@@ -191,6 +211,7 @@
     <button id="power-yes" type="button" class="main"></button>
     <button id="power-no" type="button">Cancel</button>
   </div>
+  </section>
 </div>
 
 <div id="drive" class="keys" popover>

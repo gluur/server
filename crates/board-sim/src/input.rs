@@ -5,10 +5,10 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use gluur_core::board::{InputSink, PowerButtons};
+use gluur_core::board::{InputSink, PowerButtons, PowerSupply};
 use gluur_core::input::ToInput;
 use gluur_core::link::Message;
-use gluur_core::power::{Button, Computer, Locks, Usb};
+use gluur_core::power::{AfterCut, Button, Computer, Locks, SupplyAsk, SupplyState, Usb};
 
 /// Records all input and passes it on to the simulated screen.
 pub struct SimInput {
@@ -114,7 +114,7 @@ impl InputSink for SimInput {
                 self.hold(&[], now)?;
                 writeln!(self.record, "release")?
             }
-            ToInput::Press(_) => return Ok(()),
+            ToInput::Press(_) | ToInput::Supply(_) => return Ok(()),
         }
         let mut bytes = Vec::new();
         event.write(&mut bytes);
@@ -232,6 +232,50 @@ impl PowerButtons for SimPower {
             Computer::On
         } else {
             Computer::Off
+        }
+    }
+}
+
+/// A board in the supply. It is there while its file has something in it: 1 or 0 for on or off or ? without a meter, and 0, 1 or 2 for what comes after a power cut.
+/// Nothing else depends on it: the simulated computer stays on.
+pub struct SimSupply(File);
+
+impl SimSupply {
+    pub(crate) fn new(path: &Path) -> io::Result<Self> {
+        Ok(SimSupply(open_computer(path)?))
+    }
+}
+
+impl PowerSupply for SimSupply {
+    fn state(&mut self) -> io::Result<Option<SupplyState>> {
+        let mut b = [0; 2];
+        if self.0.read_at(&mut b, 0)? < 2 {
+            return Ok(None);
+        }
+        if b[0] == b'?' {
+            return Ok(Some(SupplyState::BLIND));
+        }
+        let on = b[0] == b'1';
+        let after_cut = AfterCut::ALL.get(usize::from(b[1].wrapping_sub(b'0')));
+        Ok(Some(SupplyState {
+            on: Some(on),
+            millivolts: if on { 12_034 } else { 0 },
+            milliamps: if on { 501 } else { 0 },
+            milliwatts: if on { 6032 } else { 0 },
+            after_cut: after_cut.copied(),
+        }))
+    }
+
+    fn ask(&mut self, what: SupplyAsk) -> io::Result<()> {
+        match what {
+            SupplyAsk::Switch(on) => {
+                self.0.rewind()?;
+                self.0.write_all(if on { b"1" } else { b"0" })
+            }
+            SupplyAsk::AfterCut(a) => {
+                self.0.seek(io::SeekFrom::Start(1))?;
+                self.0.write_all(&[b'0' + a as u8])
+            }
         }
     }
 }

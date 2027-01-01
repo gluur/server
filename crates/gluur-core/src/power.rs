@@ -1,4 +1,4 @@
-//! The power and reset buttons of the attached computer.
+//! The power and reset buttons of the attached computer, and a switch in its supply.
 //!
 //! The input role times each press itself and limits how often it presses. So a web role that hangs or was taken over can neither
 //! hold a button for ever nor press it all the time.
@@ -184,6 +184,99 @@ impl PowerState {
     }
 }
 
+/// What a board in the supply does when it gets power itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterCut {
+    Off,
+    On,
+    /// As it was before.
+    Same,
+}
+
+impl AfterCut {
+    pub const ALL: [AfterCut; 3] = [AfterCut::Off, AfterCut::On, AfterCut::Same];
+
+    fn from_number(n: u8) -> Option<Self> {
+        AfterCut::ALL.get(usize::from(n)).copied()
+    }
+}
+
+/// What a board in the supply of the computer says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupplyState {
+    /// `None`: the board is there and listens, but its meter does not answer, so nothing else is known either.
+    pub on: Option<bool>,
+    pub millivolts: i32,
+    /// Negative when the current goes the other way.
+    pub milliamps: i32,
+    pub milliwatts: i32,
+    /// `None`: this board cannot do it.
+    pub after_cut: Option<AfterCut>,
+}
+
+/// What a page can ask of it. Without supply the computer is off at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupplyAsk {
+    Switch(bool),
+    AfterCut(AfterCut),
+}
+
+impl SupplyState {
+    /// Without an answer of the meter.
+    pub const BLIND: SupplyState = SupplyState {
+        on: None,
+        millivolts: 0,
+        milliamps: 0,
+        milliwatts: 0,
+        after_cut: None,
+    };
+}
+
+impl SupplyAsk {
+    pub const ALL: [SupplyAsk; 5] = [
+        SupplyAsk::Switch(false),
+        SupplyAsk::Switch(true),
+        SupplyAsk::AfterCut(AfterCut::Off),
+        SupplyAsk::AfterCut(AfterCut::On),
+        SupplyAsk::AfterCut(AfterCut::Same),
+    ];
+
+    pub(crate) fn number(self) -> u8 {
+        match self {
+            SupplyAsk::Switch(on) => u8::from(on),
+            SupplyAsk::AfterCut(a) => 2 + a as u8,
+        }
+    }
+
+    pub(crate) fn from_number(n: u8) -> Result<Self, Bad> {
+        let ask = SupplyAsk::ALL.get(usize::from(n)).copied();
+        ask.ok_or(Bad::Value("supply"))
+    }
+}
+
+/// How often the supply may be told something, so that a web role that was taken over can neither rattle with the switch nor wear out the
+/// memory of the board. What comes too early is refused and not kept for later.
+#[derive(Debug, Default)]
+pub struct Patience {
+    /// The last times, the oldest first.
+    begun: VecDeque<Instant>,
+}
+
+impl Patience {
+    pub fn allows(&mut self, now: Instant) -> bool {
+        let last = self.begun.back().is_some_and(|t| now < *t + PAUSE);
+        let many = self.begun.len() == MOST && now < self.begun[0] + WINDOW;
+        if last || many {
+            return false;
+        }
+        if self.begun.len() == MOST {
+            self.begun.pop_front();
+        }
+        self.begun.push_back(now);
+        true
+    }
+}
+
 /// What the lights of our keyboard show: the computer sends them, HID Usage Tables, 11. It decides alone what is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Locks {
@@ -213,10 +306,12 @@ pub enum FromInput {
     Usb(Option<Usb>),
     /// `None`: the computer has not said it since it was connected, and maybe never will.
     Locks(Option<Locks>),
+    /// `None`: no board is in the supply of the computer, or it is silent.
+    Supply(Option<SupplyState>),
 }
 
 impl Message for FromInput {
-    const MAX: usize = 8;
+    const MAX: usize = 16;
 
     fn write(&self, out: &mut Vec<u8>) {
         let state = match self {
@@ -233,6 +328,15 @@ impl Message for FromInput {
             }
             FromInput::Locks(l) => {
                 return out.extend_from_slice(&[4, l.map_or(8, Locks::lights)]);
+            }
+            FromInput::Supply(None) => return out.push(5),
+            FromInput::Supply(Some(s)) => {
+                let after = s.after_cut.map_or(3, |a| a as u8);
+                out.extend_from_slice(&[6, s.on.map_or(2, u8::from), after]);
+                for v in [s.millivolts, s.milliamps, s.milliwatts] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                return;
             }
         };
         let Some(s) = state else {
@@ -283,6 +387,27 @@ impl Message for FromInput {
                 8 => Ok(FromInput::Locks(None)),
                 _ => Err(Bad::Value("lights")),
             },
+            5 => Ok(FromInput::Supply(None)),
+            6 => {
+                let on = match f.u8()? {
+                    0 => Some(false),
+                    1 => Some(true),
+                    2 => None,
+                    _ => return Err(Bad::Value("supply")),
+                };
+                let after_cut = match f.u8()? {
+                    3 => None,
+                    n => Some(AfterCut::from_number(n).ok_or(Bad::Value("supply"))?),
+                };
+                let mut number = || f.array().map(i32::from_le_bytes);
+                Ok(FromInput::Supply(Some(SupplyState {
+                    on,
+                    millivolts: number()?,
+                    milliamps: number()?,
+                    milliwatts: number()?,
+                    after_cut,
+                })))
+            }
             k => Err(Bad::Kind(k)),
         }
     }
@@ -371,6 +496,18 @@ mod tests {
         assert_eq!(p.next(t + ms(8000)), None);
         assert!(p.ask(Press::Reset, t + ms(8000)));
         assert_eq!(p.end(t + ms(8500)), Some(Button::Reset));
+    }
+
+    #[test]
+    fn nobody_can_rattle_with_the_supply() {
+        let t = Instant::now();
+        let mut p = Patience::default();
+        let times = (0..1200).map(|n| n * 100);
+        let good: Vec<u64> = times
+            .filter(|ms| p.allows(t + Duration::from_millis(*ms)))
+            .collect();
+        let first = [0, 2000, 4000, 6000, 8000, 10_000];
+        assert_eq!(good, [first, first.map(|ms| ms + 60_000)].concat());
     }
 
     #[test]

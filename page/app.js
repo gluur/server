@@ -436,7 +436,7 @@ function sayWho(who) {
 
 /** @param {import("./live.js").Control} control */
 function showControl(control) {
-  const { mine, taken, who, ready, power, usb, locks, drive: inDrive, quality } = control;
+  const { mine, taken, who, ready, power, supply, usb, locks, drive: inDrive, quality } = control;
   showQuality(quality, mine);
   // While there is no connection the other texts say enough.
   const connected = !["connecting", "lost", "full", "login"].includes(live.state) || taken;
@@ -471,13 +471,19 @@ function showControl(control) {
   const usbLine = get("usb", HTMLElement);
   usbLine.hidden = !works || !may("input") || !usbText || live.state !== "live";
   if (usbLine.textContent !== usbText) usbLine.textContent = usbText;
-  get("power-open", HTMLButtonElement).hidden = !power;
+  get("power-open", HTMLButtonElement).hidden = !power && !supply;
   get("drive-open", HTMLButtonElement).hidden = !inDrive && may("watch");
   // Who has no control can only upload and delete.
   drive.show(works ? inDrive : null);
   if (!works && !may("images")) drivePanel.hidePopover();
   if (!works) keysPanel.hidePopover();
-  if (!works || !power) return powerPanel.hidePopover();
+  if (!works || (!power && !supply)) return powerPanel.hidePopover();
+  showSupply(supply);
+  get("power-buttons", HTMLElement).hidden = !power;
+  if (!power) {
+    if (asked) askPress(undefined);
+    return;
+  }
 
   for (const [id, there] of /** @type {const} */ ([["power-short", power.button], ["power-long", power.button], ["power-reset", power.reset]])) {
     const row = get(id, HTMLButtonElement).parentElement;
@@ -506,6 +512,67 @@ get("take-control", HTMLButtonElement).addEventListener("click", () => {
   program = "";
   live.takeControl();
   backToScreen();
+});
+
+/** What the person wants the supply to be, until it is so. @type {boolean | undefined} */
+let wantsSupply;
+let supplyTimer = 0;
+
+/** @param {import("./live.js").Supply | null} supply */
+function showSupply(supply) {
+  get("supply", HTMLElement).hidden = !supply;
+  if (!supply || supply.on === wantsSupply) wantsSupply = undefined;
+  if (!supply || supply.on === false) askSupply(false);
+  if (!supply) return;
+  const { on, volts, amps, watts, after } = supply;
+  get("supply-state", HTMLElement).textContent = on === null
+    ? "Gluur cannot see whether the power is on, because the meter of the DC board does not answer. Check that a power supply is plugged into its DC input."
+    : on ? "The power supply is on." : "The power supply is off.";
+  const n = (/** @type {number} */ v, /** @type {number} */ digits) => (Math.abs(v) / 1000).toFixed(digits);
+  get("supply-measured", HTMLElement).hidden = on === null;
+  get("supply-measured", HTMLElement).textContent = `${n(volts, 2)} V \u00b7 ${n(amps, 2)} A \u00b7 ${n(watts, 1)} W`;
+  // Without the meter both are there.
+  for (const [id, there] of /** @type {const} */ ([["supply-on", on !== true], ["supply-off", on !== false]])) {
+    const button = get(id, HTMLButtonElement);
+    button.disabled = wantsSupply !== undefined;
+    if (button.parentElement) button.parentElement.hidden = !there;
+  }
+  get("supply-after-part", HTMLElement).hidden = !after;
+  const select = get("supply-after", HTMLSelectElement);
+  if (after && document.activeElement !== select) select.value = after;
+}
+
+/** @param {boolean} ask */
+function askSupply(ask) {
+  const part = get("supply-confirm", HTMLElement);
+  if (part.hidden === !ask) return;
+  part.hidden = !ask;
+  get("supply-choices", HTMLElement).hidden = ask;
+  if (ask) get("supply-no", HTMLButtonElement).focus();
+}
+
+/** @param {boolean} on */
+function switchSupply(on) {
+  askSupply(false);
+  wantsSupply = on;
+  live.supply(on);
+  clearTimeout(supplyTimer);
+  // The device may refuse it, when somebody switches very often.
+  supplyTimer = setTimeout(() => {
+    wantsSupply = undefined;
+    showSupply(live.control.supply);
+  }, 4000);
+  showSupply(live.control.supply);
+}
+get("supply-on", HTMLButtonElement).addEventListener("click", () => switchSupply(true));
+get("supply-off", HTMLButtonElement).addEventListener("click", () => askSupply(true));
+get("supply-yes", HTMLButtonElement).addEventListener("click", () => switchSupply(false));
+get("supply-no", HTMLButtonElement).addEventListener("click", () => askSupply(false));
+get("supply-after", HTMLSelectElement).addEventListener("change", () => {
+  const select = get("supply-after", HTMLSelectElement);
+  live.cut(/** @type {"off" | "on" | "same"} */ (select.value));
+  // From now on it shows what the board says.
+  select.blur();
 });
 
 /** @type {import("./live.js").Press | undefined} The press that the person still has to confirm. */
@@ -538,7 +605,10 @@ get("power-yes", HTMLButtonElement).addEventListener("click", () => {
   if (asked) live.press(asked);
   askPress(undefined);
 });
-powerPanel.addEventListener("beforetoggle", () => askPress(undefined));
+powerPanel.addEventListener("beforetoggle", () => {
+  askPress(undefined);
+  askSupply(false);
+});
 
 // ---- The virtual drive ----
 
