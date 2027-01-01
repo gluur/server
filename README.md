@@ -140,7 +140,7 @@ For the tools, the tokens, and certificates, see [Programs and AI agents](notes/
 | Power button | Not tried on a computer yet |
 | Network settings and Wi-Fi | Not tried on a device yet |
 | Passkeys | Not tried on a device yet |
-| Factory reset | Not tried on a device yet |
+| Factory reset | Works on the NanoKVM PCIe |
 | Certificate from an ACME server | Not tried on a device yet |
 | Video on the Raspberry Pi 4 | The encoder and the page work. The HDMI input was not tried yet |
 | Touch screen with colours | Works on the PicoKVM and the JetKVM |
