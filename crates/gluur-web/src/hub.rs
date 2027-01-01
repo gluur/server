@@ -633,7 +633,9 @@ impl Hub {
             let now = Instant::now();
             if v.started {
                 next = next.min(now + TICK);
-                if !self.screen.borrow().missing {
+                // Only with a signal a picture can be missing, see `control_video`. Otherwise this time would stay in the past.
+                let screen = *self.screen.borrow();
+                if matches!(screen.signal, Signal::Active { .. }) && !screen.missing {
                     next = next.min(self.last_picture + MISSING);
                 }
             }

@@ -366,6 +366,48 @@ async fn the_page_hears_when_no_picture_comes() {
     assert_eq!(direct(&mut page, 5, LIMIT).await.at.len(), 5);
 }
 
+/// The processor time that a process has used so far.
+fn worked(pid: u32) -> Duration {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    // The name in brackets may have spaces in it. The times in user and in system mode are the fields 14 and 15.
+    let fields = stat.rsplit_once(')').unwrap().1.split_whitespace();
+    let ticks: u64 = fields
+        .skip(11)
+        .take(2)
+        .map(|n| n.parse::<u64>().unwrap())
+        .sum();
+    Duration::from_millis(ticks * 1000 / rustix::param::clock_ticks_per_second())
+}
+
+/// Somebody watches, and the computer sends no picture, or one that cannot be shown. That must cost nearly no time.
+#[tokio::test]
+async fn watching_without_a_picture_is_no_work() {
+    for (computer, size) in [("off", ""), ("on ", "3840x2160 3840x2160")] {
+        let server = Server::start();
+        server.computer(computer);
+        if !size.is_empty() {
+            server.size(size);
+        }
+        let mut page = server.owner().await.page().await;
+        let web = server.role("web").unwrap();
+        let measure = async {
+            while !server.output.text().contains("web: 1 watching") {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // After 3 s without a picture the server looks whether one should have come.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let before = worked(web);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            worked(web) - before
+        };
+        // It stays connected for all this time.
+        let (used, got) = tokio::join!(measure, watch(&mut page, 1, Duration::from_secs(12)));
+        println!("computer {computer:?}, size {size:?}: {used:?} of 4 s");
+        assert_eq!(got.at.len(), 0, "there was a picture");
+        assert!(used < Duration::from_millis(800), "{used:?} of 4 s");
+    }
+}
+
 #[tokio::test]
 async fn the_page_hears_when_a_driver_does_not_answer() {
     let server = Server::start();
