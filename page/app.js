@@ -526,7 +526,7 @@ function showSupply(supply) {
   if (!supply) return;
   const { on, volts, amps, watts, after } = supply;
   get("supply-state", HTMLElement).textContent = on === null
-    ? "Gluur cannot see whether the power is on, because the meter of the DC board does not answer. Check that a power supply is plugged into its DC input."
+    ? "Gluur cannot see whether the power is on, because the meter of the DC board does not answer. The board may be faulty. You can still turn the power on and off."
     : on ? "The power supply is on." : "The power supply is off.";
   const n = (/** @type {number} */ v, /** @type {number} */ digits) => (Math.abs(v) / 1000).toFixed(digits);
   get("supply-measured", HTMLElement).hidden = on === null;
