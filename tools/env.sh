@@ -24,6 +24,12 @@ export GLUUR_ESBUILD=${GLUUR_ESBUILD:-$NK/esbuild/root/usr/bin/esbuild}
 export CC_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-gcc
 export AR_aarch64_unknown_linux_musl=$A/bin/aarch64-linux-gnu-ar
 export CFLAGS_aarch64_unknown_linux_musl="-isystem $A/aarch64-linux-gnu/include -U_FORTIFY_SOURCE -fno-stack-protector -mno-outline-atomics"
+# Files that were compiled before come from the cache of the build machine, sccache, if it is there. GLUUR_NO_SCCACHE=1: without it, for
+# example to see whether two builds give the same files.
+if [ -r "$NK/sccache/env.sh" ]; then
+    . "$NK/sccache/env.sh"
+    [ -z "$GLUUR_SCCACHE" ] || export RUSTC_WRAPPER=$GLUUR_SCCACHE
+fi
 # The data for faster repeated builds takes many gigabytes, and the disk of the build machine is small.
 export CARGO_INCREMENTAL=0
 # The whole debug information of all tests takes 10 GB, and the disk is small.
