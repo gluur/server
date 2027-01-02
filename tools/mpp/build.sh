@@ -6,7 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 . tools/env.sh
 COMMIT=9b56348cc61393c84662e6d6dd78feae67773a36
-SUM=8a3fe7a5756d454cafc84515fa374d35fa38ab98aaae60d48969dcc8f974ad8d
+# The archive of https://github.com/rockchip-linux/mpp/archive/$COMMIT.tar.gz, with the same contents as this commit in Git.
+SUM=a606079e982cca6d25a00fb3f6684f925b5944f30d88921bb9ab9f8482ee8c68
 C=$NK/comet; T=$C/tools/root/usr; O=$C/mpp-$1; W=$C/build-$1
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$T/lib/x86_64-linux-gnu
 echo "$SUM  $C/mpp.tgz" | sha256sum -c --quiet
