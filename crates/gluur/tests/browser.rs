@@ -1699,7 +1699,7 @@ async fn a_phone_fits_and_touch_works() {
     t.picture("phone-keys-dark").await;
     t.js("document.querySelector('#keys').hidePopover()").await;
     t.click("#power-open").await;
-    t.sees("The computer is on.").await;
+    t.sees("Computer on").await;
     t.fits(360).await;
     t.picture("phone-power-dark").await;
     t.js("document.querySelector('#power').hidePopover()").await;
@@ -2507,35 +2507,63 @@ async fn the_page_shows_only_the_buttons_that_are_connected() {
 #[tokio::test]
 #[ignore = "needs Chromium"]
 async fn a_person_switches_the_supply() {
+    let is = |text: &str| {
+        format!(
+            "document.querySelector('#supply-state').innerText === {}",
+            json!(text)
+        )
+    };
     let server = Server::start();
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
     t.click("#power-open").await;
     t.until("!document.querySelector('#supply').checkVisibility()")
         .await;
+    t.picture("power-tiles").await;
     server.supply("10");
-    t.sees("The power supply is on.").await;
+    t.until(&is("On")).await;
     t.sees("12.03 V \u{b7} 0.50 A \u{b7} 6.0 W").await;
+    // Both tiles are equally large, and the whole second one opens the list.
+    t.until("(([a, b, list]) => a.width === b.width && a.height === b.height && list.width > b.width - 3 && list.height > b.height - 3) \
+         (['supply-off', 'supply-after-part', 'supply-after'].map(id => document.querySelector(`#${id}`).getBoundingClientRect()))")
+        .await;
     t.picture("supply").await;
     t.click("#supply-off").await;
-    t.sees("Turn the power off?").await;
+    t.sees("Cut the power? Unsaved work is lost.").await;
     t.picture("supply-confirm").await;
     t.click("#supply-no").await;
-    t.sees("The power supply is on.").await;
+    t.until("document.querySelector('#supply-off').checkVisibility()")
+        .await;
+    t.until(&is("On")).await;
     t.click("#supply-off").await;
     t.click("#supply-yes").await;
-    t.sees("The power supply is off.").await;
+    t.until(&is("Off")).await;
     t.js("(s => { s.value = 'same'; s.dispatchEvent(new Event('change')); })(document.querySelector('#supply-after'))").await;
     let file = server.dir.0.join("sim/sim-supply");
     eventually("the choice", || {
         (std::fs::read_to_string(&file).unwrap() == "02").then_some(())
     });
+    t.until("document.querySelector('#supply-after-now').innerText === 'As before'")
+        .await;
+    t.picture("supply-off").await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     // Nothing to confirm this time.
     t.click("#supply-on").await;
-    t.sees("The power supply is on.").await;
+    t.until(&is("On")).await;
+    // Each action has an icon, and the color says what it does.
+    t.until("['supply-on', 'supply-off', 'power-short', 'power-reset', 'power-long'].map(id => \
+         document.querySelector(`#${id} svg`).getAttribute('class')).join(' ') === 'go cut warn warn cut'")
+        .await;
+    t.dark(true).await;
+    t.picture("supply-dark").await;
+    t.size(360, 740, true).await;
+    t.fits(360).await;
+    t.picture("phone-supply-dark").await;
+    t.size(1280, 800, false).await;
+    t.dark(false).await;
     server.supply("?2");
-    t.sees("Gluur cannot see whether the power is on").await;
+    t.until(&is("Power: unknown")).await;
+    t.sees("The meter of the board does not answer.").await;
     t.until("['on', 'off'].every(n => document.querySelector(`#supply-${n}`).checkVisibility())")
         .await;
     t.picture("supply-blind").await;
@@ -2549,25 +2577,32 @@ async fn a_person_uses_the_power_buttons_and_gives_up_control() {
     let mut t = Tab::open(&server, &[]).await;
     t.setup().await;
     t.click("#power-open").await;
-    t.sees("The computer is on.").await;
+    t.sees("Computer on").await;
     t.picture("power").await;
     t.click("#power-long").await;
-    t.sees("unsaved work is lost. Hold the power button?").await;
+    t.sees("Hold the power button? This cuts the power, and unsaved work is lost.")
+        .await;
     t.picture("power-confirm").await;
     t.click("#power-no").await;
-    t.sees("Asks the computer to shut down.").await;
+    t.until("document.querySelector('#power-short').title === 'Asks the computer to shut down.'")
+        .await;
     t.click("#power-short").await;
     t.click("#power-yes").await;
     t.sees("Turn it on or wake it").await;
-    t.sees("The computer is off.").await;
+    t.sees("Computer off").await;
+    // Orange while it could end somebody's work, green when it only turns the computer on.
+    t.until("document.querySelector('#power-short svg').getAttribute('class') === 'go'")
+        .await;
     t.until("!document.querySelector('#power-short').disabled")
         .await;
     // Nothing to confirm this time.
     t.click("#power-short").await;
-    t.sees("The computer is on.").await;
+    t.sees("Computer on").await;
     t.sees("1280 \u{d7} 720").await;
     let short = ["power down", "power up"];
-    assert_eq!(server.power()[2..], [short, short].concat());
+    eventually("two presses", || {
+        (server.power()[2..] == [short, short].concat()).then_some(())
+    });
     t.js("document.querySelector('#power').hidePopover()").await;
 
     // Another browser takes control while a key is down.

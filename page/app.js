@@ -486,25 +486,25 @@ function showControl(control) {
   }
 
   for (const [id, there] of /** @type {const} */ ([["power-short", power.button], ["power-long", power.button], ["power-reset", power.reset]])) {
-    const row = get(id, HTMLButtonElement).parentElement;
-    if (row) row.hidden = !there;
+    get(id, HTMLButtonElement).hidden = !there;
   }
   const busy = power.pressing || power.waiting;
-  const doing = { short: "Pressing the power button\u2026", long: "Holding the power button\u2026", reset: "Pressing the reset button\u2026" };
-  const is = {
-    unknown: "Gluur cannot see whether the computer is on.",
-    on: "The computer is on.",
-    off: "The computer is off.",
-    blinking: "The power light blinks. The computer probably sleeps.",
-  }[power.computer];
-  get("power-state", HTMLElement).textContent = power.pressing ? doing[power.pressing]
-    : power.waiting ? `${is} The next press is possible in a moment.` : is;
-  get("power-short-hint", HTMLElement).textContent = {
+  const { computer } = power;
+  get("power-state", HTMLElement).textContent = { unknown: "Computer: unknown", on: "Computer on", off: "Computer off", blinking: "Computer asleep" }[computer];
+  get("power-lamp", HTMLElement).classList.toggle("lit", computer === "on");
+  get("power-doing", HTMLElement).textContent = power.pressing ? { short: "Pressing\u2026", long: "Holding\u2026", reset: "Resetting\u2026" }[power.pressing]
+    : power.waiting ? "Wait a moment" : "";
+  const hint = { unknown: "Gluur cannot see whether the computer is on.", on: "", off: "", blinking: "The power light blinks, so it probably sleeps." }[computer];
+  get("power-hint", HTMLElement).textContent = hint;
+  get("power-hint", HTMLElement).hidden = !hint;
+  get("power-short", HTMLButtonElement).title = {
     unknown: "Turns the computer on, or asks it to shut down.",
     on: "Asks the computer to shut down.",
     off: "Turns the computer on.",
     blinking: "Wakes the computer.",
-  }[power.computer];
+  }[computer];
+  const harmless = computer === "off" || computer === "blinking";
+  get("power-short", HTMLButtonElement).querySelector("svg")?.setAttribute("class", harmless ? "go" : "warn");
   for (const id of ["power-short", "power-reset", "power-long", "power-yes"]) get(id, HTMLButtonElement).disabled = Boolean(busy);
 }
 get("take-control", HTMLButtonElement).addEventListener("click", () => {
@@ -525,9 +525,9 @@ function showSupply(supply) {
   if (!supply || supply.on === false) askSupply(false);
   if (!supply) return;
   const { on, volts, amps, watts, after } = supply;
-  get("supply-state", HTMLElement).textContent = on === null
-    ? "Gluur cannot see whether the power is on, because the meter of the DC board does not answer. The board may be faulty. You can still turn the power on and off."
-    : on ? "The power supply is on." : "The power supply is off.";
+  get("supply-state", HTMLElement).textContent = on === null ? "Power: unknown" : on ? "On" : "Off";
+  get("supply-lamp", HTMLElement).classList.toggle("lit", on === true);
+  get("supply-blind", HTMLElement).hidden = on !== null;
   const n = (/** @type {number} */ v, /** @type {number} */ digits) => (Math.abs(v) / 1000).toFixed(digits);
   get("supply-measured", HTMLElement).hidden = on === null;
   get("supply-measured", HTMLElement).textContent = `${n(volts, 2)} V \u00b7 ${n(amps, 2)} A \u00b7 ${n(watts, 1)} W`;
@@ -535,11 +535,12 @@ function showSupply(supply) {
   for (const [id, there] of /** @type {const} */ ([["supply-on", on !== true], ["supply-off", on !== false]])) {
     const button = get(id, HTMLButtonElement);
     button.disabled = wantsSupply !== undefined;
-    if (button.parentElement) button.parentElement.hidden = !there;
+    button.hidden = !there;
   }
   get("supply-after-part", HTMLElement).hidden = !after;
   const select = get("supply-after", HTMLSelectElement);
   if (after && document.activeElement !== select) select.value = after;
+  get("supply-after-now", HTMLElement).textContent = select.selectedOptions[0]?.text ?? "";
 }
 
 /** @param {boolean} ask */
@@ -585,9 +586,9 @@ function askPress(press) {
   get("power-confirm", HTMLElement).hidden = !press;
   if (!press) return;
   const texts = {
-    short: ["The computer may shut down. Press its power button?", "Press power button"],
-    long: ["This cuts the power, and unsaved work is lost. Hold the power button?", "Hold power button"],
-    reset: ["The computer restarts at once, and unsaved work is lost. Press the reset button?", "Press reset button"],
+    short: ["Press the power button? The computer may shut down.", "Press"],
+    long: ["Hold the power button? This cuts the power, and unsaved work is lost.", "Hold"],
+    reset: ["Press the reset button? The computer restarts at once, and unsaved work is lost.", "Reset"],
   };
   get("power-question", HTMLElement).textContent = texts[press][0];
   get("power-yes", HTMLButtonElement).textContent = texts[press][1];
