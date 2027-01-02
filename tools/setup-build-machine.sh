@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/env.sh
 rust() {
-    rustup toolchain install 2>&1 | tail -3
+    # Rust for all users: it must have everything in rust-toolchain.toml already, because we cannot write there.
+    if [ -w "$RUSTUP_HOME" ] || [ ! -e "$RUSTUP_HOME" ]; then rustup toolchain install 2>&1 | tail -3; else rustc -V && cargo clippy -V && cargo fmt --version; fi
     [ -x "$CARGO_HOME/bin/cargo-deny" ] || cargo install cargo-deny --locked 2>&1 | tail -1
 }
 cross() {

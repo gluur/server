@@ -1,10 +1,14 @@
-# Source this on the build machine. Everything lives in one folder, `nk` in the home folder or the one in $NK; nothing is
-# installed system-wide.
+# Source this on the build machine. Everything lives in one folder, `nk` in the home folder or the one in $NK. Only Rust may also come from
+# /opt/rust, when the machine has one for all its users.
 export NK=${NK:-$HOME/nk}
 # The lock of the build machine comes with an open file. A process that a test leaves behind must not hold it.
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 export RUSTUP_HOME=$NK/rustup CARGO_HOME=$NK/cargo CARGO_TARGET_DIR=$NK/server-target
 export PATH=$CARGO_HOME/bin:$PATH
+# Only the administrator can add to the shared Rust. Downloaded crates and cargo-deny stay in our own folder.
+if [ -x /opt/rust/cargo/bin/cargo ]; then
+    export RUSTUP_HOME=/opt/rust/rustup PATH=/opt/rust/cargo/bin:$PATH
+fi
 # All copies of this repository share that folder. Cargo knows a file by its place in the workspace and by its time, so it takes what another copy
 # built for ours when that is newer. So for each job all our files are new.
 if [ -z "${GLUUR_FRESH:-}" ] && [ -d crates ]; then
