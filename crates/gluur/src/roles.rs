@@ -6,13 +6,13 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use gluur_core::board::{InputSink, Network, PowerButtons, VideoSource, VirtualDrive};
+use gluur_core::board::{InputSink, Network, PowerButtons, PowerSupply, VideoSource, VirtualDrive};
 use gluur_core::handoff::{self, FromVideoRole, ToRole};
 use gluur_core::input::{Grip, Held, ToInput};
 use gluur_core::link::{self, Inbox, Message};
 use gluur_core::media::{self, DriveState, Problem, ToDrive};
 use gluur_core::net::ToNet;
-use gluur_core::power::{Button, FromInput, PowerState, Presser, Usb};
+use gluur_core::power::{Button, FromInput, Patience, PowerState, Presser, SupplyAsk, Usb};
 use gluur_core::video::{FromVideo, ToVideo};
 use gluur_core::{busy, steps};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -535,6 +535,8 @@ const LAST_WORDS: Duration = Duration::from_millis(60);
 struct Hands {
     sink: Box<dyn InputSink>,
     buttons: Option<Box<dyn PowerButtons>>,
+    /// It stays as it is when this role ends.
+    supply: Option<Box<dyn PowerSupply>>,
 }
 
 impl Hands {
@@ -561,13 +563,20 @@ impl Hands {
 
 fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
     if options.is_simulated() {
-        let boards::Simulated { input, buttons } = boards::simulated_input(options)?;
+        let s = boards::simulated_input(options)?;
         return Ok(Hands {
-            sink: input,
-            buttons,
+            sink: s.input,
+            buttons: s.buttons,
+            supply: s.supply,
         });
     }
     let board = options.hardware();
+    // Either the buttons are at this line, or the board in the supply.
+    let mut lines = lines;
+    let supply = match board.has_supply(options) {
+        true => lines.take().and_then(|l| board.supply(l)),
+        false => None,
+    };
     let buttons: Option<Box<dyn PowerButtons>> = if !board.has_power() {
         None
     } else if board.shares_buttons() {
@@ -592,6 +601,7 @@ fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
             return Ok(Hands {
                 sink: Box::new(Nothing),
                 buttons,
+                supply,
             });
         }
     };
@@ -602,7 +612,11 @@ fn hands(options: &Options, lines: Option<OwnedFd>) -> io::Result<Hands> {
             Box::new(Nothing)
         }
     };
-    Ok(Hands { sink, buttons })
+    Ok(Hands {
+        sink,
+        buttons,
+        supply,
+    })
 }
 
 struct Nothing;
@@ -860,6 +874,8 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
     let mut told = None;
     let mut told_usb = None;
     let mut told_locks = None;
+    let (mut switched, mut set) = (Patience::default(), Patience::default());
+    let mut told_supply = None;
     loop {
         let now = Instant::now();
         let next = [
@@ -882,6 +898,7 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         let new = link.as_mut().is_some_and(|l| std::mem::take(&mut l.new));
         if new {
             (told, told_usb, told_locks) = (None, None, None);
+            told_supply = None;
         }
         // Without the web role nobody can let go of a key any more. A press of the power button goes on: it ends by itself, and a
         // long press that is cut off would be a short one, which means something else.
@@ -905,6 +922,19 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
                     }
                 }
                 (ToInput::Press(_), None) => {}
+                (ToInput::Supply(ask), _) => {
+                    let Some(s) = &mut hands.supply else { continue };
+                    let patience = match ask {
+                        SupplyAsk::Switch(_) => &mut switched,
+                        SupplyAsk::AfterCut(_) => &mut set,
+                    };
+                    if patience.allows(now) {
+                        gluur_core::log!("input: power supply: {ask:?}");
+                        if let Err(e) = s.ask(ask) {
+                            gluur_core::log!("input: the power supply does not listen: {e}");
+                        }
+                    }
+                }
                 (m, _) => {
                     held.note(&m, now);
                     used = !matches!(m, ToInput::Release | ToInput::Silent);
@@ -948,6 +978,15 @@ fn input(control: &OwnedFd, hands: &mut Hands) -> io::Result<()> {
         if told_locks != Some(locks) {
             told_locks = Some(locks);
             if !tell(&l.socket, &FromInput::Locks(locks)) {
+                link = None;
+                continue;
+            }
+        }
+        // A board that is gone is no reason to let go of the keyboard.
+        let supply = hands.supply.as_mut().and_then(|s| s.state().ok().flatten());
+        if told_supply != Some(supply) {
+            told_supply = Some(supply);
+            if !tell(&l.socket, &FromInput::Supply(supply)) {
                 link = None;
             }
         }

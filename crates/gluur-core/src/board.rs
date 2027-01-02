@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::input::ToInput;
 use crate::media::Image;
 use crate::net::{Link, Settings, Station};
-use crate::power::{Button, Computer, Locks, Press, Usb};
+use crate::power::{Button, Computer, Locks, Press, SupplyAsk, SupplyState, Usb};
 use crate::sizes::Next;
 use crate::video::{Picture, Rate, Signal, Small};
 
@@ -196,6 +196,15 @@ pub trait PowerButtons {
     }
 
     fn computer(&mut self, now: Instant) -> Computer;
+}
+
+/// A board in the supply of the attached computer, which switches and measures it.
+pub trait PowerSupply {
+    /// What it said last. `None`: there is none, or it has been silent for too long. It can come and go at any time.
+    fn state(&mut self) -> io::Result<Option<SupplyState>>;
+
+    /// The next state says whether it happened.
+    fn ask(&mut self, what: SupplyAsk) -> io::Result<()>;
 }
 
 /// The network connections of the device itself.

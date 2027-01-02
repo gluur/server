@@ -6,8 +6,8 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use gluur_core::board::{
-    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, TouchPanel, TwoSystems,
-    VideoSource, VirtualDrive,
+    DeviceButton, InputSink, Network, OpenPacketCrypto, PowerButtons, PowerSupply, TouchPanel,
+    TwoSystems, VideoSource, VirtualDrive,
 };
 
 use gluur_update::systems::Systems;
@@ -30,6 +30,7 @@ pub struct Simulated {
     pub input: Box<dyn InputSink>,
     /// `None`: the board has no power control.
     pub buttons: Option<Box<dyn PowerButtons>>,
+    pub supply: Option<Box<dyn PowerSupply>>,
 }
 
 /// A screen with colours that is open.
@@ -102,6 +103,22 @@ pub trait Board: Sync {
     }
 
     fn shared_buttons(&self, _lines: OwnedFd, _options: &Options) -> Option<Box<dyn PowerButtons>> {
+        None
+    }
+
+    /// Whether a board can be in the supply of the computer, and nothing else uses its line.
+    fn has_supply(&self, _options: &Options) -> bool {
+        false
+    }
+
+    /// The line to it. The starting process opens it and gives a copy to the input role instead of the lines of the buttons. Nothing is sent
+    /// before the board was heard.
+    fn supply_line(&self, _options: &Options) -> io::Result<OwnedFd> {
+        Err(io::Error::other("nothing can be in the supply"))
+    }
+
+    /// Made from [`Self::supply_line`].
+    fn supply(&self, _line: OwnedFd) -> Option<Box<dyn PowerSupply>> {
         None
     }
 
@@ -279,8 +296,11 @@ pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
     let sim = sim_folder(options);
     let input = Box::new(board_sim::input(&sim)?);
     if !options.hardware().has_power() {
-        let buttons = None;
-        return Ok(Simulated { input, buttons });
+        return Ok(Simulated {
+            input,
+            buttons: None,
+            supply: None,
+        });
     }
     let mut buttons = board_sim::power(&sim)?;
     let pins = &options.pins;
@@ -294,6 +314,7 @@ pub fn simulated_input(options: &Options) -> io::Result<Simulated> {
     Ok(Simulated {
         input,
         buttons: Some(Box::new(buttons)),
+        supply: Some(Box::new(board_sim::supply(&sim)?)),
     })
 }
 
@@ -630,6 +651,20 @@ impl Board for JetKvm {
                 None
             }
         }
+    }
+
+    /// The DC board says every second what it measures, so nobody has to say that it is there. With `--atx-board` the other one is.
+    fn has_supply(&self, options: &Options) -> bool {
+        options.board == "jetkvm" && !options.atx_board
+    }
+
+    fn supply_line(&self, options: &Options) -> io::Result<OwnedFd> {
+        let line = options.serial_line.as_deref();
+        board_jetkvm::dc::open(line.unwrap_or(std::path::Path::new(board_jetkvm::LINE)))
+    }
+
+    fn supply(&self, line: OwnedFd) -> Option<Box<dyn PowerSupply>> {
+        Some(Box::new(board_jetkvm::dc::Supply::new(line)))
     }
 
     /// Something else can be at this connector, such as the console of the computer. So nothing is sent there before the owner says

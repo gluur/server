@@ -298,7 +298,7 @@ impl<N: Node, B: Bus> InputSink for Hid<N, B> {
             ToInput::Release | ToInput::Silent => {
                 self.lines().into_iter().for_each(Line::forget);
             }
-            ToInput::Press(_) => {}
+            ToInput::Press(_) | ToInput::Supply(_) => {}
         }
         self.work(now)
     }

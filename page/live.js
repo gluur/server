@@ -18,10 +18,12 @@ const MEANWHILE = 1000;
 /** @typedef {{ program: boolean, own: boolean, name?: string, token?: string }} Who as far as this user may know */
 /** @typedef {"done" | "stopped" | "keys" | "control" | "lost" | "usb" | "asleep" | "quiet" | "caps" | "connection"} End how a pasted text ended */
 /** @typedef {{ num: boolean, caps: boolean, scroll: boolean }} Locks what is on, as the lights of a keyboard show it; `null`: the computer has not said it */
-/** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, usb: "unplugged" | "asleep" | "ready" | "quiet" | null, locks: Locks | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
+/** In thousandths. `on` is null when its meter does not answer. @typedef {{ on: boolean | null, volts: number, amps: number, watts: number, after: "off" | "on" | "same" | null }} Supply */
+
+/** @typedef {{ mine: boolean, taken: boolean, who: Who | null, ready: boolean, power: Power | null, supply: Supply | null, usb: "unplugged" | "asleep" | "ready" | "quiet" | null, locks: Locks | null, drive: import("./drive.js").Drive | null, quality: Quality | null }} Control who controls the computer */
 
 /** @type {Control} */
-const NOBODY = { mine: false, taken: false, who: null, ready: false, power: null, usb: null, locks: null, drive: null, quality: null };
+const NOBODY = { mine: false, taken: false, who: null, ready: false, power: null, supply: null, usb: null, locks: null, drive: null, quality: null };
 
 export class Live {
   /**
@@ -111,6 +113,16 @@ export class Live {
   /** @param {Press} press */
   press(press) {
     this.ask({ type: "press", press });
+  }
+
+  /** Switches the supply of the computer. @param {boolean} on */
+  supply(on) {
+    this.ask({ type: "supply", on });
+  }
+
+  /** What the supply does after a power cut. @param {"off" | "on" | "same"} after */
+  cut(after) {
+    this.ask({ type: "cut", after });
   }
 
   /** For everybody who watches. @param {Quality} quality */

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::Message;
-use crate::power::Press;
+use crate::power::{Press, SupplyAsk};
 use crate::wire::{Bad, Fields};
 
 /// The largest mouse position; the same range as in the USB report.
@@ -46,6 +46,8 @@ pub enum ToInput {
     Silent,
     /// Press the power or reset button. The input role decides whether it may, and for how long.
     Press(Press),
+    /// Switch the supply of the computer, or say what happens after a power cut. The input role decides whether it may.
+    Supply(SupplyAsk),
 }
 
 impl ToInput {
@@ -88,7 +90,7 @@ impl ToInput {
                     return Err(Bad::Value("move"));
                 }
             }
-            ToInput::Release | ToInput::Silent | ToInput::Press(_) => {}
+            ToInput::Release | ToInput::Silent | ToInput::Press(_) | ToInput::Supply(_) => {}
         }
         Ok(())
     }
@@ -135,6 +137,7 @@ impl Message for ToInput {
             ToInput::Release => out.push(3),
             ToInput::Silent => out.push(8),
             ToInput::Press(p) => out.extend_from_slice(&[4, p.number()]),
+            ToInput::Supply(s) => out.extend_from_slice(&[9, s.number()]),
         }
     }
 
@@ -158,6 +161,7 @@ impl Message for ToInput {
             3 => ToInput::Release,
             8 => ToInput::Silent,
             4 => ToInput::Press(Press::from_number(f.u8()?)?),
+            9 => ToInput::Supply(SupplyAsk::from_number(f.u8()?)?),
             5 => ToInput::Move {
                 buttons: f.u8()?,
                 dx: f.i8()?,
@@ -193,7 +197,7 @@ impl Held {
                 self.buttons = (*buttons != 0).then_some(now)
             }
             ToInput::Release | ToInput::Silent => *self = Held::default(),
-            ToInput::Press(_) => {}
+            ToInput::Press(_) | ToInput::Supply(_) => {}
         }
     }
 
@@ -281,7 +285,7 @@ impl Grip {
                 self.lost = self.buttons;
                 return ToInput::Release;
             }
-            ToInput::Press(_) => return m,
+            ToInput::Press(_) | ToInput::Supply(_) => return m,
         };
         // An older page does not say it. Then its silence is all that counts.
         let ages = ages.unwrap_or([Self::REPEATS; 6]);
@@ -353,7 +357,7 @@ impl Grip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::power::{Busy, Computer, FromInput, Locks, PowerState, Usb};
+    use crate::power::{AfterCut, Busy, Computer, FromInput, Locks, PowerState, SupplyState, Usb};
     use crate::random::Random;
 
     fn read(bytes: &[u8]) -> Result<ToInput, Bad> {
@@ -724,7 +728,12 @@ mod tests {
         assert_eq!(read(&[4, 0]), Err(Bad::Value("press")));
         assert_eq!(read(&[4, 4]), Err(Bad::Value("press")));
         assert_eq!(read(&[4, 1]), Ok(ToInput::Press(Press::Short)));
-        assert_eq!(read(&[9]), Err(Bad::Kind(9)));
+        assert_eq!(read(&[9, 5]), Err(Bad::Value("supply")));
+        assert_eq!(
+            read(&[9, 4]),
+            Ok(ToInput::Supply(SupplyAsk::AfterCut(AfterCut::Same)))
+        );
+        assert_eq!(read(&[10]), Err(Bad::Kind(10)));
         assert_eq!(read(&[]), Err(Bad::Short));
     }
 
@@ -750,8 +759,8 @@ mod tests {
 
     #[test]
     fn random_bytes_do_no_harm() {
-        survives::<ToInput>(8);
-        survives::<FromInput>(4);
+        survives::<ToInput>(10);
+        survives::<FromInput>(7);
         let mut random = Random::new(3);
         for _ in 0..300_000 {
             let bytes = random.nearly(5, 10);
@@ -771,6 +780,16 @@ mod tests {
             all.push(FromInput::Usb(Some(usb)));
         }
         all.push(FromInput::Locks(None));
+        all.push(FromInput::Supply(None));
+        for after_cut in AfterCut::ALL.map(Some).into_iter().chain([None]) {
+            all.push(FromInput::Supply(Some(SupplyState {
+                on: after_cut.map(|a| a == AfterCut::On),
+                millivolts: 12_034,
+                milliamps: -12,
+                milliwatts: i32::MIN,
+                after_cut,
+            })));
+        }
         all.extend((0..8).map(|b| FromInput::Locks(Some(Locks::from_lights(b)))));
         for computer in [
             Computer::Unknown,

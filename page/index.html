@@ -178,19 +178,38 @@
   <p id="paste-hint" class="hint">The computer must use this layout<span id="paste-caps-ask">, and Caps Lock must be off</span>. Otherwise other characters appear. <span id="paste-caps-on" hidden>Caps Lock is on: Gluur switches it off while it types. </span><span id="paste-mac" hidden>On a Mac some characters are on other keys. </span>When you close this, Gluur stops typing and forgets the text.</p>
 </div>
 
-<div id="power" class="keys" popover>
-  <h2>Power</h2>
-  <p id="power-state" role="status"></p>
-  <div id="power-choices" class="choices">
-    <div><button id="power-short" type="button">Press power button</button><p id="power-short-hint" class="hint"></p></div>
-    <div><button id="power-reset" type="button">Press reset button</button><p class="hint">Restarts at once. Unsaved work is lost.</p></div>
-    <div><button id="power-long" type="button">Hold power button</button><p class="hint">Cuts the power at once. Unsaved work is lost.</p></div>
-  </div>
-  <div id="power-confirm" class="confirm" hidden>
-    <p id="power-question"></p>
-    <button id="power-yes" type="button" class="main"></button>
-    <button id="power-no" type="button">Cancel</button>
-  </div>
+<div id="power" class="keys" role="group" aria-label="Power" popover>
+  <section id="supply" hidden>
+    <p class="state"><span id="supply-lamp" class="lamp"></span><span id="supply-state" role="status"></span><span id="supply-measured" class="quiet"></span></p>
+    <p id="supply-blind" class="hint">The meter of the board does not answer.</p>
+    <div id="supply-choices" class="tiles">
+      <button id="supply-on" type="button" title="Gives the computer power."><svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="m13 3-8 11h6l-1 7 8-11h-6z"/></svg>Turn on</button>
+      <button id="supply-off" type="button" title="Cuts the power at once. Unsaved work is lost."><svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="m13 3-3 4.1M7.6 10.4 5 14h6l-1 7 4.4-6M16.3 12.4 18 10h-4.5M3 3l18 18"/></svg>Turn off</button>
+      <div id="supply-after-part" class="pick"><svg class="" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></svg><span aria-hidden="true"><span id="supply-after-now"></span><svg class="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><small aria-hidden="true">after a power cut</small>
+        <select id="supply-after" aria-label="After a power cut"><optgroup label="After a power cut">
+          <option value="off">Stay off</option>
+          <option value="on">Turn on</option>
+          <option value="same">As before</option>
+        </optgroup></select></div>
+    </div>
+    <div id="supply-confirm" hidden>
+      <p class="question">Cut the power? Unsaved work is lost.</p>
+      <div class="answers"><button id="supply-yes" type="button" class="main">Turn off</button><button id="supply-no" type="button">Cancel</button></div>
+    </div>
+  </section>
+  <section id="power-buttons">
+    <p class="state"><span id="power-lamp" class="lamp"></span><span id="power-state" role="status"></span><span id="power-doing" class="quiet" role="status"></span></p>
+    <p id="power-hint" class="hint"></p>
+    <div id="power-choices" class="tiles">
+      <button id="power-short" type="button" aria-label="Press power button"><svg class="warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M7 6a8 8 0 1 0 10 0"/></svg>Press</button>
+      <button id="power-reset" type="button" aria-label="Press reset button" title="Restarts at once. Unsaved work is lost."><svg class="warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 9M20 4v5h-5"/></svg>Reset</button>
+      <button id="power-long" type="button" aria-label="Hold power button" title="Cuts the power at once. Unsaved work is lost."><svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M7 6a8 8 0 1 0 10 0"/></svg>Hold</button>
+    </div>
+    <div id="power-confirm" hidden>
+      <p id="power-question" class="question"></p>
+      <div class="answers"><button id="power-yes" type="button" class="main"></button><button id="power-no" type="button">Cancel</button></div>
+    </div>
+  </section>
 </div>
 
 <div id="drive" class="keys" popover>

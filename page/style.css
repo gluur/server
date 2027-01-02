@@ -10,6 +10,10 @@
   --line: light-dark(#8a909c, #6d7482);
   --soft: light-dark(#dcdfe4, #353a44);
   --problem: light-dark(#b3261e, #ff9d94);
+  /* Only for icons: too light for small words. */
+  --go: light-dark(#15893b, #57cb75);
+  --warn: light-dark(#c85a00, #ffb25e);
+  --cut: light-dark(#cf2318, #ff8278);
   font: 100%/1.5 system-ui, sans-serif;
 }
 
@@ -203,6 +207,29 @@ summary { min-height: 2.75rem; padding: .625rem 0; font-weight: 600; cursor: poi
 .choices { display: grid; gap: 1rem; margin-top: 1rem; }
 .choices button { width: 100%; }
 .confirm { display: grid; gap: .625rem; margin-top: 1rem; }
+/* Power. Green gives power, orange can end the work of somebody, red cuts the power. The words say it too. */
+#power { padding: .75rem; }
+@media (min-width: 30.0625rem) { #power { width: 18.75rem; } }
+#supply:not([hidden]) + section { margin-top: 1rem; }
+#power .state { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+#power .quiet { margin-left: auto; color: var(--quiet); font-size: .875rem; font-weight: 400; white-space: nowrap; }
+.lamp { flex: none; width: .625rem; height: .625rem; border: 2px solid var(--quiet); border-radius: 50%; }
+.lamp.lit { border: 0; background: var(--go); }
+#power .tiles, #power .answers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; margin-top: .625rem; }
+#power .tiles > * { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .125rem; min-height: 4.125rem; padding: .375rem .25rem; font-size: .875rem; line-height: 1.3; }
+#power .question { margin-top: .625rem; }
+#power svg { flex: none; width: 1.625rem; height: 1.625rem; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+#power .go { color: var(--go); }
+#power .warn { color: var(--warn); }
+#power .cut { color: var(--cut); }
+/* The real list lies over it and cannot be seen, so that each browser and phone opens its own. */
+.pick { position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.pick:hover { border-color: var(--text); }
+.pick:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+.pick > span { display: flex; align-items: center; gap: .125rem; white-space: nowrap; }
+.pick small { color: var(--quiet); font-size: .75rem; }
+#power .down { width: .875rem; height: .875rem; }
+.pick select { position: absolute; inset: 0; height: 100%; font-size: 1rem; opacity: 0; cursor: pointer; }
 #drive button { padding: 0 .75rem; }
 #drive h2 ~ h2 { margin-top: 1.25rem; }
 #drive-eject { margin-top: .5rem; }

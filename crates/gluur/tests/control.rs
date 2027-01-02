@@ -44,6 +44,35 @@ async fn a_long_text_arrives_complete() {
 }
 
 #[tokio::test]
+async fn a_board_in_the_supply_appears_by_itself() {
+    let server = Server::start();
+    let mut page = server.owner().await.page().await;
+    hears(&mut page, "no board", |v| v["supply"].is_null()).await;
+    server.supply("02");
+    hears(&mut page, "the board", |v| {
+        v["supply"] == json!({ "on": false, "volts": 0, "amps": 0, "watts": 0, "after": "same" })
+    })
+    .await;
+    ask(&mut page, json!({ "type": "supply", "on": true })).await;
+    hears(&mut page, "on", |v| {
+        v["supply"]["on"] == true && v["supply"]["volts"] == 12_034
+    })
+    .await;
+    // Too early after the last one: refused, and not done later either.
+    ask(&mut page, json!({ "type": "supply", "on": false })).await;
+    ask(&mut page, json!({ "type": "cut", "after": "on" })).await;
+    hears(&mut page, "after a power cut", |v| {
+        v["supply"]["after"] == "on" && v["supply"]["on"] == true
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    ask(&mut page, json!({ "type": "supply", "on": false })).await;
+    hears(&mut page, "off", |v| v["supply"]["on"] == false).await;
+    server.supply("");
+    hears(&mut page, "no board", |v| v["supply"].is_null()).await;
+}
+
+#[tokio::test]
 async fn the_power_button_works_and_the_page_hears_it() {
     let server = Server::start();
     let c = server.owner().await;

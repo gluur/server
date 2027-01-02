@@ -50,7 +50,7 @@ Everything that `crates/board-jetkvm` knows about these boards, and where it is 
 | A report is `on;mV;mA;mW;after` and `\n`. The three in the middle have two digits behind the point | D 376 |
 | `after`: `0` off, `1` on, `2` as before | D, `flash_store.h` 11-13 |
 | Older boards leave out `after` | K 254-261 |
-| A report every second. Instead of it `Error reading INA219` if the meter does not answer | D 362-383 |
+| A report every second. Instead of it a line that begins with `Error reading ` if the meter does not answer: then nobody knows whether the supply is on. Commands still work | D 362-383, and the text of a real board |
 
 ## Our own choices
 
@@ -59,7 +59,11 @@ Everything that `crates/board-jetkvm` knows about these boards, and where it is 
 
 ## Not known
 
-Nobody has tried any of this on a real board.
+Nobody has tried the ATX board.
+
+A real DC board, 2027-01-01, on the microSD model: its version is `EXTVER;jetkvm-dc;0.2.0`, and it says `Error reading ina` every second with
+only 5 V at its USB-C port and nothing at its DC input. It gave the JetKVM its power that way. The same with 16.8 V at the
+DC input alone, after a new start of the board; it gave the JetKVM its power that way too. So its meter does not answer at all. Others saw that with a supply too: github.com/jetkvm/dc-extension-firmware, issue 7.
 
 # Fact sheet: the power extension of the GL.iNet Comet (GL-ATXPC)
 

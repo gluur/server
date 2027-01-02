@@ -10,7 +10,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use gluur_core::input::ToInput;
 use gluur_core::media::{Image, Problem};
-use gluur_core::power::{Busy, Computer, Press, Usb};
+use gluur_core::power::{AfterCut, Busy, Computer, Press, SupplyAsk, Usb};
 use gluur_core::sizes::COMMON;
 use gluur_core::video::{Quality, Signal, Why};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,14 @@ enum FromPage {
     Quality {
         quality: QualityName,
     },
+    /// Switches the supply of the computer.
+    Supply {
+        on: bool,
+    },
+    /// What the supply does after a power cut.
+    Cut {
+        after: AfterName,
+    },
     /// Types a text that somebody pasted.
     Paste {
         /// The page chooses it, to know which text an answer is about.
@@ -111,7 +119,9 @@ impl FromPage {
             | FromPage::Webrtc => Need::All(Rights::WATCH),
             FromPage::Control | FromPage::Resume => Need::Any(Rights::CONTROL),
             FromPage::Heard { .. } => Need::Login,
-            FromPage::Press { .. } => Need::All(Rights::POWER),
+            FromPage::Press { .. } | FromPage::Supply { .. } | FromPage::Cut { .. } => {
+                Need::All(Rights::POWER)
+            }
             FromPage::Insert { .. } | FromPage::Eject { .. } => Need::All(Rights::DRIVE),
             FromPage::Quality { .. } => Need::All(Rights::SETTINGS),
             FromPage::Paste { .. } | FromPage::Stop => Need::All(Rights::INPUT),
@@ -161,6 +171,34 @@ impl From<Press> for PressName {
             Press::Short => PressName::Short,
             Press::Long => PressName::Long,
             Press::Reset => PressName::Reset,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum AfterName {
+    Off,
+    On,
+    Same,
+}
+
+impl From<AfterName> for AfterCut {
+    fn from(a: AfterName) -> Self {
+        match a {
+            AfterName::Off => AfterCut::Off,
+            AfterName::On => AfterCut::On,
+            AfterName::Same => AfterCut::Same,
+        }
+    }
+}
+
+impl From<AfterCut> for AfterName {
+    fn from(a: AfterCut) -> Self {
+        match a {
+            AfterCut::Off => AfterName::Off,
+            AfterCut::On => AfterName::On,
+            AfterCut::Same => AfterName::Same,
         }
     }
 }
@@ -235,6 +273,18 @@ struct Power {
     reset: bool,
 }
 
+/// What a board in the supply of the computer measures, in thousandths.
+#[derive(Serialize)]
+struct Supply {
+    /// `None`: the meter of the board does not answer, and the rest means nothing.
+    on: Option<bool>,
+    volts: i32,
+    amps: i32,
+    watts: i32,
+    /// `None`: this board cannot do it.
+    after: Option<AfterName>,
+}
+
 /// 0: nobody knows it.
 #[derive(Serialize)]
 struct Wrong {
@@ -290,6 +340,8 @@ enum ToPage {
         version: String,
         /// `None`: no power buttons.
         power: Option<Power>,
+        /// `None`: no board is in the supply of the computer.
+        supply: Option<Supply>,
         /// `null`: the computer sees no keyboard and mouse.
         usb: Option<&'static str>,
         /// `None`: the computer has not said it.
@@ -362,6 +414,13 @@ fn desk(d: &Desk, page: PageId, sees: &SignedIn, version: &str) -> Message {
             button: p.power,
             reset: p.reset,
         }),
+        supply: d.supply.map(|s| Supply {
+            on: s.on,
+            volts: s.millivolts,
+            amps: s.milliamps,
+            watts: s.milliwatts,
+            after: s.after_cut.map(Into::into),
+        }),
         usb: d.usb.map(|u| match u {
             Usb::Unplugged => "unplugged",
             Usb::Asleep => "asleep",
@@ -395,7 +454,11 @@ fn event(data: &[u8]) -> Option<ToInput> {
     let mut fields = gluur_core::wire::Fields(data);
     let event = ToInput::read(&mut fields).ok()?;
     fields.end().ok()?;
-    (!matches!(event, ToInput::Press(_) | ToInput::Silent)).then_some(event)
+    let own = matches!(
+        event,
+        ToInput::Press(_) | ToInput::Supply(_) | ToInput::Silent
+    );
+    (!own).then_some(event)
 }
 
 /// Which pictures are too old for a page without WebRTC.
@@ -623,6 +686,14 @@ pub async fn run(
                             page,
                             press: press.into(),
                         },
+                        Ok(FromPage::Supply { on }) => ToHub::Supply {
+                            page,
+                            ask: SupplyAsk::Switch(on),
+                        },
+                        Ok(FromPage::Cut { after }) => ToHub::Supply {
+                            page,
+                            ask: SupplyAsk::AfterCut(after.into()),
+                        },
                         Ok(FromPage::Paste { id, layout, text }) => {
                             let Some(keys) = typing::keys(&layout, &text) else {
                                 return CLOSE_BAD;
@@ -731,7 +802,7 @@ mod tests {
     #[test]
     fn every_message_against_every_permission() {
         let all = Rights::NAMES.map(|(_, name)| name);
-        let table: [(&str, &str, &[&str]); 13] = [
+        let table: [(&str, &str, &[&str]); 15] = [
             ("offer", r#","sdp":"""#, &["watch"]),
             ("direct", r#","why":"udp""#, &["watch"]),
             ("meanwhile", "", &["watch"]),
@@ -743,6 +814,8 @@ mod tests {
             ("insert", r#","name":"a.iso","cd":true"#, &["drive"]),
             ("eject", "", &["drive"]),
             ("quality", r#","quality":"slow""#, &["settings"]),
+            ("supply", r#","on":false"#, &["power"]),
+            ("cut", r#","after":"same""#, &["power"]),
             ("paste", r#","id":1,"layout":"us","text":"a""#, &["input"]),
             ("stop", "", &["input"]),
         ];

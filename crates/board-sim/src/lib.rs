@@ -20,7 +20,7 @@ use tiny_screen::{Colors, Mono};
 
 pub use display::{SimDisplay, SimKey, SimTouch};
 pub use drive::SimDrive;
-pub use input::{SimInput, SimPower};
+pub use input::{SimInput, SimPower, SimSupply};
 pub use network::SimNetwork;
 pub use video::SimVideo;
 
@@ -104,6 +104,15 @@ pub fn drive(state: &Path) -> io::Result<SimDrive> {
 /// Opens the simulated power and reset buttons.
 pub fn power(state: &Path) -> io::Result<SimPower> {
     SimPower::new(&power_file(state), &computer_file(state))
+}
+
+/// Whether a board is in the supply, see [`SimSupply`].
+pub fn supply_file(state: &Path) -> PathBuf {
+    state.join("sim-supply")
+}
+
+pub fn supply(state: &Path) -> io::Result<SimSupply> {
+    SimSupply::new(&supply_file(state))
 }
 
 /// Where the net role records which settings were used, without passwords.

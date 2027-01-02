@@ -13,7 +13,9 @@ use gluur_core::board::{OpenPacketCrypto, PACKETS};
 use gluur_core::input::{Held, ToInput};
 use gluur_core::link::{Inbox, Message, encode};
 use gluur_core::media::{self, DriveState, Image, Problem, ToDrive};
-use gluur_core::power::{Computer, FromInput, Locks, PowerState, Press, Usb};
+use gluur_core::power::{
+    Computer, FromInput, Locks, PowerState, Press, SupplyAsk, SupplyState, Usb,
+};
 use gluur_core::video::{FromVideo, Picture, Quality, Signal, Small, ToVideo};
 use gluur_rtc::Viewer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
@@ -94,6 +96,8 @@ pub struct Desk {
     pub power: Option<PowerState>,
     /// What the power light says. `power` has what we believe.
     pub light: Option<Computer>,
+    /// `None`: no board is in the supply of the computer.
+    pub supply: Option<SupplyState>,
     /// `None`: the computer sees no keyboard and mouse.
     pub usb: Option<Usb>,
     /// `None`: the computer has not said it.
@@ -272,6 +276,11 @@ pub enum ToHub {
         page: PageId,
         press: Press,
     },
+    /// The same for the supply of the computer.
+    Supply {
+        page: PageId,
+        ask: SupplyAsk,
+    },
     /// The same for the virtual drive. Without a file the image could not be opened.
     Insert {
         page: PageId,
@@ -428,7 +437,7 @@ impl InputRole {
         match m {
             ToInput::Keyboard { .. } | ToInput::Typed { .. } => *last = now,
             // Nobody wants a press that comes some time later.
-            ToInput::Press(_) => {}
+            ToInput::Press(_) | ToInput::Supply(_) => {}
             // They say where the mouse is, so nothing is wrong when some are missing.
             ToInput::Mouse { .. } | ToInput::Move { .. } | ToInput::Release | ToInput::Silent => {
                 return false;
@@ -794,6 +803,7 @@ impl Hub {
             // The page may not know yet that it has lost control, so this is no reason to close it.
             ToHub::Input { page, .. }
             | ToHub::Press { page, .. }
+            | ToHub::Supply { page, .. }
             | ToHub::Insert { page, .. }
             | ToHub::Eject { page, .. }
             | ToHub::Quality { page, .. }
@@ -831,6 +841,23 @@ impl Hub {
                     && !self.input.as_mut().is_some_and(|i| i.refuses(&press, now))
                 {
                     self.pass_on(press);
+                }
+            }
+            ToHub::Supply { page, ask } => {
+                if let Some(p) = self.pages.get(&page) {
+                    p.log(&match ask {
+                        SupplyAsk::Switch(true) => "switches the power supply on".to_owned(),
+                        SupplyAsk::Switch(false) => "switches the power supply off".to_owned(),
+                        SupplyAsk::AfterCut(a) => {
+                            format!("sets the power supply after a power cut: {a:?}")
+                        }
+                    });
+                }
+                let ask = ToInput::Supply(ask);
+                if self.desk.borrow().heard
+                    && !self.input.as_mut().is_some_and(|i| i.refuses(&ask, now))
+                {
+                    self.pass_on(ask);
                 }
             }
             ToHub::Small(room) => {
@@ -1049,7 +1076,7 @@ impl Hub {
     fn no_input(&self) {
         self.show_desk(|d| {
             (d.ready, d.power, d.usb) = (false, None, None);
-            (d.locks, d.caps_to) = (None, None);
+            (d.locks, d.caps_to, d.supply) = (None, None, None);
         });
     }
 
@@ -1098,6 +1125,7 @@ impl Hub {
                         self.show_desk(|d| (d.ready, d.power, d.light) = (ready, p, light));
                     }
                     Ok(Some(FromInput::Usb(u))) => self.show_desk(|d| d.usb = u),
+                    Ok(Some(FromInput::Supply(s))) => self.show_desk(|d| d.supply = s),
                     Ok(Some(FromInput::Locks(l))) => self.show_desk(|d| {
                         d.locks = l;
                         d.caps_to = d.caps_to.filter(|to| d.caps() == Some(!to));
